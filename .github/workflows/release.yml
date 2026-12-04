@@ -65,13 +65,17 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+          # The GStreamer plugins are what WebKit plays audio with; the AppImage bundles them.
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good
       - run: bun install --frozen-lockfile
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # The CUDA AppImage uses the CUDA runtime installed on the user's system, like the deb and rpm.
+          LINUXDEPLOY_EXCLUDED_LIBRARIES: "libcuda.so*;libcudart.so*;libcublas.so*;libcublasLt.so*;libcurand.so*;libcudnn*;libcufft*;libnvrtc*"
         with:
           tauriScript: bun run tauri
           args: ${{ matrix.args }}

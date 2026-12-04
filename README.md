@@ -58,12 +58,12 @@ ONNX Runtime's prebuilt binaries come in fixed combinations, so each build inclu
 | Build | Backends, tried in order | Command |
 |---|---|---|
 | Linux (default) | WebGPU over Vulkan: NVIDIA, AMD and Intel | `bun run tauri build` |
-| Linux, NVIDIA (deb, rpm) | CUDA | `bun run tauri build --config src-tauri/tauri.cuda.conf.json` |
+| Linux, NVIDIA (AppImage, deb, rpm) | CUDA | `bun run tauri build --config src-tauri/tauri.cuda.conf.json` |
 | Windows (default) | DirectML | `bun run tauri build` |
 | Windows, NVIDIA | CUDA, then DirectML | `bun run tauri build --config src-tauri/tauri.cuda-windows.conf.json` |
 | macOS | CoreML | `bun run tauri build` |
 
-CUDA builds need an NVIDIA driver plus the CUDA 13 runtime (`libcudart`, `libcublas`, `libcublasLt`, `libcurand`). On this test machine CUDA ran about twice as fast as WebGPU. If CUDA can't start, the app uses the next backend in the list, or the CPU.
+CUDA builds need an NVIDIA driver plus the CUDA 13 runtime (`libcudart`, `libcublas`, `libcublasLt`, `libcurand`). The CUDA AppImage uses the runtime installed on the system rather than carrying its own; build it with `LINUXDEPLOY_EXCLUDED_LIBRARIES="libcuda.so*;libcudart.so*;libcublas*;libcurand*"` set. On this test machine CUDA ran about twice as fast as WebGPU. If CUDA can't start, the app uses the next backend in the list, or the CPU.
 
 On Linux, audio playback inside the app needs Tauri's GStreamer plugin for `asset://` media. `tauri dev` and `tauri build` fetch it, and the deb and rpm packages bundle it.
 

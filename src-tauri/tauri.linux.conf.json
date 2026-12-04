@@ -19,7 +19,8 @@
       "appimage": {
         "files": {
           "/usr/lib/soloveyko/libwebgpu_dawn.so": "../target/release/libwebgpu_dawn.so"
-        }
+        },
+        "bundleMediaFramework": true
       }
     }
   }
