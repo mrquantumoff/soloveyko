@@ -8,25 +8,22 @@
     "linux": {
       "deb": {
         "files": {
-          "/usr/lib/soloveyko/libonnxruntime_providers_shared.so": "../target/release/libonnxruntime_providers_shared.so",
-          "/usr/lib/soloveyko/libonnxruntime_providers_cuda.so": "../target/release/libonnxruntime_providers_cuda.so",
+          "/usr/bin/libonnxruntime_providers_shared.so": "../target/release/libonnxruntime_providers_shared.so",
+          "/usr/bin/libonnxruntime_providers_cuda.so": "../target/release/libonnxruntime_providers_cuda.so",
           "/usr/lib/soloveyko/libwebgpu_dawn.so": null
         }
       },
       "rpm": {
         "files": {
-          "/usr/lib/soloveyko/libonnxruntime_providers_shared.so": "../target/release/libonnxruntime_providers_shared.so",
-          "/usr/lib/soloveyko/libonnxruntime_providers_cuda.so": "../target/release/libonnxruntime_providers_cuda.so",
-          "/usr/lib/soloveyko/libwebgpu_dawn.so": null
-        }
-      },
-      "appimage": {
-        "files": {
-          "/usr/lib/soloveyko/libonnxruntime_providers_shared.so": "../target/release/libonnxruntime_providers_shared.so",
-          "/usr/lib/soloveyko/libonnxruntime_providers_cuda.so": "../target/release/libonnxruntime_providers_cuda.so",
+          "/usr/bin/libonnxruntime_providers_shared.so": "../target/release/libonnxruntime_providers_shared.so",
+          "/usr/bin/libonnxruntime_providers_cuda.so": "../target/release/libonnxruntime_providers_cuda.so",
           "/usr/lib/soloveyko/libwebgpu_dawn.so": null
         }
       }
-    }
+    },
+    "targets": [
+      "deb",
+      "rpm"
+    ]
   }
 }

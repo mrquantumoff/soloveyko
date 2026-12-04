@@ -50,3 +50,6 @@ jobs:
       - run: cargo build -p soloveyko --features ${{ matrix.features }}
       - name: Hardware detection smoke test
         run: cargo run -p soloveyko-core --bin sysinfo --features ${{ matrix.features }}
+      - name: Native libraries next to the binary
+        shell: bash
+        run: ls -la target/debug | grep -iE "\.(dll|so|dylib)$" || true

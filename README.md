@@ -52,7 +52,7 @@ ONNX Runtime's prebuilt binaries come in fixed combinations, so each build inclu
 | Build | Backends, tried in order | Command |
 |---|---|---|
 | Linux (default) | WebGPU over Vulkan: NVIDIA, AMD and Intel | `bun run tauri build` |
-| Linux, NVIDIA | CUDA | `bun run tauri build --config src-tauri/tauri.cuda.conf.json` |
+| Linux, NVIDIA (deb, rpm) | CUDA | `bun run tauri build --config src-tauri/tauri.cuda.conf.json` |
 | Windows (default) | DirectML | `bun run tauri build` |
 | Windows, NVIDIA | CUDA, then DirectML | `bun run tauri build --config src-tauri/tauri.cuda-windows.conf.json` |
 | macOS | CoreML | `bun run tauri build` |
