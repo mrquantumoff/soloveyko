@@ -43,6 +43,7 @@ interface Props {
   onOpenTtml: () => void;
   onSave: () => void;
   onExport: () => void;
+  onSongInfo: () => void;
   onLanguage: (code: string) => void;
   onSync: () => void;
   onBatch: (() => void) | null;
@@ -77,6 +78,9 @@ export function TopBar(p: Props) {
         </button>
         <button onClick={p.onExport} title="Save as a new TTML file">
           Export…
+        </button>
+        <button onClick={p.onSongInfo} title="Title, artists, album, ISRC, songwriters and singer names">
+          Song info…
         </button>
       </div>
       <span className="spacer" />

@@ -1,4 +1,4 @@
-import type { Agent, Line, LyricsDoc, Section, Seconds, Timing, Word } from "./model";
+import { EMPTY_INFO, type Agent, type Line, type LyricsDoc, type Section, type Seconds, type Timing, type Word } from "./model";
 
 const timesOf = (words: Word[], pick: "begin" | "end"): Seconds[] =>
   words.flatMap((w) => (w[pick] === null ? [] : [w[pick]]));
@@ -44,6 +44,7 @@ export function newDoc(language: string, sections: Section[]): LyricsDoc {
     agents: [{ ...DEFAULT_AGENT }],
     sections,
     songwriters: [],
+    info: EMPTY_INFO,
     extraMetadata: "",
   };
   doc.timing = docTiming(doc);

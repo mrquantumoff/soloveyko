@@ -1,5 +1,5 @@
 import type { AlignedLine, WordTime } from "../api";
-import type { Line, LyricsDoc, Seconds, Word } from "../lyrics/model";
+import type { Agent, Line, LyricsDoc, Seconds, SongInfo, Word } from "../lyrics/model";
 import { cloneDoc, docTiming, lineBegin, lineEnd } from "../lyrics/ops";
 import { lineToText, parseLine } from "../lyrics/plain";
 import {
@@ -85,6 +85,7 @@ export type Action =
   | { type: "setSongPart"; section: number; songPart: string | null }
   | { type: "setAgent"; lineIds: string[]; agent: string }
   | { type: "setLanguage"; language: string }
+  | { type: "setSongInfo"; info: SongInfo; songwriters: string[]; agents: Agent[] }
   | { type: "undo" }
   | { type: "redo" };
 
@@ -578,6 +579,12 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
       return edit(state, (doc) => {
         if (doc.language === action.language) return false;
         doc.language = action.language;
+      });
+    case "setSongInfo":
+      return edit(state, (doc) => {
+        const next = { info: action.info, songwriters: action.songwriters, agents: action.agents };
+        if (sameJson({ info: doc.info, songwriters: doc.songwriters, agents: doc.agents }, next)) return false;
+        Object.assign(doc, next);
       });
     case "undo":
       return restore(state, "past");

@@ -13,6 +13,7 @@ import { hasStoredChoice, useModels } from "./models";
 import { Player } from "./player";
 import { BatchDialog, type DroppedPaths } from "./components/BatchDialog";
 import { ImportDialog } from "./components/ImportDialog";
+import { SongInfoDialog } from "./components/SongInfoDialog";
 import { Karaoke } from "./components/Karaoke";
 import { LyricsList } from "./components/LyricsList";
 import { ModelsPanel } from "./components/ModelsPanel";
@@ -37,6 +38,7 @@ export function App() {
   const [align, setAlign] = useState<AlignProgress | "starting" | null>(null);
   const [drawer, setDrawer] = useState(() => !hasStoredChoice());
   const [importing, setImporting] = useState(false);
+  const [editingInfo, setEditingInfo] = useState(false);
   const [batch, setBatch] = useState(false);
   const [dropped, setDropped] = useState<DroppedPaths | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -248,6 +250,7 @@ export function App() {
         onOpenTtml={() => void openTtml()}
         onSave={() => void save(false)}
         onExport={() => void save(true)}
+        onSongInfo={() => setEditingInfo(true)}
         onLanguage={(code) => dispatch({ type: "setLanguage", language: code })}
         onSync={() => void runAlign(null)}
         onBatch={inTauri ? () => setBatch(true) : null}
@@ -338,6 +341,14 @@ export function App() {
         wordStats={`${timedCount}/${words.length} words timed${lowCount ? ` · ${lowCount} to check` : ""}`}
       />
       {drawer && <ModelsPanel models={models} onClose={() => setDrawer(false)} confirm={confirm} />}
+      {editingInfo && (
+        <SongInfoDialog
+          doc={doc}
+          audioName={audio ? fileNameOf(audio.path) : null}
+          onClose={() => setEditingInfo(false)}
+          onSave={(info, songwriters, agents) => dispatch({ type: "setSongInfo", info, songwriters, agents })}
+        />
+      )}
       {importing && (
         <ImportDialog
           language={language}

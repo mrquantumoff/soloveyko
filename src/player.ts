@@ -1,6 +1,17 @@
 import { useSyncExternalStore } from "react";
 import type { Seconds } from "./lyrics/model";
 
+const VOLUME_KEY = "soloveyko.volume";
+
+function storedVolume(): number {
+  try {
+    const v = Number(localStorage.getItem(VOLUME_KEY) ?? 1);
+    return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
+  } catch {
+    return 1;
+  }
+}
+
 /** Wraps the `<audio>` element and publishes its time every animation frame while playing. */
 export class Player {
   readonly audio = new Audio();
@@ -24,6 +35,7 @@ export class Player {
     }
     this.audio.addEventListener("seeked", () => this.publish());
     this.audio.addEventListener("ratechange", () => this.publish());
+    this.audio.volume = this.volume;
     this.audio.preservesPitch = true;
   }
 
@@ -77,6 +89,20 @@ export class Player {
     this.audio.playbackRate = rate;
   };
 
+  /** Kept here rather than read back from the element, which can report the old value until the media pipeline applies it. */
+  volume = storedVolume();
+
+  setVolume = (volume: number) => {
+    this.volume = Math.min(1, Math.max(0, volume));
+    this.audio.volume = this.volume;
+    this.publish();
+    try {
+      localStorage.setItem(VOLUME_KEY, String(this.volume));
+    } catch {
+      // Without storage the volume lasts for this session.
+    }
+  };
+
   seek = (t: Seconds) => {
     if (!this.ready) return;
     this.audio.currentTime = Math.max(0, Math.min(t, this.duration || t));
@@ -89,3 +115,5 @@ export const usePlayerTime = (player: Player): Seconds => useSyncExternalStore(p
 export const usePlaying = (player: Player): boolean => useSyncExternalStore(player.subscribe, () => player.playing);
 
 export const usePlaybackRate = (player: Player): number => useSyncExternalStore(player.subscribe, () => player.rate);
+
+export const useVolume = (player: Player): number => useSyncExternalStore(player.subscribe, () => player.volume);

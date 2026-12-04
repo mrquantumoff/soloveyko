@@ -1,10 +1,13 @@
-import type { Agent, Line, LyricsDoc, Section, Seconds, Word } from "./model";
+import { EMPTY_INFO, type Agent, type Line, type LyricsDoc, type Section, type Seconds, type SongInfo, type Word } from "./model";
 import { docTiming, isEmptyLine, lineBegin, lineEnd } from "./ops";
 import { tokenizeWords, wordsToText } from "./plain";
 
 const NS_TTML = "http://www.w3.org/ns/ttml";
 const NS_ITUNES = "http://music.apple.com/lyric-ttml-internal";
 const NS_TTM = "http://www.w3.org/ns/ttml#metadata";
+/** AMLL's namespace URI is this placeholder; players match it literally. */
+const NS_AMLL = "http://www.example.com/ns/amll";
+const AMLL_KEYS = { title: "musicName", artists: "artists", album: "album", isrc: "isrc" } as const;
 
 const TEXT_NODE = 3;
 const CDATA_NODE = 4;
@@ -140,9 +143,10 @@ function parseLine(p: Element, fallbackId: string, defaultAgent: string): Line {
   };
 }
 
-function parseMetadata(metadata: Element | undefined): Pick<LyricsDoc, "agents" | "songwriters" | "extraMetadata"> {
+function parseMetadata(metadata: Element | undefined): Pick<LyricsDoc, "agents" | "songwriters" | "info" | "extraMetadata"> {
   const agents: Agent[] = [];
   const songwriters: string[] = [];
+  const info: SongInfo = { ...EMPTY_INFO, artists: [] };
   const serializer = new XMLSerializer();
   let extraMetadata = "";
   for (const child of metadata ? childElements(metadata) : []) {
@@ -152,6 +156,17 @@ function parseMetadata(metadata: Element | undefined): Pick<LyricsDoc, "agents" 
       const type = attr(child, "type");
       const name = childElements(child, "name")[0]?.textContent?.trim() || null;
       agents.push({ id, type: type === "person" || type === "group" ? type : "other", name });
+    } else if (child.localName === "title") {
+      info.title ||= child.textContent?.trim() ?? "";
+    } else if (child.localName === "meta" && child.namespaceURI === NS_AMLL) {
+      const value = attr(child, "value")?.trim() ?? "";
+      const key = attr(child, "key");
+      if (!value) continue;
+      if (key === AMLL_KEYS.artists) info.artists.push(value);
+      else if (key === AMLL_KEYS.title) info.title ||= value;
+      else if (key === AMLL_KEYS.album) info.album ||= value;
+      else if (key === AMLL_KEYS.isrc) info.isrc ||= value;
+      else extraMetadata += serializer.serializeToString(child);
     } else if (child.localName === "iTunesMetadata") {
       const clone = child.cloneNode(true) as Element;
       for (const sw of childElements(child, "songwriters")) {
@@ -166,7 +181,7 @@ function parseMetadata(metadata: Element | undefined): Pick<LyricsDoc, "agents" 
       extraMetadata += serializer.serializeToString(child);
     }
   }
-  return { agents, songwriters, extraMetadata };
+  return { agents, songwriters, info, extraMetadata };
 }
 
 function parseSections(body: Element, defaultAgent: string): Section[] {
@@ -272,6 +287,19 @@ function agentXml(agent: Agent): string {
   return agent.name === null ? `${open}/>` : `${open}><ttm:name type="full">${escapeText(agent.name)}</ttm:name></ttm:agent>`;
 }
 
+function infoXml({ title, artists, album, isrc }: SongInfo): string {
+  const meta = (key: string, value: string) => (value.trim() ? `<amll:meta key="${key}" value="${escapeAttr(value.trim())}"/>` : "");
+  return (
+    (title.trim() ? `<ttm:title>${escapeText(title.trim())}</ttm:title>` : "") +
+    meta(AMLL_KEYS.title, title) +
+    artists.map((a) => meta(AMLL_KEYS.artists, a)).join("") +
+    meta(AMLL_KEYS.album, album) +
+    meta(AMLL_KEYS.isrc, isrc)
+  );
+}
+
+const hasInfo = (info: SongInfo) => [info.title, info.album, info.isrc, ...info.artists].some((v) => v.trim() !== "");
+
 function extraXml(doc: LyricsDoc): string {
   const names = doc.songwriters.filter((s) => s.trim() !== "");
   if (names.length === 0) return doc.extraMetadata;
@@ -312,11 +340,12 @@ export function serializeTtml(doc: LyricsDoc): string {
     ["xmlns", NS_TTML],
     ["xmlns:itunes", NS_ITUNES],
     ["xmlns:ttm", NS_TTM],
+    ["xmlns:amll", hasInfo(doc.info) ? NS_AMLL : null],
     ["itunes:timing", docTiming(doc)],
     ["xml:lang", doc.language === "" ? null : doc.language],
   ]);
   return (
-    `<tt${root}><head><metadata>${agents.map(agentXml).join("")}${extraXml(doc)}</metadata></head>` +
+    `<tt${root}><head><metadata>${infoXml(doc.info)}${agents.map(agentXml).join("")}${extraXml(doc)}</metadata></head>` +
     `<body${attrs([["dur", dur]])}>${divs}</body></tt>`
   );
 }

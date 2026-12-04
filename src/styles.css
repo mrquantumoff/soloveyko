@@ -599,6 +599,7 @@ input[type="number"] {
   font-family: var(--font-mono);
   font-size: 12px;
   min-width: 120px;
+  white-space: nowrap;
 }
 
 .divider {
@@ -1240,4 +1241,58 @@ button.link:disabled {
 
 .lane-menu .text-btn {
   justify-self: end;
+}
+
+.transport .volume {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.transport .volume input {
+  width: 80px;
+  accent-color: var(--accent);
+}
+
+.song-info {
+  display: grid;
+  gap: 10px;
+  min-width: 460px;
+}
+
+.song-info label {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  align-items: start;
+  gap: 10px;
+}
+
+.song-info label > span {
+  padding-top: 6px;
+  color: var(--text-muted);
+}
+
+.song-info fieldset {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.song-info legend {
+  padding: 0 4px;
+  color: var(--text-muted);
+}
+
+.song-info-agent {
+  display: grid;
+  grid-template-columns: 36px 1fr 110px;
+  align-items: center;
+  gap: 8px;
+}
+
+.song-info .muted {
+  margin: 0;
 }

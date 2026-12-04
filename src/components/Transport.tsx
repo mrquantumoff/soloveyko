@@ -2,7 +2,7 @@ import { useState, type Dispatch } from "react";
 import type { LyricsDoc } from "../lyrics/model";
 import { wordAt } from "../editor/doc";
 import type { Action, Selection } from "../editor/state";
-import { usePlaybackRate, usePlayerTime, usePlaying, type Player } from "../player";
+import { usePlaybackRate, usePlayerTime, usePlaying, useVolume, type Player } from "../player";
 import { Icon, formatClock } from "../ui";
 
 interface Props {
@@ -65,6 +65,16 @@ function Speed({ player }: { player: Player }) {
   );
 }
 
+function Volume({ player }: { player: Player }) {
+  const volume = useVolume(player);
+  return (
+    <label className="volume" title={`Volume ${Math.round(volume * 100)}%`}>
+      <span className="unit">Vol</span>
+      <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => player.setVolume(Number(e.target.value))} aria-label="Volume" />
+    </label>
+  );
+}
+
 export function Transport(p: Props) {
   const playing = usePlaying(p.player);
   const [gapMs, setGapMs] = useState(300);
@@ -80,6 +90,7 @@ export function Transport(p: Props) {
       </button>
       <Clock player={p.player} duration={p.duration} />
       <Speed player={p.player} />
+      <Volume player={p.player} />
       <span className="divider" />
       <button className={p.tapping ? "active" : ""} onClick={p.onTap} disabled={!p.hasAudio && !p.tapping} title="Tap sync: press Space or J on each word; hold for sustained words. Esc stops.">
         <Icon name="tap" />

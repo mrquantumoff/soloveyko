@@ -206,3 +206,27 @@ describe("other inputs", () => {
     expect(() => parseTtml("")).toThrow(/Invalid TTML/);
   });
 });
+
+describe("song info", () => {
+  const xml = `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:amll="http://www.example.com/ns/amll"><head><metadata>
+    <ttm:title>Ignored when AMLL names it</ttm:title><amll:meta key="musicName" value="Paris Hilton"/>
+    <amll:meta key="artists" value="Nettspend"/><amll:meta key="artists" value="Guest"/><amll:meta key="album" value="Bad Ass F*cking Kid"/>
+    <amll:meta key="ncmMusicId" value="123"/>
+  </metadata></head><body><div><p begin="1" end="2"><span begin="1" end="2">hi</span></p></div></body></tt>`;
+
+  it("reads title, artists and album, keeping unknown AMLL keys verbatim", () => {
+    const doc = parseTtml(xml);
+    expect(doc.info).toEqual({ title: "Ignored when AMLL names it", artists: ["Nettspend", "Guest"], album: "Bad Ass F*cking Kid", isrc: "" });
+    expect(doc.extraMetadata).toContain('key="ncmMusicId"');
+  });
+
+  it("writes edited info that reads back the same", () => {
+    const doc = parseTtml(xml);
+    const edited: LyricsDoc = { ...doc, info: { title: "Paris Hilton", artists: ["Nettspend"], album: "", isrc: "USUM72400001" } };
+    const out = serializeTtml(edited);
+    expect(out).toContain('<amll:meta key="isrc" value="USUM72400001"/>');
+    expect(out).toContain("<ttm:title>Paris Hilton</ttm:title>");
+    expect(parseTtml(out).info).toEqual(edited.info);
+    expect(serializeTtml({ ...doc, info: { title: "", artists: [], album: "", isrc: "" } })).not.toContain("musicName");
+  });
+});
