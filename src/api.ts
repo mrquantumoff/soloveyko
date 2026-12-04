@@ -67,6 +67,16 @@ export interface AudioInfo {
   peaksPerSecond: number;
 }
 
+export interface SpectrogramInfo {
+  /** Raw cells, frame-major, one byte each (0 silent, 255 loudest); pass through `convertFileSrc`. */
+  dataPath: string;
+  framesPerSecond: number;
+  /** Log-spaced frequency bands per frame, lowest first. */
+  bins: number;
+  minHz: number;
+  maxHz: number;
+}
+
 export interface AlignLine {
   id: string;
   words: string[];
@@ -113,6 +123,7 @@ export interface Commands {
   cancel_download: { args: { id: string }; result: void };
   delete_model: { args: { id: string }; result: void };
   load_audio: { args: { path: string }; result: AudioInfo };
+  load_spectrogram: { args: { path: string }; result: SpectrogramInfo };
   /** Progress arrives as `align-progress` events. Emissions are cached per audio + model + separator. */
   align: { args: { request: AlignRequest }; result: AlignedLine[] };
   cancel_align: { args: Record<string, never>; result: void };

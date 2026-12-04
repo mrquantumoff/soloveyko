@@ -223,6 +223,9 @@ const handlers: Handler = {
     audio = file ? await decodeFile(path, file) : demoAudio();
     return audio;
   },
+  load_spectrogram: async () => {
+    throw new Error("The spectrogram needs the desktop app");
+  },
   align: async ({ request }) => {
     const duration = audio?.path === request.audio ? audio.duration : 180;
     if (!installed.has(request.alignerId)) throw new Error(`Model ${request.alignerId} is not installed`);

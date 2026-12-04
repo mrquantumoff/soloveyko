@@ -170,6 +170,11 @@ fn write_wav(path: &Path, audio: &Audio) -> anyhow::Result<()> {
 }
 
 fn playback_cache_path(app: &AppHandle, source: &Path) -> anyhow::Result<PathBuf> {
+    cache_path(app, source, "wav")
+}
+
+/// A per-source file in the playback cache, keyed by the source's path, size and mtime.
+fn cache_path(app: &AppHandle, source: &Path, extension: &str) -> anyhow::Result<PathBuf> {
     use std::hash::{Hash, Hasher};
     let meta = std::fs::metadata(source)?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -178,7 +183,7 @@ fn playback_cache_path(app: &AppHandle, source: &Path) -> anyhow::Result<PathBuf
     meta.modified().ok().hash(&mut h);
     let dir = app.path().app_cache_dir()?.join("playback");
     std::fs::create_dir_all(&dir)?;
-    Ok(dir.join(format!("{:016x}.wav", h.finish())))
+    Ok(dir.join(format!("{:016x}.{extension}", h.finish())))
 }
 
 #[tauri::command]
@@ -202,6 +207,39 @@ pub async fn load_audio(app: AppHandle, path: String) -> CmdResult<AudioInfo> {
             peaks: peaks(audio),
             peaks_per_second: PEAKS_PER_SECOND,
         })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpectrogramInfo {
+    /// Raw cells, frame-major, one byte each; pass through `convertFileSrc`.
+    data_path: String,
+    frames_per_second: u32,
+    bins: usize,
+    min_hz: f32,
+    max_hz: f32,
+}
+
+#[tauri::command]
+pub async fn load_spectrogram(app: AppHandle, path: String) -> CmdResult<SpectrogramInfo> {
+    let source = PathBuf::from(&path);
+    let data_path = cache_path(&app, &source, "spec").map_err(err)?;
+    let app2 = app.clone();
+    blocking(move || {
+        use soloveyko_core::spectrogram::{self, BINS, FRAMES_PER_SECOND, MIN_HZ};
+        let state = app2.state::<AppState>();
+        let mut pipeline = state.pipeline.lock().unwrap();
+        let audio = pipeline.decode(&source)?;
+        let max_hz = spectrogram::MAX_HZ.min(audio.sample_rate as f32 / 2.0);
+        if !data_path.exists() {
+            let spec = spectrogram::spectrogram(&audio.to_mono(), audio.sample_rate);
+            let tmp = data_path.with_extension("tmp");
+            std::fs::write(&tmp, &spec.data)?;
+            std::fs::rename(&tmp, &data_path)?;
+        }
+        Ok(SpectrogramInfo { data_path: data_path.to_string_lossy().into_owned(), frames_per_second: FRAMES_PER_SECOND, bins: BINS, min_hz: MIN_HZ, max_hz })
     })
     .await
 }

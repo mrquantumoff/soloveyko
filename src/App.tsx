@@ -302,7 +302,18 @@ export function App() {
           onRealign={() => void runAlign(selection.lines)}
         />
         {audio ? (
-          <Timeline audio={audio} player={player} doc={doc} selection={selection} confidence={state.confidence} dispatch={dispatch} />
+          <Timeline
+            audio={audio}
+            player={player}
+            doc={doc}
+            selection={selection}
+            confidence={state.confidence}
+            lanes={layout.lanes}
+            view={layout.view}
+            dispatch={dispatch}
+            onLanes={(lanes) => setLayout({ ...layout, lanes })}
+            onView={(view) => setLayout({ ...layout, view })}
+          />
         ) : (
           <div className="timeline-empty">
             <button onClick={() => void openAudio(null)}>

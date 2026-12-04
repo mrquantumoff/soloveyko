@@ -3,7 +3,9 @@ import type { AudioInfo } from "../api";
 import type { LyricsDoc, Seconds } from "../lyrics/model";
 import { LANES, allLines, laneWords, refKey, sameRef, wordAt, type Lane, type WordRef } from "../editor/doc";
 import { LOW_CONFIDENCE, type Action, type Confidence, type Selection } from "../editor/state";
+import { DEFAULT_LANES, LANE_RANGE, type Lanes, type TimelineView } from "../layout";
 import type { Player } from "../player";
+import { drawSpectrogram, loadSpectrogram, type SpectrogramImage } from "../spectrogram";
 import { Icon } from "../ui";
 
 interface Props {
@@ -12,7 +14,11 @@ interface Props {
   doc: LyricsDoc;
   selection: Selection;
   confidence: Confidence;
+  lanes: Lanes;
+  view: TimelineView;
   dispatch: Dispatch<Action>;
+  onLanes: (lanes: Lanes) => void;
+  onView: (view: TimelineView) => void;
 }
 
 interface Box {
@@ -74,18 +80,16 @@ const PALETTE = [
 
 let gestureCount = 0;
 
-/** Word lanes grow with the timeline so a taller timeline gives roomier words. */
-const laneHeights = (height: number): Record<Row, number> => ({
-  line: Math.round(Math.min(20, Math.max(14, height * 0.08))),
-  main: Math.round(Math.min(44, Math.max(24, height * 0.14))),
-  bg: Math.round(Math.min(32, Math.max(18, height * 0.1))),
-});
+const LINE_ROW = 18;
+/** Keeps the lanes clear of the horizontal scrollbar. */
+const BOTTOM_PAD = 16;
 
-function laneTop(height: number, row: Row): number {
-  const lh = laneHeights(height);
-  if (row === "bg") return height - lh.bg - LANE_GAP;
-  if (row === "main") return height - lh.bg - lh.main - 2 * LANE_GAP;
-  return height - lh.bg - lh.main - lh.line - 3 * LANE_GAP;
+/** Where each row sits, bottom up: backing vocals, the user's gap, main words, then line spans. */
+function rowBoxes(height: number, lanes: Lanes): Record<Row, { top: number; height: number }> {
+  const bg = height - BOTTOM_PAD - lanes.bg;
+  const main = bg - lanes.gap - lanes.main;
+  const line = main - LANE_GAP - LINE_ROW;
+  return { line: { top: line, height: LINE_ROW }, main: { top: main, height: lanes.main }, bg: { top: bg, height: lanes.bg } };
 }
 
 const overlaps = (a0: number, a1: number, b0: number, b1: number) => a0 < b1 && a1 > b0;
@@ -117,12 +121,15 @@ export function Timeline(props: Props) {
   const [pps, setPps] = useState(DEFAULT_PPS);
   const ppsRef = useRef(pps);
   const [width, setWidth] = useState(0);
+  const [spectrogram, setSpectrogram] = useState<{ path: string; image: SpectrogramImage | null; error: string | null } | null>(null);
+  const spectrogramRef = useRef<SpectrogramImage | null>(null);
+  const [laneMenu, setLaneMenu] = useState(false);
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
     const scroller = scrollRef.current;
     if (!canvas || !scroller) return;
-    const { audio, doc, selection, confidence, player } = live.current;
+    const { audio, doc, selection, confidence, player, lanes, view } = live.current;
     const dpr = window.devicePixelRatio || 1;
     const w = scroller.clientWidth;
     const h = canvas.clientHeight;
@@ -145,8 +152,11 @@ export function Timeline(props: Props) {
     ctx.fillStyle = palette["tl-bg"];
     ctx.fillRect(0, 0, w, h);
 
+    const rows = rowBoxes(h, lanes);
     const waveTop = RULER + 4;
-    const waveBottom = laneTop(h, "line") - LANE_GAP;
+    const waveBottom = Math.max(waveTop, rows.line.top - LANE_GAP);
+    const spec = view === "spectrogram" ? spectrogramRef.current : null;
+    if (spec) drawSpectrogram(ctx, spec, t0, t1, x, waveTop, waveBottom - waveTop);
     const mid = (waveTop + waveBottom) / 2;
     const amp = (waveBottom - waveTop) / 2;
 
@@ -159,7 +169,7 @@ export function Timeline(props: Props) {
 
     const played = palette["tl-wave-played"];
     const unplayed = palette["tl-wave"];
-    for (let px = 0; px < w; px++) {
+    for (let px = 0; px < w && !spec; px++) {
       const ta = t0 + px / scale;
       const a = Math.floor(ta * audio.peaksPerSecond);
       const b = Math.max(a + 1, Math.floor((ta + 1 / scale) * audio.peaksPerSecond));
@@ -182,9 +192,8 @@ export function Timeline(props: Props) {
       ctx.fillText(tickLabel(t, step), x(t) + 3, RULER / 2);
     }
 
-    const lanes = laneHeights(h);
     const nextLineHits: LineHit[] = [];
-    const lineTop = laneTop(h, "line");
+    const lineTop = rows.line.top;
     ctx.font = `10px ${palette["font-ui"] || "sans-serif"}`;
     allLines(doc).forEach((line, i) => {
       const times = wordTimes(line);
@@ -195,29 +204,29 @@ export function Timeline(props: Props) {
       const bw = Math.max(3, (end - begin) * scale);
       ctx.fillStyle = selection.lines.includes(line.id) ? palette["tl-line-selected"] : palette["tl-line"];
       ctx.beginPath();
-      ctx.roundRect(bx, lineTop, bw, lanes.line, 3);
+      ctx.roundRect(bx, lineTop, bw, LINE_ROW, 3);
       ctx.fill();
       if (bw > 18) {
         ctx.save();
         ctx.beginPath();
-        ctx.rect(bx + 4, lineTop, bw - 8, lanes.line);
+        ctx.rect(bx + 4, lineTop, bw - 8, LINE_ROW);
         ctx.clip();
         ctx.fillStyle = palette["text-muted"];
-        ctx.fillText(`${i + 1}  ${line.words.map((wd) => wd.text).join(" ")}`, bx + 5, lineTop + lanes.line / 2 + 1);
+        ctx.fillText(`${i + 1}  ${line.words.map((wd) => wd.text).join(" ")}`, bx + 5, lineTop + LINE_ROW / 2 + 1);
         ctx.restore();
       }
-      nextLineHits.push({ lineId: line.id, x: bx, y: lineTop, w: bw, h: lanes.line });
+      nextLineHits.push({ lineId: line.id, x: bx, y: lineTop, w: bw, h: LINE_ROW });
     });
     lineHits.current = nextLineHits;
 
     const nextHits: Hit[] = [];
     const picked = new Set(selection.words.map(refKey));
     ctx.font = `${lanes.main >= 32 ? 13 : 11}px ${palette["font-ui"] || "sans-serif"}`;
+    ctx.textBaseline = "middle";
     for (const line of allLines(doc)) {
       const lineSelected = selection.lines.includes(line.id);
       for (const lane of LANES) {
-        const top = laneTop(h, lane);
-        const lh = lanes[lane];
+        const { top, height: lh } = rows[lane];
         laneWords(line, lane).forEach((word, index) => {
           if (word.begin === null || word.end === null || word.end < t0 || word.begin > t1) return;
           const ref = { lineId: line.id, lane, index };
@@ -249,7 +258,7 @@ export function Timeline(props: Props) {
 
     ctx.fillStyle = palette["text-muted"];
     ctx.font = `9px ${palette["font-ui"] || "sans-serif"}`;
-    ctx.fillText("BG", 4, laneTop(h, "bg") + lanes.bg / 2);
+    ctx.fillText("BG", 4, rows.bg.top + rows.bg.height / 2);
 
     const box = drag.current?.kind === "box" && drag.current.moved ? drag.current : null;
     if (box) {
@@ -299,6 +308,29 @@ export function Timeline(props: Props) {
       scheme.removeEventListener("change", draw);
     };
   }, [draw]);
+
+  const wantSpectrogram = props.view === "spectrogram";
+  const spectrogramLoads = useRef(new Map<string, Promise<SpectrogramImage>>());
+  useEffect(() => {
+    if (!wantSpectrogram) return;
+    const path = audio.path;
+    let load = spectrogramLoads.current.get(path);
+    if (!load) {
+      load = loadSpectrogram(path);
+      spectrogramLoads.current.set(path, load);
+      load.catch(() => spectrogramLoads.current.delete(path));
+    }
+    let current = true;
+    setSpectrogram((s) => (s?.path === path && s.image ? s : { path, image: null, error: null }));
+    load.then(
+      (image) => current && setSpectrogram({ path, image, error: null }),
+      (e: unknown) => current && setSpectrogram({ path, image: null, error: String(e) }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [wantSpectrogram, audio.path]);
+  spectrogramRef.current = spectrogram?.path === audio.path ? spectrogram.image : null;
 
   const zoomTo = useCallback(
     (next: number, anchorX?: number) => {
@@ -514,11 +546,10 @@ export function Timeline(props: Props) {
 
   /** Words and line spans the box touches. A box drawn only over the waveform takes every row in its time range. */
   const boxSelection = (d: Extract<Drag, { kind: "box" }>): { words: WordRef[]; lines: string[] } => {
-    const h = canvasRef.current!.clientHeight;
+    const rows = rowBoxes(canvasRef.current!.clientHeight, live.current.lanes);
     const [from, to] = [Math.min(d.from, d.to), Math.max(d.from, d.to)];
     const [top, bottom] = [Math.min(d.top, d.bottom), Math.max(d.top, d.bottom)];
-    const rows = laneHeights(h);
-    const touches = (row: Row) => bottom < laneTop(h, "line") || overlaps(top, bottom, laneTop(h, row), laneTop(h, row) + rows[row]);
+    const touches = (row: Row) => bottom < rows.line.top || overlaps(top, bottom, rows[row].top, rows[row].top + rows[row].height);
     const words: WordRef[] = [];
     const lines = new Set<string>();
     for (const line of allLines(live.current.doc)) {
@@ -577,7 +608,48 @@ export function Timeline(props: Props) {
         <button className="text-btn" onClick={() => zoomTo(minPps)} title="Fit whole song">
           Fit
         </button>
+        <span className="tl-sep" />
+        <button
+          className={`text-btn ${props.view === "spectrogram" ? "active" : ""}`}
+          onClick={() => props.onView(props.view === "spectrogram" ? "waveform" : "spectrogram")}
+          title="Show the spectrogram instead of the waveform"
+          aria-pressed={props.view === "spectrogram"}
+        >
+          Spectrogram
+        </button>
+        <button className={`text-btn ${laneMenu ? "active" : ""}`} onClick={() => setLaneMenu(!laneMenu)} title="Lane heights and spacing" aria-expanded={laneMenu}>
+          Lanes
+        </button>
       </div>
+      {props.view === "spectrogram" && spectrogram && !spectrogram.image && (
+        <div className="timeline-note">{spectrogram.error ?? "Computing spectrogram…"}</div>
+      )}
+      {laneMenu && <LaneMenu lanes={props.lanes} onChange={props.onLanes} />}
+    </div>
+  );
+}
+
+const LANE_LABELS: Record<keyof Lanes, string> = { main: "Main lyrics", gap: "Space between", bg: "Adlibs" };
+
+function LaneMenu({ lanes, onChange }: { lanes: Lanes; onChange: (lanes: Lanes) => void }) {
+  return (
+    <div className="lane-menu" role="group" aria-label="Lane sizes">
+      {(Object.keys(LANE_LABELS) as (keyof Lanes)[]).map((key) => (
+        <label key={key}>
+          <span>{LANE_LABELS[key]}</span>
+          <input
+            type="range"
+            min={LANE_RANGE[key][0]}
+            max={LANE_RANGE[key][1]}
+            value={lanes[key]}
+            onChange={(e) => onChange({ ...lanes, [key]: Number(e.target.value) })}
+          />
+          <span className="unit">{lanes[key]} px</span>
+        </label>
+      ))}
+      <button className="text-btn" onClick={() => onChange(DEFAULT_LANES)}>
+        Reset
+      </button>
     </div>
   );
 }

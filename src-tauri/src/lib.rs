@@ -36,6 +36,7 @@ pub fn run() {
             commands::cancel_download,
             commands::delete_model,
             commands::load_audio,
+            commands::load_spectrogram,
             commands::align,
             commands::cancel_align,
             updates::check_update,

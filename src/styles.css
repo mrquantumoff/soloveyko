@@ -1,41 +1,43 @@
 :root {
   color-scheme: dark;
-  --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-ui: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* Apple Music sets lyrics in SF Pro Display, which only Apple platforms ship; Inter's display optical size is the closest open font. */
+  --font-lyrics: -apple-system, "SF Pro Display", BlinkMacSystemFont, "Inter Variable", "Inter", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-  --bg: #111215;
-  --bg-raised: #18191d;
-  --bg-sunken: #0c0d0f;
-  --bg-hover: #23252b;
-  --bg-active: #2b2e35;
-  --border: #2a2c32;
-  --border-strong: #3a3d45;
-  --text: #e6e7ea;
-  --text-muted: #8b8f99;
-  --text-faint: #5d616b;
-  --accent: #f2b33d;
-  --accent-contrast: #1b1404;
-  --accent-soft: rgba(242, 179, 61, 0.14);
+  --bg: #0b1117;
+  --bg-raised: #111a22;
+  --bg-sunken: #070c11;
+  --bg-hover: #172430;
+  --bg-active: #1d2d3b;
+  --border: #1f2d39;
+  --border-strong: #2c3f4f;
+  --text: #e3edf3;
+  --text-muted: #8aa0ae;
+  --text-faint: #566977;
+  --accent: #2dd4bf;
+  --accent-contrast: #03201c;
+  --accent-soft: rgba(45, 212, 191, 0.14);
   --danger: #ef5b5b;
   --warn: #e8a03a;
   --warn-soft: rgba(232, 160, 58, 0.16);
   --ok: #4cc38a;
-  --info: #5aa9ff;
+  --info: #38bdf8;
 
-  --tl-bg: #0e0f12;
-  --tl-ruler: #15161a;
-  --tl-tick: #3a3d45;
-  --tl-wave: #3c4a5c;
-  --tl-wave-played: #6f8cad;
-  --tl-word: #2c3340;
-  --tl-word-active: #36465c;
-  --tl-word-low: #5a4220;
+  --tl-bg: #091017;
+  --tl-ruler: #0e1820;
+  --tl-tick: #2a3b49;
+  --tl-wave: #24485a;
+  --tl-wave-played: #3fa7b8;
+  --tl-word: #18303c;
+  --tl-word-active: #1f4757;
+  --tl-word-low: #4a3a1c;
   --tl-word-handle: rgba(255, 255, 255, 0.28);
   --tl-word-handle-sel: rgba(0, 0, 0, 0.45);
-  --tl-select-band: rgba(90, 169, 255, 0.07);
-  --tl-line: rgba(255, 255, 255, 0.07);
-  --tl-line-selected: rgba(90, 169, 255, 0.3);
-  --playhead: #ff5f57;
+  --tl-select-band: rgba(45, 212, 191, 0.07);
+  --tl-line: rgba(125, 211, 252, 0.08);
+  --tl-line-selected: rgba(45, 212, 191, 0.28);
+  --playhead: #38bdf8;
 
   --k-sung: #ffffff;
   --k-unsung: rgba(255, 255, 255, 0.28);
@@ -57,23 +59,23 @@
     --text: #1b1c20;
     --text-muted: #646874;
     --text-faint: #9a9daa;
-    --accent: #c98410;
+    --accent: #0f9488;
     --accent-contrast: #ffffff;
-    --accent-soft: rgba(201, 132, 16, 0.14);
+    --accent-soft: rgba(15, 148, 136, 0.12);
     --warn-soft: rgba(232, 160, 58, 0.22);
 
     --tl-bg: #fbfbfc;
     --tl-ruler: #f0f1f4;
     --tl-tick: #c6c8d0;
     --tl-wave: #b8c3d1;
-    --tl-wave-played: #6d86a6;
+    --tl-wave-played: #3a8fa0;
     --tl-word: #dfe4ec;
     --tl-word-active: #c9d6e8;
     --tl-word-low: #f3d6a8;
     --tl-word-handle: rgba(0, 0, 0, 0.25);
-    --tl-select-band: rgba(90, 140, 220, 0.09);
+    --tl-select-band: rgba(15, 148, 136, 0.08);
     --tl-line: rgba(0, 0, 0, 0.06);
-    --tl-line-selected: rgba(90, 140, 220, 0.3);
+    --tl-line-selected: rgba(15, 148, 136, 0.25);
 
     --k-sung: #16171b;
     --k-unsung: rgba(22, 23, 27, 0.25);
@@ -509,10 +511,12 @@ input[type="number"] {
 
 .karaoke {
   padding: 0 32px;
-  font-size: 26px;
+  font-family: var(--font-lyrics);
+  font-optical-sizing: auto;
+  font-size: 30px;
   font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
 }
 
 .karaoke.empty {
@@ -857,7 +861,7 @@ input[type="number"] {
 }
 
 .fit-recommended {
-  background: rgba(242, 179, 61, 0.18);
+  background: var(--accent-soft);
   color: var(--accent);
 }
 
@@ -1188,4 +1192,52 @@ button.link:disabled {
 .transport .speed {
   width: auto;
   padding-inline: 6px;
+}
+
+.tl-sep {
+  width: 1px;
+  margin: 3px 2px;
+  background: var(--border);
+}
+
+.timeline-zoom .text-btn.active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.timeline-note {
+  position: absolute;
+  top: 26px;
+  left: 12px;
+  padding: 2px 8px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--bg-raised) 85%, transparent);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.lane-menu {
+  position: absolute;
+  top: 54px;
+  right: 8px;
+  z-index: 2;
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
+}
+
+.lane-menu label {
+  display: grid;
+  grid-template-columns: 110px 140px 44px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.lane-menu .text-btn {
+  justify-self: end;
 }
