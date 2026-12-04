@@ -334,15 +334,17 @@ export function Timeline(props: Props) {
       return;
     }
     const lineId = found?.hit.ref.lineId;
-    if (found && lineId && found.mode === "body" && selection.lines.length > 1 && selection.lines.includes(lineId)) {
+    const inGroup = lineId !== undefined && selection.lines.length > 1 && selection.lines.includes(lineId);
+    if (found && lineId && found.mode === "body" && (inGroup || e.altKey)) {
+      const lines = inGroup ? selection.lines : [lineId];
       const word = wordAt(doc, found.hit.ref)!;
       const begins = allLines(doc)
-        .filter((l) => selection.lines.includes(l.id))
+        .filter((l) => lines.includes(l.id))
         .flatMap(wordTimes);
-      props.dispatch({ type: "select", word: found.hit.ref, keepLines: true });
+      props.dispatch({ type: "select", word: found.hit.ref, keepLines: inGroup });
       drag.current = {
         kind: "lines",
-        lines: selection.lines,
+        lines,
         gesture: `drag:${++gestureCount}`,
         startT: timeAt(e.clientX),
         anchor: word.begin!,
