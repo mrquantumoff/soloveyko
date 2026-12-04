@@ -21,7 +21,8 @@ pub struct SystemInfo {
     pub ram_mb: u64,
     pub cpu_threads: usize,
     pub gpus: Vec<Gpu>,
-    pub gpu_backend: &'static str,
+    /// The GPU backends this build tries, in order.
+    pub gpu_backend: String,
     pub recommendation: String,
 }
 
@@ -33,14 +34,6 @@ pub enum Fit {
     Slow,
     TooBig,
 }
-
-pub const GPU_BACKEND: &str = if cfg!(windows) {
-    "DirectML"
-} else if cfg!(target_os = "macos") {
-    "CoreML"
-} else {
-    "WebGPU (Vulkan)"
-};
 
 fn vendor_of(id: u32) -> &'static str {
     match id {
@@ -136,7 +129,7 @@ pub fn detect() -> SystemInfo {
         ram_mb: total_ram_mb(),
         cpu_threads: std::thread::available_parallelism().map_or(4, |n| n.get()),
         gpus: detect_gpus(),
-        gpu_backend: GPU_BACKEND,
+        gpu_backend: if crate::engine::GPU_BACKENDS.is_empty() { "none (CPU-only build)".into() } else { crate::engine::GPU_BACKENDS.join(", then ") },
         recommendation: String::new(),
     };
     info.recommendation = recommendation_text(&info);
@@ -151,8 +144,11 @@ const DESKTOP_RESERVE_MB: u64 = 2_048;
 const FAST_CPU_THREADS: usize = 12;
 
 impl SystemInfo {
-    /// Memory the best GPU can give a model, or 0 without a usable GPU.
+    /// Memory the best GPU can give a model, or 0 without a usable GPU (or a build without GPU backends).
     pub fn usable_vram_mb(&self) -> u64 {
+        if crate::engine::GPU_BACKENDS.is_empty() {
+            return 0;
+        }
         self.gpus
             .iter()
             .filter_map(|g| Some(if g.unified_memory { g.vram_mb? } else { g.vram_mb?.saturating_sub(DESKTOP_RESERVE_MB) }))

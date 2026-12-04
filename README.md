@@ -1,0 +1,82 @@
+# Soloveyko
+
+A desktop app that turns plain lyrics into word-synced Apple Music TTML. The alignment models download once and then run locally on your GPU or CPU.
+
+1. Open the song's audio.
+2. Paste or import the lyrics: plain text, LRC or TTML. `[Chorus]` headers name sections and `(parentheses)` mark backing vocals.
+3. Press **Sync**. The app strips the beat with UVR MDX-Net, runs Meta's Omnilingual CTC model and force-aligns every word.
+4. Fix what needs fixing on the waveform timeline. You can drag words, nudge with `[` and `]`, tap-sync, or re-align single lines. Words the model was unsure of are flagged.
+5. Save or export the TTML.
+
+## Models
+
+The Models panel detects your GPU and VRAM, recommends a setup, and labels every model by how it runs on your machine: recommended, good, slow, or too big.
+
+| Model | Download | Peak VRAM | CPU RAM | Notes |
+|---|---|---|---|---|
+| Omnilingual 300M | 1.3 GB | 2.5 GB | 3.1 GB | Small GPUs and slow CPUs |
+| Omnilingual 1B | 2.0 GB | 3.5 GB | 6.9 GB | **Default** wherever it fits |
+| Omnilingual 3B | 6.2 GB | 7.6 GB | 17 GB | Same word timing as 1B, slower, low self-confidence |
+| Omnilingual 7B | 13.1 GB | 14.5 GB | 35 GB | No accuracy gain in our tests |
+| UVR MDX-Net Voc FT | 67 MB | 2.6 GB | 2.5 GB | Vocal separation before alignment |
+
+On dedicated GPUs, 2 GB is kept free for the desktop. A model that doesn't fit runs on the CPU, and the app shows a notice if a GPU run fails and falls back.
+
+### How the recommendation was chosen
+
+We tested on 18 hard-to-understand rap songs: Nettspend, Yeat, Playboi Carti, Mavi (Turkish) and CLONNEX (Ukrainian). Line starts were scored against LRCLIB timestamps, all with MDX separation:
+
+| Model | Lines within 300 ms | Lines within 1 s | Time per song (RTX 5080, CUDA) |
+|---|---|---|---|
+| 300M | 59.7% | 96.2% | ~2 s |
+| 1B | 59.8% | 97.2% | ~3 s |
+| 3B | 60.6% | 97.6% | ~4 s |
+| 7B | 55.9% | 94.9% | slow on 16 GB |
+
+1B and 3B put 88% of words within 50 ms of each other. 1B is twice as fast, transcribes sung vocals best (59.9% CER against 72.5% for 3B), and flags 16% of words for review where 3B flags 52%.
+
+## Building
+
+You need Rust (edition 2024), [Bun](https://bun.sh), and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
+
+```sh
+bun install
+bun run tauri dev      # run in development
+bun run tauri build    # installers in target/release/bundle
+```
+
+### GPU backends
+
+ONNX Runtime's prebuilt binaries come in fixed combinations, so each build includes one set of GPU backends. `tauri.<platform>.conf.json` picks the default:
+
+| Build | Backends, tried in order | Command |
+|---|---|---|
+| Linux (default) | WebGPU over Vulkan: NVIDIA, AMD and Intel | `bun run tauri build` |
+| Linux, NVIDIA | CUDA | `bun run tauri build --config src-tauri/tauri.cuda.conf.json` |
+| Windows (default) | DirectML | `bun run tauri build` |
+| Windows, NVIDIA | CUDA, then DirectML | `bun run tauri build --config src-tauri/tauri.cuda-windows.conf.json` |
+| macOS | CoreML | `bun run tauri build` |
+
+CUDA builds need an NVIDIA driver plus the CUDA 13 runtime (`libcudart`, `libcublas`, `libcublasLt`, `libcurand`). On this test machine CUDA ran about twice as fast as WebGPU. If CUDA can't start, the app uses the next backend in the list, or the CPU.
+
+On Linux, audio playback inside the app needs Tauri's GStreamer plugin for `asset://` media. `tauri dev` and `tauri build` fetch it, and the deb and rpm packages bundle it.
+
+### Status
+
+The Linux builds (WebGPU and CUDA) are tested end to end. The Windows and macOS builds haven't been run yet.
+
+## Evaluation tools
+
+`tools/eval` scores alignment against LRCLIB line timestamps:
+
+```sh
+cargo eval-build                                    # or eval-build-cuda
+python3 tools/eval/fetch_lrclib.py ~/Music/test     # fetch lyrics/<song>.lrc
+tools/eval/run.sh ~/Music/test omni1b omni-1b mdx-voc-ft
+```
+
+`SOLOVEYKO_DEVICE=cpu|gpu` forces a device. `TRANSCRIPT=1` prints what the model heard, and `WORDS=file.json` dumps word times. `tools/eval/vram_peak.sh` and `tools/eval/peak_rss.py` measure memory.
+
+## Licences
+
+The code is MIT. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT comes from the Ultimate Vocal Remover project's public model repository; check its terms before redistributing.

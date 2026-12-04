@@ -3,3 +3,10 @@ rustflags = ["-C", "link-args=-Wl,-rpath,$ORIGIN:$ORIGIN/../lib/soloveyko"]
 
 [target.aarch64-unknown-linux-gnu]
 rustflags = ["-C", "link-args=-Wl,-rpath,$ORIGIN:$ORIGIN/../lib/soloveyko"]
+
+# Plain cargo builds pick the GPU backend explicitly (the app gets it from tauri.<platform>.conf.json):
+#   cargo eval-build        WebGPU (Linux)
+#   cargo eval-build-cuda   CUDA (NVIDIA, needs CUDA 13 and cuDNN 9)
+[alias]
+eval-build = "build --release -p soloveyko-core --features webgpu"
+eval-build-cuda = "build --release -p soloveyko-core --features cuda"

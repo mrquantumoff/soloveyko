@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Device {
     Cpu,
-    /// DirectML on Windows, CoreML on macOS, WebGPU (Vulkan) on Linux.
+    /// Whichever of [`GPU_BACKENDS`] initializes first.
     Gpu,
 }
 
@@ -28,30 +28,45 @@ fn builder(env: &Environment) -> Result<ort::session::builder::SessionBuilder> {
         .map_err(|e| anyhow::anyhow!("{e}"))?)
 }
 
-#[cfg(target_os = "linux")]
-fn gpu_provider() -> ort::ep::ExecutionProviderDispatch {
-    ort::ep::WebGPU::default().build().error_on_failure()
-}
-#[cfg(windows)]
-fn gpu_provider() -> ort::ep::ExecutionProviderDispatch {
-    ort::ep::DirectML::default().build().error_on_failure()
-}
-#[cfg(target_os = "macos")]
-fn gpu_provider() -> ort::ep::ExecutionProviderDispatch {
-    ort::ep::CoreML::default().build().error_on_failure()
+/// The GPU backends compiled into this build, in the order they're tried.
+pub const GPU_BACKENDS: &[&str] = &[
+    #[cfg(feature = "cuda")]
+    "CUDA",
+    #[cfg(feature = "directml")]
+    "DirectML",
+    #[cfg(feature = "coreml")]
+    "CoreML",
+    #[cfg(feature = "webgpu")]
+    "WebGPU (Vulkan)",
+];
+
+fn provider(name: &str) -> ort::ep::ExecutionProviderDispatch {
+    match name {
+        #[cfg(feature = "cuda")]
+        "CUDA" => ort::ep::CUDA::default().build().error_on_failure(),
+        #[cfg(feature = "directml")]
+        "DirectML" => ort::ep::DirectML::default().build().error_on_failure(),
+        #[cfg(feature = "coreml")]
+        "CoreML" => ort::ep::CoreML::default().build().error_on_failure(),
+        #[cfg(feature = "webgpu")]
+        "WebGPU (Vulkan)" => ort::ep::WebGPU::default().build().error_on_failure(),
+        _ => unreachable!("{name} is not compiled in"),
+    }
 }
 
-/// Loads `model` on `device`, falling back to CPU if the GPU provider can't initialize.
-/// Returns the device actually used.
+/// Loads `model` on `device`, trying each compiled GPU backend in turn and falling back to the CPU
+/// if none initializes. Returns the device actually used.
 pub fn load(env: &Environment, model: &Path, device: Device) -> Result<(Session, Device)> {
     if device == Device::Gpu {
-        let attempt = builder(env)?
-            .with_execution_providers([gpu_provider()])
-            .map_err(|e| anyhow::anyhow!("{e}"))
-            .and_then(|mut b| Ok(b.commit_from_file(model)?));
-        match attempt {
-            Ok(s) => return Ok((s, Device::Gpu)),
-            Err(e) => eprintln!("GPU provider unavailable, using CPU: {e:#}"),
+        for &name in GPU_BACKENDS {
+            let attempt = builder(env)?
+                .with_execution_providers([provider(name)])
+                .map_err(|e| anyhow::anyhow!("{e}"))
+                .and_then(|mut b| Ok(b.commit_from_file(model)?));
+            match attempt {
+                Ok(s) => return Ok((s, Device::Gpu)),
+                Err(e) => eprintln!("{name} unavailable: {e:#}"),
+            }
         }
     }
     Ok((builder(env)?.commit_from_file(model)?, Device::Cpu))
