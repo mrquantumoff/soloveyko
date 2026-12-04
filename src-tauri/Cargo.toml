@@ -20,6 +20,7 @@ soloveyko-core = { path = "../crates/core" }
 tauri = { version = "2.13", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2.9"
 tauri-plugin-fs = "2.8"
+tauri-plugin-updater = "2.14.1"
 
 [features]
 webgpu = ["soloveyko-core/webgpu"]

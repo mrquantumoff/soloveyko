@@ -116,6 +116,21 @@ export interface Commands {
   /** Progress arrives as `align-progress` events. Emissions are cached per audio + model + separator. */
   align: { args: { request: AlignRequest }; result: AlignedLine[] };
   cancel_align: { args: Record<string, never>; result: void };
+  /** Null when there is no newer public release, or in builds that can't update themselves. */
+  check_update: { args: Record<string, never>; result: UpdateInfo | null };
+  /** Downloads and installs the update found by `check_update`, then restarts the app. */
+  install_update: { args: Record<string, never>; result: void };
+}
+
+export interface UpdateInfo {
+  version: string;
+  currentVersion: string;
+  notes: string | null;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
 }
 
 /** Something the user should know about a run, e.g. a model fell back from the GPU to the CPU. */
@@ -128,4 +143,5 @@ export interface Events {
   "model-download-done": DownloadDone;
   "align-progress": AlignProgress;
   "align-notice": AlignNotice;
+  "update-progress": UpdateProgress;
 }

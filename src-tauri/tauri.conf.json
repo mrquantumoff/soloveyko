@@ -23,15 +23,33 @@
       "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost blob:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPCACHE/**", "$HOME/**"]
+        "scope": [
+          "$APPCACHE/**",
+          "$HOME/**"
+        ]
       }
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
     "category": "Music",
-    "shortDescription": "Word-synced Apple Music lyrics with local AI"
+    "shortDescription": "Word-synced Apple Music lyrics with local AI",
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU3OTE2NzNCNjg4Q0U2MzYKUldRMjVveG9PMmVSVjRIUkdodXJreTgrQ09YRFEybnNER25HNzZPOEw3STIzNHRJWC94bjFIR1AK",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

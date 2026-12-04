@@ -1,4 +1,5 @@
 mod commands;
+mod updates;
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -20,6 +21,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::PendingUpdate::default())
         .manage(AppState {
             system,
             pipeline: Mutex::new(pipeline),
@@ -35,6 +38,8 @@ pub fn run() {
             commands::load_audio,
             commands::align,
             commands::cancel_align,
+            updates::check_update,
+            updates::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Soloveyko");

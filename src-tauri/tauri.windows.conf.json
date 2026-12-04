@@ -1,8 +1,9 @@
 {
   "build": { "features": ["directml"] },
   "bundle": {
-    "resources": {
-      "../target/release/DirectML.dll": "DirectML.dll"
+    "targets": ["nsis"],
+    "windows": {
+      "nsis": { "installerHooks": "windows/hooks.nsh" }
     }
   }
 }

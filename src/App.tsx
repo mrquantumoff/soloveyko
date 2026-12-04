@@ -19,6 +19,7 @@ import { ModelsPanel } from "./components/ModelsPanel";
 import { StatusBar } from "./components/StatusBar";
 import { Timeline } from "./components/Timeline";
 import { TopBar } from "./components/TopBar";
+import { UpdateNotice } from "./components/UpdateNotice";
 import { Transport } from "./components/Transport";
 import { Icon, Toasts, formatClock, useConfirm, useToasts } from "./ui";
 
@@ -357,6 +358,7 @@ export function App() {
         }}
       />
       {dragging && !batch && <div className="drop-hint">Drop one audio or lyrics file to open it, or several to sync them in a batch</div>}
+      <UpdateNotice onError={notify} />
       <Toasts toasts={toasts} dismiss={dismiss} />
       {confirmElement}
     </div>

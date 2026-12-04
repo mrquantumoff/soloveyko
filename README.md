@@ -67,6 +67,14 @@ CUDA builds need an NVIDIA driver plus the CUDA 13 runtime (`libcudart`, `libcub
 
 On Linux, audio playback inside the app needs Tauri's GStreamer plugin for `asset://` media. `tauri dev` and `tauri build` fetch it, and the deb and rpm packages bundle it.
 
+### Updates and releases
+
+Installed builds check `api.usequadrant.dev` for updates at startup, the same release service Quadrant uses, and offer to install a newer version. A CUDA build only updates to CUDA builds, and each Linux package type (AppImage, deb, rpm) updates to its own kind. Set `SOLOVEYKO_NO_UPDATER=1` to turn the check off, for example in a distro package. Development builds never check.
+
+Pushing a `v*` tag builds signed installers for every flavor into a draft GitHub release. It then submits the release's `latest.json` to the updates API. The channel comes from the version: `v0.1.0` goes to `stable` and `v0.2.0-preview.1` to `preview`. Stable releases stay private until a release manager publishes them with Relman. Users can download them once the GitHub draft is published.
+
+The release workflow needs these repository secrets: `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (the updater signing key), plus `VERSION_UPDATE_TRIGGER_TOKEN` (the updates API key). Running the workflow by hand builds the installers as artifacts without releasing anything.
+
 ### Status
 
 The Linux builds (WebGPU and CUDA) are tested end to end. The Windows and macOS builds haven't been run yet.

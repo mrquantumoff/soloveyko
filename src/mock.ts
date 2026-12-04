@@ -238,6 +238,8 @@ const handlers: Handler = {
     }
   },
   cancel_align: async () => cancelAlign?.(),
+  check_update: async () => null,
+  install_update: async () => {},
 };
 
 export function mockInvoke<K extends keyof Commands>(cmd: K, args: Commands[K]["args"]): Promise<Commands[K]["result"]> {

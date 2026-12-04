@@ -1159,3 +1159,24 @@ button.link:disabled {
   font-size: 16px;
   pointer-events: none;
 }
+
+.update-notice {
+  position: fixed;
+  left: 16px;
+  bottom: 40px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 520px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow);
+}
+
+.update-notice > .icon {
+  color: var(--accent);
+}

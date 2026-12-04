@@ -1,14 +1,3 @@
 {
-  "build": {
-    "features": [
-      "cuda",
-      "directml"
-    ]
-  },
-  "bundle": {
-    "resources": {
-      "../target/release/onnxruntime_providers_shared.dll": "onnxruntime_providers_shared.dll",
-      "../target/release/onnxruntime_providers_cuda.dll": "onnxruntime_providers_cuda.dll"
-    }
-  }
+  "build": { "features": ["cuda", "directml"] }
 }
