@@ -95,7 +95,8 @@ fn detect_gpus() -> Vec<Gpu> {
     while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
         i += 1;
         let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { continue };
-        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+        // Skip WARP and Microsoft's Basic Render/Display adapters (vendor 0x1414), which VMs don't flag as software.
+        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || desc.VendorId == 0x1414 {
             continue;
         }
         let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
