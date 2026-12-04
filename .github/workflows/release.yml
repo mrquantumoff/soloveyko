@@ -1,6 +1,7 @@
 name: Release
 
 # Pushing a v* tag builds installers for every platform and GPU flavor into a draft release.
+# Running it by hand builds the same installers as workflow artifacts without touching releases.
 on:
   push:
     tags: ["v*"]
@@ -51,8 +52,20 @@ jobs:
         with:
           tauriScript: bun run tauri
           args: ${{ matrix.args }}
-          tagName: ${{ github.ref_name }}
-          releaseName: Soloveyko ${{ github.ref_name }}
+          tagName: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          releaseName: ${{ github.event_name == 'push' && format('Soloveyko {0}', github.ref_name) || '' }}
           releaseBody: See the README for which build to pick. The -cuda builds need an NVIDIA GPU with the CUDA 13 runtime installed.
           releaseDraft: true
           assetNamePattern: "[name]_[version]_[platform]_[arch]-${{ matrix.flavor }}[ext]"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: installers-${{ matrix.os }}-${{ matrix.flavor }}
+          path: |
+            target/release/bundle/**/*.deb
+            target/release/bundle/**/*.rpm
+            target/release/bundle/**/*.AppImage
+            target/release/bundle/**/*.exe
+            target/release/bundle/**/*.msi
+            target/release/bundle/**/*.dmg
+          retention-days: 3
