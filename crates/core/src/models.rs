@@ -1,0 +1,390 @@
+//! The model catalog and a resumable, checksum-verified downloader.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use crate::separate::MdxNet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Aligner,
+    Separator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Meta Omnilingual ASR CTC: cased characters of every script, `audio` → `logits`.
+    Omnilingual,
+    Separator(MdxNet),
+}
+
+pub struct RemoteFile {
+    /// Path inside the model's directory.
+    pub name: &'static str,
+    pub url: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+}
+
+pub struct Model {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub role: Role,
+    pub kind: Kind,
+    pub description: &'static str,
+    pub files: &'static [RemoteFile],
+    /// Peak GPU memory (MB) while running, weights included; measured on WebGPU (Vulkan) with an RTX 5080.
+    pub vram_mb: u32,
+    /// Peak RAM (MB) when running on the CPU, measured.
+    pub ram_mb: u32,
+    /// Wall-clock seconds per minute of audio on 8 CPU threads (measured on 32 and scaled); drives the "slow" badge.
+    pub cpu_secs_per_min: u32,
+    pub license: &'static str,
+    pub languages: &'static str,
+    /// The ONNX graph to load, relative to the model directory.
+    pub entry: &'static str,
+}
+
+macro_rules! hf {
+    ($repo:literal, $rev:literal, $path:literal) => {
+        concat!("https://huggingface.co/", $repo, "/resolve/", $rev, "/", $path)
+    };
+}
+
+const OMNI_TOKENIZER_SHA: &str = "8aa11a1092142ef472537476ef6e76541123e2f0d789b79f3ebd119008240b1e";
+
+pub static CATALOG: &[Model] = &[
+    Model {
+        id: "omni-300m",
+        name: "Omnilingual 300M",
+        role: Role::Aligner,
+        kind: Kind::Omnilingual,
+        description: "Meta's Omnilingual ASR (CTC, 1,600+ languages). Small and fast; runs fine on CPU.",
+        files: &[
+            RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-300M-v2-ONNX", "6c1096d65763f1d268a7ed61fe8874596f0a4eb8", "model.onnx"), size: 1_304_471_269, sha256: "5456d762fdd2f37de86999cddcd6829cee93ef0729f2cb485c5fc7830b0ebeeb" },
+            RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-300M-v2-ONNX", "6c1096d65763f1d268a7ed61fe8874596f0a4eb8", "tokenizer.model"), size: 91_481, sha256: OMNI_TOKENIZER_SHA },
+        ],
+        vram_mb: 2_300,
+        ram_mb: 3_100,
+        cpu_secs_per_min: 12,
+        license: "Apache-2.0",
+        languages: "1,600+ languages",
+        entry: "model.onnx",
+    },
+    Model {
+        id: "omni-1b",
+        name: "Omnilingual 1B",
+        role: Role::Aligner,
+        kind: Kind::Omnilingual,
+        description: "Omnilingual ASR 1B (fp16 weights). Noticeably better on fast or mumbled vocals.",
+        files: &[
+            RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "fp16/model.onnx"), size: 1_327_125, sha256: "0940bddb44754fc3bc31860f4034eacb8e077a2b7b1fe9abd2184d2330bd7f64" },
+            RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "fp16/model.onnx.data"), size: 1_987_614_912, sha256: "8a27d62d90f8956de3ffa7eb7c4ce6807d6b34997152c1293c26415fce23d0a7" },
+            RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "tokenizer.model"), size: 91_481, sha256: OMNI_TOKENIZER_SHA },
+        ],
+        vram_mb: 3_300,
+        ram_mb: 6_900,
+        cpu_secs_per_min: 27,
+        license: "Apache-2.0",
+        languages: "1,600+ languages",
+        entry: "model.onnx",
+    },
+    Model {
+        id: "omni-3b",
+        name: "Omnilingual 3B",
+        role: Role::Aligner,
+        kind: Kind::Omnilingual,
+        description: "Omnilingual ASR 3B (fp16 weights). High accuracy for hard-to-understand lyrics.",
+        files: &[
+            RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-3B-v2-ONNX", "8fb58071aa9c65f99e3a0cbd6a1d2cb79400298f", "fp16/model.onnx"), size: 1_651_271, sha256: "af71f4451bcf228bfb550097332eb4fe8d2ab9f696ec866286ca79056d379590" },
+            RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-3B-v2-ONNX", "8fb58071aa9c65f99e3a0cbd6a1d2cb79400298f", "fp16/model.onnx.data"), size: 6_241_560_768, sha256: "854a5ada33031dd78f266d115d825082396044eb0495a4a8980306cc422dd6bd" },
+            RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-3B-v2-ONNX", "8fb58071aa9c65f99e3a0cbd6a1d2cb79400298f", "tokenizer.model"), size: 91_481, sha256: OMNI_TOKENIZER_SHA },
+        ],
+        vram_mb: 7_200,
+        ram_mb: 17_300,
+        cpu_secs_per_min: 58,
+        license: "Apache-2.0",
+        languages: "1,600+ languages",
+        entry: "model.onnx",
+    },
+    Model {
+        id: "omni-7b",
+        name: "Omnilingual 7B",
+        role: Role::Aligner,
+        kind: Kind::Omnilingual,
+        description: "Omnilingual ASR 7B (fp16 weights). The largest model; for 16 GB+ GPUs.",
+        files: &[
+            RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-7B-v2-ONNX", "b291c0ff68e5b23232be49231d4d42fc4cff2c23", "fp16/model.onnx"), size: 3_500_941, sha256: "5db601452f6590bee00550f73064b74fee5d95f3fc8ca66e4d720289a6130d9f" },
+            RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-7B-v2-ONNX", "b291c0ff68e5b23232be49231d4d42fc4cff2c23", "fp16/model.onnx.data"), size: 13_093_906_624, sha256: "ce9d88bfd21c14b6ef69fdff5437b2b271c67a1be9b4dd048ee35d987a87decc" },
+            RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-7B-v2-ONNX", "b291c0ff68e5b23232be49231d4d42fc4cff2c23", "tokenizer.model"), size: 91_481, sha256: OMNI_TOKENIZER_SHA },
+        ],
+        vram_mb: 13_800,
+        ram_mb: 35_500,
+        cpu_secs_per_min: 122,
+        license: "Apache-2.0",
+        languages: "1,600+ languages",
+        entry: "model.onnx",
+    },
+    Model {
+        id: "mdx-voc-ft",
+        name: "UVR MDX-Net Voc FT",
+        role: Role::Separator,
+        kind: Kind::Separator(MdxNet { n_fft: 7680, dim_f: 3072, dim_t: 256, compensate_permille: 1021 }),
+        description: "Removes the beat before aligning. Fast on GPU and usable on CPU.",
+        files: &[RemoteFile { name: "model.onnx", url: "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx", size: 66_762_490, sha256: "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111" }],
+        vram_mb: 2_300,
+        ram_mb: 2_500,
+        cpu_secs_per_min: 25,
+        license: "MIT (UVR)",
+        languages: "any",
+        entry: "model.onnx",
+    },
+];
+
+pub fn get(id: &str) -> Option<&'static Model> {
+    CATALOG.iter().find(|m| m.id == id)
+}
+
+pub fn models_dir() -> PathBuf {
+    std::env::var_os("SOLOVEYKO_MODELS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("soloveyko").join("models"))
+}
+
+impl Model {
+    pub fn dir(&self) -> PathBuf {
+        models_dir().join(self.id)
+    }
+
+    pub fn entry_path(&self) -> PathBuf {
+        self.dir().join(self.entry)
+    }
+
+    pub fn download_bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+
+    /// Installed means every file is present with its final size (checksums are verified at download time).
+    pub fn installed(&self) -> bool {
+        self.files.iter().all(|f| fs::metadata(self.dir().join(f.name)).is_ok_and(|m| m.len() == f.size))
+    }
+
+    pub fn download(&self, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
+        let total = self.download_bytes();
+        let mut done = 0;
+        for f in self.files {
+            let path = self.dir().join(f.name);
+            // Stalls and dropped connections are common on multi-GB files; each retry resumes from the .part file.
+            let mut attempt = 0;
+            loop {
+                match fetch(f, &path, cancel, &mut |n| progress(done + n, total)) {
+                    Ok(()) => break,
+                    Err(e) if attempt < 8 && !cancel.load(Ordering::Relaxed) && !e.to_string().contains("checksum") => {
+                        attempt += 1;
+                        std::thread::sleep(Duration::from_secs(2 * attempt));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            done += f.size;
+        }
+        progress(total, total);
+        Ok(())
+    }
+
+    pub fn delete(&self) -> Result<()> {
+        if self.dir().exists() {
+            fs::remove_dir_all(self.dir())?;
+        }
+        Ok(())
+    }
+}
+
+/// Bytes per ranged request. Hugging Face's CDN throttles each connection to a few MB/s,
+/// so large files download as many chunks over parallel connections.
+const CHUNK: u64 = 16 << 20;
+const CONNECTIONS: usize = 12;
+/// Some CDN connections crawl at tens of KB/s; below this rate over a 10 s window, reconnect.
+const MIN_BYTES_PER_10S: u64 = 2 << 20;
+
+#[derive(Debug)]
+struct SlowConnection;
+impl std::fmt::Display for SlowConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("connection too slow")
+    }
+}
+impl std::error::Error for SlowConnection {}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .user_agent("soloveyko/0.1")
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .build()
+        .into()
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// Downloads `file` to `dest` through `dest.part`, resuming a partial download and verifying the checksum
+/// before the atomic rename. Re-running after success is a no-op.
+fn fetch(file: &RemoteFile, dest: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<()> {
+    if fs::metadata(dest).is_ok_and(|m| m.len() == file.size) {
+        return Ok(());
+    }
+    fs::create_dir_all(dest.parent().context("no parent dir")?)?;
+    let part = with_suffix(dest, ".part");
+    let log = with_suffix(dest, ".part.chunks");
+    fetch_chunks(file, &part, &log, cancel, progress)?;
+    let mut hasher = Sha256::new();
+    let mut f = File::open(&part)?;
+    let mut buf = vec![0u8; 4 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    fs::remove_file(&log).ok();
+    let got = format!("{:x}", hasher.finalize());
+    if got != file.sha256 {
+        fs::remove_file(&part).ok();
+        bail!("checksum mismatch for {}: got {got}, expected {}", file.url, file.sha256);
+    }
+    fs::rename(&part, dest)?;
+    Ok(())
+}
+
+/// Fills `part` (sized up front) chunk by chunk over parallel connections. `log` lists finished byte
+/// ranges, one `start end` pair per line, so an interrupted download resumes where it stopped.
+fn fetch_chunks(file: &RemoteFile, part: &Path, log: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<()> {
+    let size = file.size;
+    let chunks = size.div_ceil(CHUNK) as usize;
+    let chunk_len = |i: usize| (size - i as u64 * CHUNK).min(CHUNK);
+    let range = |i: usize| (i as u64 * CHUNK, i as u64 * CHUNK + chunk_len(i));
+    let finished: Vec<(u64, u64)> = fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (a, b) = l.split_once(' ')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        })
+        .collect();
+    let done: Vec<bool> = (0..chunks)
+        .map(|i| {
+            let (start, end) = range(i);
+            finished.iter().any(|&(a, b)| a <= start && end <= b)
+        })
+        .collect();
+    OpenOptions::new().create(true).truncate(false).write(true).open(part)?.set_len(size)?;
+    let log_file = OpenOptions::new().create(true).append(true).open(log)?;
+    let log_file = Mutex::new(log_file);
+    let pending: Vec<usize> = (0..chunks).filter(|&i| !done[i]).collect();
+    let downloaded = AtomicU64::new((0..chunks).filter(|&i| done[i]).map(chunk_len).sum());
+    let next = AtomicUsize::new(0);
+    let failure: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+    let agent = agent();
+    let worker = || -> Result<()> {
+        let mut out = OpenOptions::new().write(true).open(part)?;
+        while failure.lock().unwrap().is_none() {
+            let Some(&i) = pending.get(next.fetch_add(1, Ordering::Relaxed)) else { return Ok(()) };
+            let (start, end) = range(i);
+            let mut pos = start;
+            let mut attempt = 0;
+            // Each retry continues from the last byte written.
+            while let Err(e) = fetch_range(&agent, file.url, &mut out, &mut pos, end, cancel, &downloaded) {
+                if e.is::<SlowConnection>() && !cancel.load(Ordering::Relaxed) {
+                    continue;
+                }
+                if attempt == 8 || cancel.load(Ordering::Relaxed) {
+                    return Err(e);
+                }
+                attempt += 1;
+                std::thread::sleep(Duration::from_secs(2 * attempt));
+            }
+            writeln!(log_file.lock().unwrap(), "{start} {end}")?;
+        }
+        Ok(())
+    };
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..CONNECTIONS.min(pending.len()))
+            .map(|_| {
+                s.spawn(|| {
+                    if let Err(e) = worker() {
+                        failure.lock().unwrap().get_or_insert(e);
+                    }
+                })
+            })
+            .collect();
+        while handles.iter().any(|h| !h.is_finished()) {
+            progress(downloaded.load(Ordering::Relaxed));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    if let Some(e) = failure.into_inner().unwrap() {
+        return Err(e);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        bail!("cancelled");
+    }
+    progress(size);
+    Ok(())
+}
+
+/// Writes bytes `*pos..end` of `url` into `out` at the same offsets, advancing `*pos` as data lands.
+fn fetch_range(
+    agent: &ureq::Agent,
+    url: &str,
+    out: &mut File,
+    pos: &mut u64,
+    end: u64,
+    cancel: &AtomicBool,
+    downloaded: &AtomicU64,
+) -> Result<()> {
+    let resp = agent.get(url).header("Range", &format!("bytes={}-{}", *pos, end - 1)).call().with_context(|| format!("downloading {url}"))?;
+    if resp.status() != 206 {
+        bail!("{url} does not support ranged downloads (HTTP {})", resp.status());
+    }
+    out.seek(SeekFrom::Start(*pos))?;
+    let mut body = resp.into_body();
+    let mut reader = body.as_reader();
+    let mut buf = vec![0u8; 256 << 10];
+    let (mut window_start, mut window_bytes) = (std::time::Instant::now(), 0u64);
+    while *pos < end {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("cancelled");
+        }
+        if window_start.elapsed() >= Duration::from_secs(10) {
+            if window_bytes < MIN_BYTES_PER_10S {
+                return Err(SlowConnection.into());
+            }
+            (window_start, window_bytes) = (std::time::Instant::now(), 0);
+        }
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            bail!("connection closed at byte {} of {url}", *pos);
+        }
+        let n = n.min((end - *pos) as usize);
+        out.write_all(&buf[..n])?;
+        *pos += n as u64;
+        window_bytes += n as u64;
+        downloaded.fetch_add(n as u64, Ordering::Relaxed);
+    }
+    Ok(())
+}
