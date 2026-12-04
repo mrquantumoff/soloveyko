@@ -2,7 +2,7 @@ import { useState, type Dispatch } from "react";
 import type { LyricsDoc } from "../lyrics/model";
 import { wordAt } from "../editor/doc";
 import type { Action, Selection } from "../editor/state";
-import { usePlayerTime, usePlaying, type Player } from "../player";
+import { usePlaybackRate, usePlayerTime, usePlaying, type Player } from "../player";
 import { Icon, formatClock } from "../ui";
 
 interface Props {
@@ -50,6 +50,21 @@ function TimeField({ label, value, onChange }: { label: string; value: number | 
   );
 }
 
+const RATES = [0.25, 0.5, 0.75, 0.9, 1, 1.25, 1.5, 2];
+
+function Speed({ player }: { player: Player }) {
+  const rate = usePlaybackRate(player);
+  return (
+    <select className="speed" value={rate} onChange={(e) => player.setRate(Number(e.target.value))} aria-label="Playback speed" title="Playback speed; pitch stays the same">
+      {RATES.map((r) => (
+        <option key={r} value={r}>
+          {r}×
+        </option>
+      ))}
+    </select>
+  );
+}
+
 export function Transport(p: Props) {
   const playing = usePlaying(p.player);
   const [gapMs, setGapMs] = useState(300);
@@ -64,6 +79,7 @@ export function Transport(p: Props) {
         <Icon name={playing ? "pause" : "play"} size={18} />
       </button>
       <Clock player={p.player} duration={p.duration} />
+      <Speed player={p.player} />
       <span className="divider" />
       <button className={p.tapping ? "active" : ""} onClick={p.onTap} disabled={!p.hasAudio && !p.tapping} title="Tap sync: press Space or J on each word; hold for sustained words. Esc stops.">
         <Icon name="tap" />

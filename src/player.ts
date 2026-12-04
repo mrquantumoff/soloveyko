@@ -23,6 +23,8 @@ export class Player {
       });
     }
     this.audio.addEventListener("seeked", () => this.publish());
+    this.audio.addEventListener("ratechange", () => this.publish());
+    this.audio.preservesPitch = true;
   }
 
   private tick = () => {
@@ -65,6 +67,16 @@ export class Player {
 
   toggle = () => (this.playing ? this.pause() : this.play());
 
+  get rate(): number {
+    return this.audio.playbackRate;
+  }
+
+  /** Loading a new file resets `playbackRate` to the default, so both are set. */
+  setRate = (rate: number) => {
+    this.audio.defaultPlaybackRate = rate;
+    this.audio.playbackRate = rate;
+  };
+
   seek = (t: Seconds) => {
     if (!this.ready) return;
     this.audio.currentTime = Math.max(0, Math.min(t, this.duration || t));
@@ -75,3 +87,5 @@ export class Player {
 export const usePlayerTime = (player: Player): Seconds => useSyncExternalStore(player.subscribe, () => player.time);
 
 export const usePlaying = (player: Player): boolean => useSyncExternalStore(player.subscribe, () => player.playing);
+
+export const usePlaybackRate = (player: Player): number => useSyncExternalStore(player.subscribe, () => player.rate);

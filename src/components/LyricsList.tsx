@@ -109,6 +109,7 @@ export function LyricsList({ doc, selection, confidence, tap, dispatch, onSeek }
                 canMerge={line !== lines.at(-1)}
                 selectedLine={selection.lines.includes(line.id)}
                 selectedWord={selection.word?.lineId === line.id ? selection.word : null}
+                picked={pickedIn(selection, line.id)}
                 tapNext={tap?.next?.lineId === line.id ? tap.next : null}
                 confidence={lineConfidence(confidence, line)}
                 agentOptions={agentOptions}
@@ -124,6 +125,15 @@ export function LyricsList({ doc, selection, confidence, tap, dispatch, onSeek }
   );
 }
 
+/** Keys of the line's words in a multi-word selection, joined so the memoized row sees a stable value. */
+const pickedIn = (selection: Selection, lineId: string): string =>
+  selection.words.length > 1
+    ? selection.words
+        .filter((r) => r.lineId === lineId)
+        .map(refKey)
+        .join(" ")
+    : "";
+
 interface RowProps {
   line: Line;
   number: number;
@@ -131,6 +141,7 @@ interface RowProps {
   canMerge: boolean;
   selectedLine: boolean;
   selectedWord: WordRef | null;
+  picked: string;
   tapNext: WordRef | null;
   confidence: (number | undefined)[];
   agentOptions: string[];
@@ -157,7 +168,7 @@ const LineRow = memo(function LineRow(p: RowProps) {
     const classes = [
       "chip",
       lane === "bg" && "chip-bg",
-      sameRef(ref, p.selectedWord) && "selected",
+      (sameRef(ref, p.selectedWord) || p.picked.split(" ").includes(refKey(ref))) && "selected",
       sameRef(ref, p.tapNext) && "tap-next",
       word.begin === null && "untimed",
       conf !== undefined && conf < LOW_CONFIDENCE && "low",

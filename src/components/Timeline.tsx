@@ -15,23 +15,36 @@ interface Props {
   dispatch: Dispatch<Action>;
 }
 
-interface Hit {
-  ref: WordRef;
+interface Box {
   x: number;
   y: number;
   w: number;
   h: number;
 }
 
+interface Hit extends Box {
+  ref: WordRef;
+}
+
+interface LineHit extends Box {
+  lineId: string;
+}
+
 type Drag =
   | { kind: "word"; ref: WordRef; mode: "begin" | "end" | "body"; gesture: string; startT: Seconds; begin: Seconds; end: Seconds }
-  | { kind: "lines"; lines: string[]; gesture: string; startT: Seconds; anchor: Seconds; minBegin: Seconds; applied: Seconds }
-  | { kind: "marquee"; from: Seconds; to: Seconds }
+  /** Moves several words or lines together; `move` turns a time delta into the edit. */
+  | { kind: "group"; move: (delta: Seconds, gesture: string) => Action; gesture: string; startT: Seconds; anchor: Seconds; minBegin: Seconds; applied: Seconds }
+  /** A selection box: times across, canvas pixels down. */
+  | { kind: "box"; from: Seconds; to: Seconds; top: number; bottom: number; additive: boolean; moved: boolean }
   | { kind: "scrub" };
+
+/** Rows under the waveform: line spans, then main words, then backing vocals. */
+type Row = Lane | "line";
 
 const RULER = 18;
 const LANE_GAP = 4;
 const EDGE_PX = 6;
+const CLICK_PX = 3;
 const SNAP_PX = 8;
 const MAX_PPS = 800;
 const DEFAULT_PPS = 90;
@@ -48,6 +61,8 @@ const PALETTE = [
   "tl-word-low",
   "tl-word-handle",
   "tl-word-handle-sel",
+  "tl-line",
+  "tl-line-selected",
   "accent",
   "accent-contrast",
   "text",
@@ -60,15 +75,20 @@ const PALETTE = [
 let gestureCount = 0;
 
 /** Word lanes grow with the timeline so a taller timeline gives roomier words. */
-const laneHeights = (height: number): Record<Lane, number> => ({
+const laneHeights = (height: number): Record<Row, number> => ({
+  line: Math.round(Math.min(20, Math.max(14, height * 0.08))),
   main: Math.round(Math.min(44, Math.max(24, height * 0.14))),
   bg: Math.round(Math.min(32, Math.max(18, height * 0.1))),
 });
 
-function laneTop(height: number, lane: Lane): number {
+function laneTop(height: number, row: Row): number {
   const lh = laneHeights(height);
-  return lane === "bg" ? height - lh.bg - LANE_GAP : height - lh.bg - lh.main - 2 * LANE_GAP;
+  if (row === "bg") return height - lh.bg - LANE_GAP;
+  if (row === "main") return height - lh.bg - lh.main - 2 * LANE_GAP;
+  return height - lh.bg - lh.main - lh.line - 3 * LANE_GAP;
 }
+
+const overlaps = (a0: number, a1: number, b0: number, b1: number) => a0 < b1 && a1 > b0;
 
 const wordTimes = (line: { words: { begin: Seconds | null; end: Seconds | null }[]; background: { begin: Seconds | null; end: Seconds | null }[] }) =>
   [...line.words, ...line.background].flatMap((wd) => (wd.begin !== null && wd.end !== null ? [wd.begin, wd.end] : []));
@@ -92,6 +112,7 @@ export function Timeline(props: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const live = useRef(props);
   const hits = useRef<Hit[]>([]);
+  const lineHits = useRef<LineHit[]>([]);
   const drag = useRef<Drag | null>(null);
   const [pps, setPps] = useState(DEFAULT_PPS);
   const ppsRef = useRef(pps);
@@ -125,7 +146,7 @@ export function Timeline(props: Props) {
     ctx.fillRect(0, 0, w, h);
 
     const waveTop = RULER + 4;
-    const waveBottom = laneTop(h, "main") - LANE_GAP;
+    const waveBottom = laneTop(h, "line") - LANE_GAP;
     const mid = (waveTop + waveBottom) / 2;
     const amp = (waveBottom - waveTop) / 2;
 
@@ -134,14 +155,6 @@ export function Timeline(props: Props) {
       if (!selection.lines.includes(line.id)) continue;
       const times = wordTimes(line);
       if (times.length > 0) ctx.fillRect(x(Math.min(...times)), RULER, (Math.max(...times) - Math.min(...times)) * scale, h - RULER);
-    }
-    const band = drag.current?.kind === "marquee" ? drag.current : null;
-    if (band) {
-      ctx.fillStyle = palette["tl-select-band"];
-      ctx.fillRect(x(Math.min(band.from, band.to)), RULER, Math.abs(band.to - band.from) * scale, h - RULER);
-      ctx.fillStyle = palette["accent"];
-      ctx.fillRect(x(band.from), RULER, 1, h - RULER);
-      ctx.fillRect(x(band.to), RULER, 1, h - RULER);
     }
 
     const played = palette["tl-wave-played"];
@@ -169,8 +182,36 @@ export function Timeline(props: Props) {
       ctx.fillText(tickLabel(t, step), x(t) + 3, RULER / 2);
     }
 
-    const nextHits: Hit[] = [];
     const lanes = laneHeights(h);
+    const nextLineHits: LineHit[] = [];
+    const lineTop = laneTop(h, "line");
+    ctx.font = `10px ${palette["font-ui"] || "sans-serif"}`;
+    allLines(doc).forEach((line, i) => {
+      const times = wordTimes(line);
+      if (times.length === 0) return;
+      const [begin, end] = [Math.min(...times), Math.max(...times)];
+      if (end < t0 || begin > t1) return;
+      const bx = x(begin);
+      const bw = Math.max(3, (end - begin) * scale);
+      ctx.fillStyle = selection.lines.includes(line.id) ? palette["tl-line-selected"] : palette["tl-line"];
+      ctx.beginPath();
+      ctx.roundRect(bx, lineTop, bw, lanes.line, 3);
+      ctx.fill();
+      if (bw > 18) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(bx + 4, lineTop, bw - 8, lanes.line);
+        ctx.clip();
+        ctx.fillStyle = palette["text-muted"];
+        ctx.fillText(`${i + 1}  ${line.words.map((wd) => wd.text).join(" ")}`, bx + 5, lineTop + lanes.line / 2 + 1);
+        ctx.restore();
+      }
+      nextLineHits.push({ lineId: line.id, x: bx, y: lineTop, w: bw, h: lanes.line });
+    });
+    lineHits.current = nextLineHits;
+
+    const nextHits: Hit[] = [];
+    const picked = new Set(selection.words.map(refKey));
     ctx.font = `${lanes.main >= 32 ? 13 : 11}px ${palette["font-ui"] || "sans-serif"}`;
     for (const line of allLines(doc)) {
       const lineSelected = selection.lines.includes(line.id);
@@ -182,7 +223,7 @@ export function Timeline(props: Props) {
           const ref = { lineId: line.id, lane, index };
           const bx = x(word.begin);
           const bw = Math.max(3, (word.end - word.begin) * scale);
-          const selected = sameRef(ref, selection.word);
+          const selected = sameRef(ref, selection.word) || picked.has(refKey(ref));
           const low = (confidence[refKey(ref)] ?? 0) < LOW_CONFIDENCE;
           ctx.fillStyle = selected ? palette["accent"] : low ? palette["tl-word-low"] : lineSelected ? palette["tl-word-active"] : palette["tl-word"];
           ctx.beginPath();
@@ -209,6 +250,18 @@ export function Timeline(props: Props) {
     ctx.fillStyle = palette["text-muted"];
     ctx.font = `9px ${palette["font-ui"] || "sans-serif"}`;
     ctx.fillText("BG", 4, laneTop(h, "bg") + lanes.bg / 2);
+
+    const box = drag.current?.kind === "box" && drag.current.moved ? drag.current : null;
+    if (box) {
+      const bx = x(Math.min(box.from, box.to));
+      const by = Math.min(box.top, box.bottom);
+      const [bw, bh] = [Math.abs(box.to - box.from) * scale, Math.abs(box.bottom - box.top)];
+      ctx.fillStyle = palette["tl-select-band"];
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle = palette["accent"];
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 0.5, by + 0.5, bw, bh);
+    }
 
     const px = x(now);
     if (px >= 0 && px <= w) {
@@ -306,14 +359,22 @@ export function Timeline(props: Props) {
     return (clientX - scroller.getBoundingClientRect().left + scroller.scrollLeft) / ppsRef.current;
   };
 
-  const hitAt = (e: React.PointerEvent) => {
+  const local = (e: React.PointerEvent) => {
     const rect = canvasRef.current!.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
+    return { px: e.clientX - rect.left, py: e.clientY - rect.top };
+  };
+
+  const hitAt = (e: React.PointerEvent) => {
+    const { px, py } = local(e);
     const hit = hits.current.findLast((hb) => px >= hb.x - 2 && px <= hb.x + hb.w + 2 && py >= hb.y && py <= hb.y + hb.h);
     if (!hit) return null;
     const mode: "begin" | "end" | "body" = hit.w < 14 ? "body" : px - hit.x < EDGE_PX ? "begin" : hit.x + hit.w - px < EDGE_PX ? "end" : "body";
     return { hit, mode };
+  };
+
+  const lineHitAt = (e: React.PointerEvent) => {
+    const { px, py } = local(e);
+    return lineHits.current.find((hb) => px >= hb.x && px <= hb.x + hb.w && py >= hb.y && py <= hb.y + hb.h) ?? null;
   };
 
   const snapCandidates = (ref: WordRef): Seconds[] => {
@@ -324,52 +385,73 @@ export function Timeline(props: Props) {
     return [...neighbours.filter((t) => t !== null), player.time];
   };
 
+  const startGroup = (e: React.PointerEvent, anchor: Seconds, times: Seconds[], move: (delta: Seconds, gesture: string) => Action) => {
+    drag.current = { kind: "group", move, gesture: `drag:${++gestureCount}`, startT: timeAt(e.clientX), anchor, minBegin: Math.min(...times), applied: 0 };
+  };
+
+  const linesDrag = (e: React.PointerEvent, lines: string[], anchor: Seconds) => {
+    const times = allLines(live.current.doc)
+      .filter((l) => lines.includes(l.id))
+      .flatMap(wordTimes);
+    startGroup(e, anchor, times, (delta, gesture) => ({ type: "offset", delta, lines, gesture }));
+  };
+
+  const onWordDown = (e: React.PointerEvent, hit: Hit, mode: "begin" | "end" | "body") => {
+    const { doc, selection } = live.current;
+    const ref = hit.ref;
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      const has = selection.words.some((r) => sameRef(r, ref));
+      const words = has ? selection.words.filter((r) => !sameRef(r, ref)) : [...selection.words, ref];
+      props.dispatch({ type: "selectWords", words, lines: [...new Set(words.map((r) => r.lineId))] });
+      drag.current = null;
+      return;
+    }
+    const word = wordAt(doc, ref)!;
+    const inWords = selection.words.length > 1 && selection.words.some((r) => sameRef(r, ref));
+    const inLines = selection.lines.length > 1 && selection.lines.includes(ref.lineId);
+    if (mode === "body" && (inWords || inLines || e.altKey)) {
+      props.dispatch({ type: "select", word: ref, keepLines: inWords || inLines });
+      if (inWords) {
+        const refs = selection.words;
+        const times = refs.flatMap((r) => wordAt(doc, r)?.begin ?? []);
+        startGroup(e, word.begin!, times, (delta, gesture) => ({ type: "moveWords", refs, delta, gesture }));
+      } else {
+        linesDrag(e, inLines ? selection.lines : [ref.lineId], word.begin!);
+      }
+      return;
+    }
+    props.dispatch({ type: "select", word: ref });
+    drag.current = { kind: "word", ref, mode, gesture: `drag:${++gestureCount}`, startT: timeAt(e.clientX), begin: word.begin!, end: word.end! };
+  };
+
+  const onLineDown = (e: React.PointerEvent, hit: LineHit) => {
+    const { selection } = live.current;
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      props.dispatch({ type: "selectLines", lines: extendSelection(hit.lineId, e.shiftKey) });
+      drag.current = null;
+      return;
+    }
+    const lines = selection.lines.length > 1 && selection.lines.includes(hit.lineId) ? selection.lines : [hit.lineId];
+    if (lines.length === 1) props.dispatch({ type: "selectWords", words: [], lines });
+    const line = allLines(live.current.doc).find((l) => l.id === hit.lineId)!;
+    linesDrag(e, lines, Math.min(...wordTimes(line)));
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    const found = hitAt(e);
-    const { doc, selection } = live.current;
-    if (found && (e.ctrlKey || e.metaKey || e.shiftKey)) {
-      props.dispatch({ type: "selectLines", lines: extendSelection(found.hit.ref.lineId, e.shiftKey) });
-      return;
-    }
-    const lineId = found?.hit.ref.lineId;
-    const inGroup = lineId !== undefined && selection.lines.length > 1 && selection.lines.includes(lineId);
-    if (found && lineId && found.mode === "body" && (inGroup || e.altKey)) {
-      const lines = inGroup ? selection.lines : [lineId];
-      const word = wordAt(doc, found.hit.ref)!;
-      const begins = allLines(doc)
-        .filter((l) => lines.includes(l.id))
-        .flatMap(wordTimes);
-      props.dispatch({ type: "select", word: found.hit.ref, keepLines: inGroup });
-      drag.current = {
-        kind: "lines",
-        lines,
-        gesture: `drag:${++gestureCount}`,
-        startT: timeAt(e.clientX),
-        anchor: word.begin!,
-        minBegin: Math.min(...begins),
-        applied: 0,
-      };
-    } else if (found) {
-      const word = wordAt(doc, found.hit.ref)!;
-      props.dispatch({ type: "select", word: found.hit.ref });
-      drag.current = {
-        kind: "word",
-        ref: found.hit.ref,
-        mode: found.mode,
-        gesture: `drag:${++gestureCount}`,
-        startT: timeAt(e.clientX),
-        begin: word.begin!,
-        end: word.end!,
-      };
-    } else if (e.shiftKey) {
-      const t = timeAt(e.clientX);
-      drag.current = { kind: "marquee", from: t, to: t };
-    } else {
+    const { py } = local(e);
+    if (py < RULER) {
       drag.current = { kind: "scrub" };
       player.seek(timeAt(e.clientX));
+      return;
     }
+    const found = hitAt(e);
+    if (found) return onWordDown(e, found.hit, found.mode);
+    const line = lineHitAt(e);
+    if (line) return onLineDown(e, line);
+    const t = timeAt(e.clientX);
+    drag.current = { kind: "box", from: t, to: t, top: py, bottom: py, additive: e.shiftKey || e.ctrlKey || e.metaKey, moved: false };
   };
 
   /** Ctrl toggles one line in the selection; Shift selects every line from the first selected one. */
@@ -388,23 +470,27 @@ export function Timeline(props: Props) {
     const d = drag.current;
     if (!d) {
       const found = hitAt(e);
-      e.currentTarget.style.cursor = !found ? "text" : found.mode === "body" ? "grab" : "ew-resize";
+      const style = e.currentTarget.style;
+      if (found) style.cursor = found.mode === "body" ? "grab" : "ew-resize";
+      else style.cursor = lineHitAt(e) ? "grab" : local(e).py < RULER ? "text" : "crosshair";
       return;
     }
     if (d.kind === "scrub") {
       player.seek(timeAt(e.clientX));
       return;
     }
-    if (d.kind === "marquee") {
+    if (d.kind === "box") {
       d.to = timeAt(e.clientX);
+      d.bottom = local(e).py;
+      d.moved ||= Math.abs(d.to - d.from) * ppsRef.current > CLICK_PX || Math.abs(d.bottom - d.top) > CLICK_PX;
       draw();
       return;
     }
-    if (d.kind === "lines") {
+    if (d.kind === "group") {
       let delta = Math.max(-d.minBegin, timeAt(e.clientX) - d.startT);
       const snapped = e.shiftKey ? null : snapTime(d.anchor + delta, [player.time], SNAP_PX / ppsRef.current);
       if (snapped !== null) delta = Math.max(-d.minBegin, snapped - d.anchor);
-      if (delta !== d.applied) props.dispatch({ type: "offset", delta: delta - d.applied, lines: d.lines, gesture: d.gesture });
+      if (delta !== d.applied) props.dispatch(d.move(delta - d.applied, d.gesture));
       d.applied = delta;
       return;
     }
@@ -426,18 +512,43 @@ export function Timeline(props: Props) {
     }
   };
 
+  /** Words and line spans the box touches. A box drawn only over the waveform takes every row in its time range. */
+  const boxSelection = (d: Extract<Drag, { kind: "box" }>): { words: WordRef[]; lines: string[] } => {
+    const h = canvasRef.current!.clientHeight;
+    const [from, to] = [Math.min(d.from, d.to), Math.max(d.from, d.to)];
+    const [top, bottom] = [Math.min(d.top, d.bottom), Math.max(d.top, d.bottom)];
+    const rows = laneHeights(h);
+    const touches = (row: Row) => bottom < laneTop(h, "line") || overlaps(top, bottom, laneTop(h, row), laneTop(h, row) + rows[row]);
+    const words: WordRef[] = [];
+    const lines = new Set<string>();
+    for (const line of allLines(live.current.doc)) {
+      const times = wordTimes(line);
+      if (touches("line") && times.length > 0 && overlaps(from, to, Math.min(...times), Math.max(...times))) lines.add(line.id);
+      for (const lane of LANES) {
+        if (!touches(lane)) continue;
+        laneWords(line, lane).forEach((word, index) => {
+          if (word.begin === null || word.end === null || !overlaps(from, to, word.begin, word.end)) return;
+          words.push({ lineId: line.id, lane, index });
+          lines.add(line.id);
+        });
+      }
+    }
+    return { words, lines: [...lines] };
+  };
+
   const onPointerUp = () => {
     const d = drag.current;
     drag.current = null;
-    if (d?.kind !== "marquee") return;
-    const [from, to] = [Math.min(d.from, d.to), Math.max(d.from, d.to)];
-    const lines = allLines(live.current.doc)
-      .filter((l) => {
-        const times = wordTimes(l);
-        return times.length > 0 && Math.min(...times) < to && Math.max(...times) > from;
-      })
-      .map((l) => l.id);
-    props.dispatch({ type: "selectLines", lines });
+    if (d?.kind !== "box") return;
+    if (!d.moved) {
+      player.seek(d.from);
+      return;
+    }
+    const picked = boxSelection(d);
+    const { selection } = live.current;
+    const words = d.additive ? [...selection.words, ...picked.words.filter((r) => !selection.words.some((s) => sameRef(s, r)))] : picked.words;
+    const lines = d.additive ? [...new Set([...selection.lines, ...picked.lines])] : picked.lines;
+    props.dispatch({ type: "selectWords", words, lines });
     draw();
   };
 

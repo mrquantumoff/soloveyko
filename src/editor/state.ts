@@ -1,6 +1,6 @@
 import type { AlignedLine, WordTime } from "../api";
 import type { Line, LyricsDoc, Seconds, Word } from "../lyrics/model";
-import { cloneDoc, docTiming } from "../lyrics/ops";
+import { cloneDoc, docTiming, lineBegin, lineEnd } from "../lyrics/ops";
 import { lineToText, parseLine } from "../lyrics/plain";
 import {
   LANES,
@@ -38,7 +38,10 @@ export interface TapState {
 }
 
 export interface Selection {
+  /** The word the inspector and nudges act on. */
   word: WordRef | null;
+  /** Every selected word; dragging one of them moves them all. */
+  words: WordRef[];
   lines: string[];
 }
 
@@ -60,9 +63,11 @@ export type Action =
   /** `keepLines` keeps a multi-line selection, so the word can be dragged together with those lines. */
   | { type: "select"; word: WordRef | null; keepLines?: boolean }
   | { type: "selectLines"; lines: string[] }
+  | { type: "selectWords"; words: WordRef[]; lines: string[] }
   | { type: "selectStep"; delta: 1 | -1 }
   | { type: "setTime"; ref: WordRef; edge: Edge; time: Seconds; gesture?: string }
   | { type: "moveWord"; ref: WordRef; begin: Seconds; gesture?: string }
+  | { type: "moveWords"; refs: WordRef[]; delta: Seconds; gesture?: string }
   | { type: "nudge"; edge: Edge; delta: Seconds }
   | { type: "tapStart"; from: WordRef | null }
   | { type: "tapDown"; time: Seconds }
@@ -90,17 +95,39 @@ export const HOLD_THRESHOLD = 0.3;
 export const MAX_AUTO_END = 3;
 
 export function initEditor(doc: LyricsDoc): EditorState {
-  const unique = dedupeLineIds(doc);
+  const unique = withLineTimes(dedupeLineIds(doc));
   return {
     doc: unique,
     confidence: {},
     savedDoc: unique,
-    selection: { word: null, lines: [] },
+    selection: NO_SELECTION,
     past: [],
     future: [],
     gesture: null,
     tap: null,
   };
+}
+
+const NO_SELECTION: Selection = { word: null, words: [], lines: [] };
+
+const only = (word: WordRef): Selection => ({ word, words: [word], lines: [word.lineId] });
+
+/** Makes each line span its words, from the first word's begin to the last word's end. */
+function syncLineTimes(doc: LyricsDoc): boolean {
+  let changed = false;
+  for (const line of allLines(doc)) {
+    const [begin, end] = [lineBegin(line), lineEnd(line)];
+    if (line.begin === begin && line.end === end) continue;
+    line.begin = begin;
+    line.end = end;
+    changed = true;
+  }
+  return changed;
+}
+
+function withLineTimes(doc: LyricsDoc): LyricsDoc {
+  const next = cloneDoc(doc);
+  return syncLineTimes(next) ? next : doc;
 }
 
 function dedupeLineIds(doc: LyricsDoc): LyricsDoc {
@@ -144,6 +171,7 @@ function edit(state: EditorState, mutate: Mutation, gesture: string | null = nul
   const draft = cloneDoc(state.doc);
   const draftConfidence = { ...state.confidence };
   if (mutate(draft, draftConfidence) === false) return state;
+  syncLineTimes(draft);
   draft.timing = docTiming(draft);
   const doc = shareUnchanged(state.doc, draft);
   const confidence = sameConfidence(state.confidence, draftConfidence) ? state.confidence : draftConfidence;
@@ -154,8 +182,10 @@ function edit(state: EditorState, mutate: Mutation, gesture: string | null = nul
 
 function validSelection(doc: LyricsDoc, selection: Selection): Selection {
   const word = selection.word && wordAt(doc, selection.word) ? selection.word : null;
+  const words = selection.words.filter((ref) => wordAt(doc, ref));
   const lines = selection.lines.filter((id) => findLine(doc, id));
-  return word === selection.word && lines.length === selection.lines.length ? selection : { word, lines };
+  const same = word === selection.word && words.length === selection.words.length && lines.length === selection.lines.length;
+  return same ? selection : { word, words, lines };
 }
 
 const clampTime = (t: Seconds): Seconds => Math.max(0, Math.round(t * 1000) / 1000);
@@ -241,7 +271,7 @@ function tapDown(state: EditorState, time: Seconds): EditorState {
   return {
     ...next,
     tap: { next: after, last: cur, downAt: time, lastEndFixed: false },
-    selection: { word: cur, lines: [cur.lineId] },
+    selection: only(cur),
   };
 }
 
@@ -298,21 +328,29 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
       return initEditor(action.doc);
     case "saved":
       return { ...state, savedDoc: state.doc, gesture: null };
-    case "select":
+    case "select": {
+      const { word, keepLines } = action;
+      if (!word) return { ...state, gesture: null, selection: { ...state.selection, word: null, words: [] } };
+      const inWords = state.selection.words.some((r) => sameRef(r, word));
+      const selection = keepLines ? { word, words: inWords ? state.selection.words : [word], lines: state.selection.lines } : only(word);
+      return { ...state, gesture: null, selection };
+    }
+    case "selectLines":
       return {
         ...state,
-        gesture: null,
-        selection: { word: action.word, lines: action.word && !action.keepLines ? [action.word.lineId] : state.selection.lines },
+        selection: { word: state.selection.word, words: state.selection.words.filter((r) => action.lines.includes(r.lineId)), lines: action.lines },
       };
-    case "selectLines":
-      return { ...state, selection: { word: state.selection.word, lines: action.lines } };
+    case "selectWords": {
+      const word = action.words.find((r) => sameRef(r, state.selection.word)) ?? action.words[0] ?? null;
+      return { ...state, gesture: null, selection: { word, words: action.words, lines: action.lines } };
+    }
     case "selectStep": {
       const order = wordOrder(state.doc);
       if (order.length === 0) return state;
       const at = order.findIndex((r) => sameRef(r, state.selection.word));
       const index = at < 0 ? (action.delta > 0 ? 0 : order.length - 1) : at + action.delta;
       const word = order[Math.min(order.length - 1, Math.max(0, index))]!;
-      return { ...state, gesture: null, selection: { word, lines: [word.lineId] } };
+      return { ...state, gesture: null, selection: only(word) };
     }
     case "setTime":
       return edit(
@@ -335,6 +373,25 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
           if (begin === word.begin) return false;
           word.end = clampTime(begin + (word.end - word.begin));
           word.begin = begin;
+        },
+        action.gesture ?? null,
+      );
+    case "moveWords":
+      return edit(
+        state,
+        (doc, confidence) => {
+          const words = action.refs.flatMap((ref) => {
+            const word = wordAt(doc, ref);
+            return word && word.begin !== null && word.end !== null ? [{ ref, word }] : [];
+          });
+          if (words.length === 0) return false;
+          const delta = Math.max(action.delta, -Math.min(...words.map((w) => w.word.begin!)));
+          if (delta === 0) return false;
+          for (const { ref, word } of words) {
+            word.begin = shift(word.begin, delta);
+            word.end = shift(word.end, delta);
+            delete confidence[refKey(ref)];
+          }
         },
         action.gesture ?? null,
       );
@@ -482,7 +539,7 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
         const line: Line = { ...parseLine(""), id, agent: neighbour?.agent ?? doc.agents[0]?.id ?? "v1" };
         section.lines.splice(at ? at.index + 1 : section.lines.length, 0, line);
       });
-      return { ...next, selection: { word: null, lines: [id] } };
+      return { ...next, selection: { word: null, words: [], lines: [id] } };
     }
     case "deleteLine":
       return edit(state, (doc, confidence) => {

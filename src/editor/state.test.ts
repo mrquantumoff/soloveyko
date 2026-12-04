@@ -319,3 +319,52 @@ describe("re-align range", () => {
     expect(realignRange(timed("a\nb", [0, 0.8]), ["L1"], 60)).toEqual({ from: 0, to: 1.5 });
   });
 });
+
+describe("selected words and line spans", () => {
+  const lineSpan = (state: EditorState, id: string) => {
+    const line = allLines(state.doc).find((l) => l.id === id)!;
+    return [line.begin, line.end];
+  };
+
+  it("keeps each line spanning its first word's begin to its last word's end", () => {
+    const doc = timed("one two three", [10]);
+    allLines(doc)[0]!.begin = 2;
+    allLines(doc)[0]!.end = 40;
+    let s = initEditor(doc);
+    expect(lineSpan(s, "L1")).toEqual([10, 13]);
+    expect(isDirty(s)).toBe(false);
+    s = run(s, { type: "setTime", ref: main("L1", 2), edge: "end", time: 15 });
+    expect(lineSpan(s, "L1")).toEqual([10, 15]);
+    s = run(s, { type: "moveWord", ref: main("L1", 0), begin: 8 });
+    expect(lineSpan(s, "L1")).toEqual([8, 15]);
+  });
+
+  it("moves only the selected words, in one undo step, never before zero", () => {
+    const refs = [main("L1", 1), main("L2", 0)];
+    let s = run(initEditor(timed("a b c\nd e", [1, 5])), { type: "selectWords", words: refs, lines: ["L1", "L2"] });
+    expect(s.selection.words).toEqual(refs);
+    s = run(s, { type: "moveWords", refs, delta: 0.5, gesture: "g" }, { type: "moveWords", refs, delta: 0.25, gesture: "g" });
+    expect(times(s, "L1")).toEqual([
+      [1, 2],
+      [2.75, 3.75],
+      [3, 4],
+    ]);
+    expect(times(s, "L2")).toEqual([
+      [5.75, 6.75],
+      [6, 7],
+    ]);
+    expect(lineSpan(s, "L2")).toEqual([5.75, 7]);
+    expect(times(run(s, { type: "undo" }), "L2")[0]).toEqual([5, 6]);
+    s = run(s, { type: "moveWords", refs, delta: -100 });
+    expect(times(s, "L1")[1]).toEqual([0, 1]);
+  });
+
+  it("keeps the word selection when a selected word is grabbed", () => {
+    const refs = [main("L1", 0), main("L1", 2)];
+    let s = run(initEditor(timed("a b c", [1])), { type: "selectWords", words: refs, lines: ["L1"] });
+    s = run(s, { type: "select", word: refs[1]!, keepLines: true });
+    expect(s.selection).toEqual({ word: refs[1], words: refs, lines: ["L1"] });
+    s = run(s, { type: "select", word: main("L1", 1) });
+    expect(s.selection.words).toEqual([main("L1", 1)]);
+  });
+});

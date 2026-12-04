@@ -5,7 +5,7 @@ A desktop app that turns plain lyrics into word-synced Apple Music TTML. The ali
 1. Open the song's audio.
 2. Paste or import the lyrics: plain text, LRC or TTML. `[Chorus]` headers name sections and `(parentheses)` mark backing vocals.
 3. Press **Sync**. The app strips the beat with UVR MDX-Net, runs Meta's Omnilingual CTC model and force-aligns every word.
-4. Fix what needs fixing on the waveform timeline. You can drag words, nudge with `[` and `]`, tap-sync, or re-align single lines. Words the model was unsure of are flagged. To move several lines at once, Ctrl-click or Shift-click their words (or Shift-drag across empty timeline), then drag any of their words. Alt-drag a word to move its whole line. Drag the borders between panels to resize them; double-click a border to reset it.
+4. Fix what needs fixing on the waveform timeline. You can drag words, nudge with `[` and `]`, tap-sync, or re-align single lines. Words the model was unsure of are flagged. Drag across empty timeline to box-select words (Shift or Ctrl adds to the selection, Ctrl-click toggles one word), then drag any selected word to move them all. Each line has a bar above its words that spans its first word's start to its last word's end; drag it to move the line, or Ctrl/Shift-click bars to select several lines and drag them together. Alt-drag a word to move its whole line. Click the ruler or empty timeline to seek, and pick a slower playback speed next to the clock for fast passages. Drag the borders between panels to resize them; double-click a border to reset it.
 5. Save or export the TTML.
 
 ## Batch sync
