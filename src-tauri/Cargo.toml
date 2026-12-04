@@ -2,4 +2,21 @@
 name = "soloveyko"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+description = "Word-sync lyrics into Apple Music TTML with local AI alignment"
+
+[lib]
+name = "soloveyko_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
 [dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+soloveyko-core = { path = "../crates/core" }
+tauri = { version = "2.13", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2.9"
+tauri-plugin-fs = "2.8"

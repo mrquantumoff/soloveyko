@@ -1,0 +1,41 @@
+mod commands;
+
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use soloveyko_core::pipeline::Pipeline;
+use soloveyko_core::system;
+
+pub struct AppState {
+    system: system::SystemInfo,
+    pipeline: Mutex<Pipeline>,
+    downloads: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    align_cancel: Arc<AtomicBool>,
+}
+
+pub fn run() {
+    let system = system::detect();
+    let pipeline = Pipeline::new(system.clone()).expect("failed to start ONNX Runtime");
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .manage(AppState {
+            system,
+            pipeline: Mutex::new(pipeline),
+            downloads: Mutex::default(),
+            align_cancel: Arc::default(),
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::system_info,
+            commands::list_models,
+            commands::download_model,
+            commands::cancel_download,
+            commands::delete_model,
+            commands::load_audio,
+            commands::align,
+            commands::cancel_align,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Soloveyko");
+}
