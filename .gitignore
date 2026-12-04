@@ -4,3 +4,4 @@ dist/
 src-tauri/gen/
 *.tsbuildinfo
 .DS_Store
+__pycache__/
