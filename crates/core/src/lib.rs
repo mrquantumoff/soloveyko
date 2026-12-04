@@ -5,6 +5,7 @@ pub mod dsp;
 pub mod engine;
 pub mod models;
 pub mod pipeline;
+pub mod refine;
 pub mod separate;
 pub mod spectrogram;
 pub mod spm;

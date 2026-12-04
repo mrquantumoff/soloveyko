@@ -164,6 +164,14 @@ impl Pipeline {
         Ok(&self.emissions.as_ref().unwrap().1)
     }
 
+    /// The audio `req`'s emissions came from: the separated vocals, or the mix when there is no separator.
+    pub fn voice(&self, req: &Request) -> Option<&Audio> {
+        match &req.separator {
+            Some(sep) => self.vocals.as_ref().filter(|((path, id), _)| *path == req.audio && id == sep).map(|(_, a)| a),
+            None => self.mix.as_ref().filter(|(path, _)| *path == req.audio).map(|(_, a)| a),
+        }
+    }
+
     /// Emissions from the last successful [`Pipeline::emissions`] call.
     pub fn cached(&self) -> Option<&Emissions> {
         self.emissions.as_ref().map(|(_, e)| e)

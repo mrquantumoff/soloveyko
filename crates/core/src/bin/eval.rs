@@ -10,6 +10,7 @@ use anyhow::Result;
 use soloveyko_core::aligner::{self, Stars};
 use soloveyko_core::sync::{self, LineText};
 use soloveyko_core::pipeline::{Pipeline, Request};
+use soloveyko_core::refine::{Onsets, Snap};
 
 fn parse_lrc(text: &str) -> Vec<(f64, String)> {
     text.lines()
@@ -90,14 +91,43 @@ fn main() -> Result<()> {
         let rows: Vec<_> = times.iter().map(|l| l.iter().map(|w| w.map(|w| (w.start, w.end, w.confidence))).collect::<Vec<_>>()).collect();
         std::fs::write(path, serde_json::to_string(&rows)?)?;
     }
+    let mut result = score(&lines, &times, std::env::var("VERBOSE").is_ok());
+    result["cer"] = serde_json::json!((cer * 1000.0).round() / 10.0);
+    result["frames"] = serde_json::json!(frames);
+    result["secs"] = serde_json::json!(secs);
+    // VARIANTS="window:z:lead,..." also scores word starts snapped to vocal onsets with those settings.
+    if let (Ok(spec), Some(voice)) = (std::env::var("VARIANTS"), pipeline.voice(&req)) {
+        let onsets = Onsets::new(&voice.to_mono(), voice.sample_rate);
+        let mut variants = serde_json::Map::new();
+        for v in spec.split(',').filter(|v| !v.is_empty()) {
+            let p: Vec<f64> = v.split(':').map(|x| x.parse().unwrap()).collect();
+            let snap = Snap { window: p[0], min_strength: p[1] as f32, lead: p[2] };
+            let mut snapped = times.clone();
+            for words in &mut snapped {
+                onsets.snap_starts(words, &snap);
+            }
+            if let Ok(path) = std::env::var("WORDS") {
+                let rows: Vec<_> = snapped.iter().map(|l| l.iter().map(|w| w.map(|w| (w.start, w.end, w.confidence))).collect::<Vec<_>>()).collect();
+                std::fs::write(format!("{path}.{v}.json"), serde_json::to_string(&rows)?)?;
+            }
+            variants.insert(v.to_string(), score(&lines, &snapped, false));
+        }
+        result["variants"] = serde_json::Value::Object(variants);
+    }
+    println!("{result}");
+    Ok(())
+}
+
+/// Line-start accuracy of `times` against the LRC's `lines`.
+fn score(lines: &[(f64, String)], times: &[Vec<Option<aligner::WordTime>>], verbose: bool) -> serde_json::Value {
     let mut errs = Vec::new();
     let mut conf = Vec::new();
-    for ((t_ref, text), wt) in lines.iter().zip(&times) {
+    for ((t_ref, text), wt) in lines.iter().zip(times) {
         let start = wt.iter().flatten().next().map(|w| w.start);
         conf.extend(wt.iter().flatten().map(|w| w.confidence));
         if let Some(s) = start {
             errs.push(s - t_ref);
-            if std::env::var("VERBOSE").is_ok() {
+            if verbose {
                 println!("{:7.2} {:7.2} {:+6.2}  {text}", t_ref, s, s - t_ref);
             }
         }
@@ -112,22 +142,15 @@ fn main() -> Result<()> {
         *e = e.abs();
     }
     errs.sort_by(f64::total_cmp);
-    let pct = |th: f64| pct_of(&errs, th);
-    println!(
-        "{}",
-        serde_json::json!({
-            "lines": errs.len(),
-            "median_ms": (errs[errs.len() / 2] * 1000.0).round(),
-            "within_300ms": pct(0.3).round(),
-            "within_1s": pct(1.0).round(),
-            "offset_ms": (offset * 1000.0).round(),
-            "debiased_within_150ms": pct_of(&debiased, 0.15).round(),
-            "debiased_within_300ms": pct_of(&debiased, 0.3).round(),
-            "cer": (cer * 1000.0).round() / 10.0,
-            "mean_conf": conf.iter().sum::<f32>() / conf.len() as f32,
-            "frames": frames,
-            "secs": secs,
-        })
-    );
-    Ok(())
+    serde_json::json!({
+        "lines": errs.len(),
+        "median_ms": (errs[errs.len() / 2] * 1000.0).round(),
+        "within_300ms": pct_of(&errs, 0.3).round(),
+        "within_1s": pct_of(&errs, 1.0).round(),
+        "offset_ms": (offset * 1000.0).round(),
+        "debiased_within_100ms": pct_of(&debiased, 0.1),
+        "debiased_within_150ms": pct_of(&debiased, 0.15).round(),
+        "debiased_within_300ms": pct_of(&debiased, 0.3).round(),
+        "mean_conf": conf.iter().sum::<f32>() / conf.len() as f32,
+    })
 }

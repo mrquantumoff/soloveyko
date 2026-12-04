@@ -5,7 +5,7 @@ A desktop app that turns plain lyrics into word-synced Apple Music TTML. The ali
 1. Open the song's audio.
 2. Paste or import the lyrics: plain text, LRC or TTML. `[Chorus]` headers name sections and `(parentheses)` mark backing vocals.
 3. Press **Sync**. The app strips the beat with UVR MDX-Net, runs Meta's Omnilingual CTC model and force-aligns every word.
-4. Fix what needs fixing on the waveform timeline. You can drag words, nudge with `[` and `]`, tap-sync, or re-align single lines. Words the model was unsure of are flagged. Drag across empty timeline to box-select words (Shift or Ctrl adds to the selection, Ctrl-click toggles one word), then drag any selected word to move them all. Each line has a bar above its words that spans its first word's start to its last word's end; drag it to move the line, or Ctrl/Shift-click bars to select several lines and drag them together. Alt-drag a word to move its whole line. Click the ruler or empty timeline to seek, and pick a slower playback speed next to the clock for fast passages. Drag the borders between panels to resize them; double-click a border to reset it.
+4. Fix what needs fixing on the waveform timeline. You can drag words, nudge with `[` and `]`, tap-sync, or re-align single lines. Words the model was unsure of are flagged. Drag across empty timeline to box-select words (Shift or Ctrl adds to the selection, Ctrl-click toggles one word), then drag any selected word to move them all. Each line has a bar above its words that spans its first word's start to its last word's end; drag it to move the line, or Ctrl/Shift-click bars to select several lines and drag them together. Alt-drag a word to move its whole line. Click the ruler or empty timeline to seek, and pick a slower playback speed or a lower volume next to the clock for fast passages. The Spectrogram button swaps the waveform for a spectrogram, which shows where each syllable starts, and Lanes sets the height of the main and adlib lanes and the space between them. Song info sets the title, artists, album, ISRC, songwriters and singer names written into the TTML. Drag the borders between panels to resize them; double-click a border to reset it.
 5. Save or export the TTML.
 
 ## Batch sync
@@ -89,7 +89,7 @@ python3 tools/eval/fetch_lrclib.py ~/Music/test     # fetch lyrics/<song>.lrc
 tools/eval/run.sh ~/Music/test omni1b omni-1b mdx-voc-ft
 ```
 
-`SOLOVEYKO_DEVICE=cpu|gpu` forces a device. `TRANSCRIPT=1` prints what the model heard, and `WORDS=file.json` dumps word times. `tools/eval/vram_peak.sh` and `tools/eval/peak_rss.py` measure memory.
+`VARIANTS=window:z:lead,...` also scores word starts snapped to onsets in the separated vocals' spectrogram (`crates/core/src/refine.rs`). On the 18-song LRCLIB set this made line starts less consistent at every setting tried, so the app doesn't snap. `SOLOVEYKO_DEVICE=cpu|gpu` forces a device. `TRANSCRIPT=1` prints what the model heard, and `WORDS=file.json` dumps word times. `tools/eval/vram_peak.sh` and `tools/eval/peak_rss.py` measure memory.
 
 ## Licences
 
