@@ -1,0 +1,102 @@
+import { Icon } from "../ui";
+
+export const LANGUAGES: [code: string, name: string][] = [
+  ["en", "English"],
+  ["es", "Spanish"],
+  ["pt", "Portuguese"],
+  ["fr", "French"],
+  ["de", "German"],
+  ["it", "Italian"],
+  ["nl", "Dutch"],
+  ["sv", "Swedish"],
+  ["no", "Norwegian"],
+  ["da", "Danish"],
+  ["fi", "Finnish"],
+  ["pl", "Polish"],
+  ["cs", "Czech"],
+  ["uk", "Ukrainian"],
+  ["ru", "Russian"],
+  ["tr", "Turkish"],
+  ["el", "Greek"],
+  ["ro", "Romanian"],
+  ["hu", "Hungarian"],
+  ["ar", "Arabic"],
+  ["he", "Hebrew"],
+  ["fa", "Persian"],
+  ["hi", "Hindi"],
+  ["id", "Indonesian"],
+  ["vi", "Vietnamese"],
+  ["th", "Thai"],
+  ["ja", "Japanese"],
+  ["ko", "Korean"],
+  ["zh", "Chinese"],
+];
+
+interface Props {
+  language: string;
+  canSync: boolean;
+  syncHint: string;
+  aligning: boolean;
+  onNew: () => void;
+  onOpenAudio: () => void;
+  onImport: () => void;
+  onOpenTtml: () => void;
+  onSave: () => void;
+  onExport: () => void;
+  onLanguage: (code: string) => void;
+  onSync: () => void;
+  onModels: () => void;
+}
+
+export function TopBar(p: Props) {
+  const known = LANGUAGES.some(([code]) => code === p.language);
+  return (
+    <header className="topbar">
+      <div className="brand">Soloveyko</div>
+      <div className="group">
+        <button onClick={p.onNew} title="New document">
+          <Icon name="file" />
+          New
+        </button>
+        <button onClick={p.onOpenAudio} title="Open audio (mp3, flac, m4a, ogg, opus, wav)">
+          <Icon name="audio" />
+          Open audio
+        </button>
+        <button onClick={p.onImport} title="Paste or open plain lyrics, LRC or TTML">
+          <Icon name="lyrics" />
+          Import lyrics
+        </button>
+        <button onClick={p.onOpenTtml} title="Open a TTML file">
+          <Icon name="open" />
+          Open TTML
+        </button>
+        <button onClick={p.onSave} title="Save (Ctrl+S)">
+          <Icon name="save" />
+          Save
+        </button>
+        <button onClick={p.onExport} title="Save as a new TTML file">
+          Export…
+        </button>
+      </div>
+      <span className="spacer" />
+      <div className="group">
+        <select value={p.language} onChange={(e) => p.onLanguage(e.target.value)} aria-label="Lyrics language" title="Language of the lyrics">
+          {!known && <option value={p.language}>{p.language}</option>}
+          {LANGUAGES.map(([code, name]) => (
+            <option key={code} value={code}>
+              {name} ({code})
+            </option>
+          ))}
+        </select>
+        <button onClick={p.onModels} title="Choose and download models">
+          <Icon name="chip" />
+          Models
+        </button>
+        <button className="primary" onClick={p.onSync} disabled={p.aligning} title={p.syncHint}>
+          <Icon name="sync" />
+          {p.canSync ? "Sync" : "Sync…"}
+        </button>
+      </div>
+    </header>
+  );
+}

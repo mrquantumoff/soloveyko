@@ -1,0 +1,123 @@
+// Contract between the React UI and the Rust backend (Tauri commands and events).
+// The Rust side (src-tauri/src/commands.rs) serializes these shapes with serde camelCase.
+
+import type { Seconds } from "./lyrics/model";
+
+export type ModelRole = "aligner" | "separator";
+
+/** How well a model suits this machine. */
+export type Fit = "recommended" | "good" | "slow" | "too-big";
+
+export interface GpuInfo {
+  name: string;
+  vendor: "nvidia" | "amd" | "intel" | "apple" | "other";
+  /** Dedicated VRAM, or the usable share of unified memory on Apple Silicon. Null when unknown. */
+  vramMb: number | null;
+  unifiedMemory: boolean;
+}
+
+export interface SystemInfo {
+  os: "linux" | "windows" | "macos";
+  ramMb: number;
+  cpuThreads: number;
+  gpus: GpuInfo[];
+  /** The ONNX Runtime GPU backend this build uses: WebGPU on Linux, DirectML on Windows, CoreML on macOS. */
+  gpuBackend: string;
+  /** Plain-language summary of why the recommended models were picked. */
+  recommendation: string;
+}
+
+export interface ModelEntry {
+  id: string;
+  name: string;
+  role: ModelRole;
+  description: string;
+  downloadBytes: number;
+  /** Approximate peak GPU memory while running. */
+  vramMb: number;
+  /** Approximate peak RAM when running on CPU. */
+  ramMb: number;
+  license: string;
+  /** A short note such as "1,600+ languages" or "any". */
+  languages: string;
+  installed: boolean;
+  fit: Fit;
+  /** Why this fit was chosen, e.g. "Needs ~7.5 GB VRAM; you have 16 GB". */
+  fitReason: string;
+}
+
+export interface DownloadProgress {
+  id: string;
+  downloaded: number;
+  total: number;
+}
+
+export interface DownloadDone {
+  id: string;
+  error: string | null;
+}
+
+export interface AudioInfo {
+  path: string;
+  duration: Seconds;
+  /** A WAV copy the webview can always play; pass through `convertFileSrc`. */
+  playbackPath: string;
+  /** Peak envelope, `peaksPerSecond` values per second, each 0..1. */
+  peaks: number[];
+  peaksPerSecond: number;
+}
+
+export interface AlignLine {
+  id: string;
+  words: string[];
+  background: string[];
+}
+
+export interface AlignRequest {
+  lines: AlignLine[];
+  alignerId: string;
+  /** Null skips vocal separation. */
+  separatorId: string | null;
+  /** Restrict to a time range (re-aligning a few lines). Null aligns across the whole song. */
+  range: { from: Seconds; to: Seconds } | null;
+}
+
+export interface WordTime {
+  start: Seconds;
+  end: Seconds;
+  /** Mean log-probability per frame; closer to 0 is more confident. Below about -3 deserves a look. */
+  confidence: number;
+}
+
+export interface AlignedLine {
+  id: string;
+  words: (WordTime | null)[];
+  background: (WordTime | null)[];
+}
+
+export type AlignStage = "loading-model" | "decoding" | "separating" | "analyzing" | "aligning";
+
+export interface AlignProgress {
+  stage: AlignStage;
+  /** 0..1 within the stage. */
+  progress: number;
+}
+
+export interface Commands {
+  system_info: { args: Record<string, never>; result: SystemInfo };
+  list_models: { args: Record<string, never>; result: ModelEntry[] };
+  /** Resolves when the download finishes; progress arrives as `model-download-progress` events. */
+  download_model: { args: { id: string }; result: void };
+  cancel_download: { args: { id: string }; result: void };
+  delete_model: { args: { id: string }; result: void };
+  load_audio: { args: { path: string }; result: AudioInfo };
+  /** Progress arrives as `align-progress` events. Emissions are cached per audio + model + separator. */
+  align: { args: { request: AlignRequest }; result: AlignedLine[] };
+  cancel_align: { args: Record<string, never>; result: void };
+}
+
+export interface Events {
+  "model-download-progress": DownloadProgress;
+  "model-download-done": DownloadDone;
+  "align-progress": AlignProgress;
+}

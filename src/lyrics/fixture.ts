@@ -1,0 +1,23 @@
+/** Hand-written nonsense lyrics in Apple's word-timed shape. */
+export const APPLE_FIXTURE = [
+  '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" itunes:timing="Word" xml:lang="en">',
+  "<head><metadata>",
+  '<ttm:agent type="person" xml:id="v1"/>',
+  '<ttm:agent type="person" xml:id="v2"><ttm:name type="full">Pim &amp; Pam</ttm:name></ttm:agent>',
+  '<iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal">',
+  '<translations><translation type="subtitle" xml:lang="de"><text for="L1">Hallo Quatsch</text></translation></translations>',
+  "<songwriters><songwriter>Ada Nonsense</songwriter><songwriter>Bo Gibberish</songwriter></songwriters>",
+  "</iTunesMetadata></metadata></head>",
+  '<body dur="1:05.500">',
+  '<div begin="0.500" end="6.250" itunes:songPart="Verse">',
+  '<p begin="0.500" end="3.000" itunes:key="L1" ttm:agent="v1"><span begin="0.500" end="1.000">Flib</span> <span begin="1.000" end="1.500">bo</span><span begin="1.500" end="2.000">ra</span><span begin="2.000" end="3.000">zing</span></p>',
+  '<p begin="3.000" end="6.250" itunes:key="L2" ttm:agent="v2"><span begin="3.000" end="3.500">Quonk</span> <span begin="3.500" end="4.000">the</span> <span begin="4.000" end="5.000">wibble</span> <span ttm:role="x-bg"><span begin="5.000" end="5.500">(ooh</span> <span begin="5.500" end="6.250">la)</span></span></p>',
+  "</div>",
+  '<div begin="6.500" end="9.000" itunes:songPart="Chorus">',
+  '<p begin="6.500" end="9.000" itunes:key="L3" ttm:agent="v1"><span ttm:role="x-bg"><span begin="6.500" end="7.000">(hey)</span></span> <span begin="7.000" end="8.000">Zorp</span> <span begin="8.000" end="9.000">zorp</span></p>',
+  "</div>",
+  '<div begin="1:05.000" end="1:05.500" itunes:songPart="Outro">',
+  '<p begin="1:05.000" end="1:05.500" itunes:key="L4" ttm:agent="v1"><span begin="1:05.000" end="1:05.500">Fin</span></p>',
+  "</div>",
+  "</body></tt>",
+].join("");

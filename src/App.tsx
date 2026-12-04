@@ -1,0 +1,284 @@
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import type { AlignProgress, AudioInfo } from "./api";
+import { DEMO_AUDIO_PATH, audioSrc, call, fileNameOf, guardClose, on, openTextFile, pickAudioPath, saveTextFile, TTML_FILTER } from "./backend";
+import { alignLines, allLines, realignRange } from "./editor/doc";
+import { editorReducer, initEditor, isDirty, LOW_CONFIDENCE } from "./editor/state";
+import type { LyricsDoc } from "./lyrics/model";
+import { newDoc } from "./lyrics/ops";
+import { parseTtml, serializeTtml } from "./lyrics/ttml";
+import { hasStoredChoice, useModels } from "./models";
+import { Player } from "./player";
+import { ImportDialog } from "./components/ImportDialog";
+import { Karaoke } from "./components/Karaoke";
+import { LyricsList } from "./components/LyricsList";
+import { ModelsPanel } from "./components/ModelsPanel";
+import { StatusBar } from "./components/StatusBar";
+import { Timeline } from "./components/Timeline";
+import { TopBar } from "./components/TopBar";
+import { Transport } from "./components/Transport";
+import { Icon, Toasts, formatClock, useConfirm, useToasts } from "./ui";
+
+const DEFAULT_LANGUAGE = "en";
+const TAP_KEYS = new Set([" ", "j", "J"]);
+
+const isTyping = (target: EventTarget | null) =>
+  target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+
+export function App() {
+  const [state, dispatch] = useReducer(editorReducer, newDoc(DEFAULT_LANGUAGE, []), initEditor);
+  const [player] = useState(() => new Player());
+  const [audio, setAudio] = useState<AudioInfo | null>(null);
+  const [filePath, setFilePath] = useState<string | null>(null);
+  const [align, setAlign] = useState<AlignProgress | "starting" | null>(null);
+  const [drawer, setDrawer] = useState(() => !hasStoredChoice());
+  const [importing, setImporting] = useState(false);
+  const [toasts, notify, dismiss] = useToasts();
+  const [confirmElement, confirm] = useConfirm();
+  const models = useModels(notify);
+
+  const { doc, selection, tap } = state;
+  const dirty = isDirty(state);
+  const language = doc.language || DEFAULT_LANGUAGE;
+  const fileName = filePath ? fileNameOf(filePath) : "Untitled.ttml";
+  const latest = useRef({ state, dirty });
+  latest.current = { state, dirty };
+
+  const aligner = models.models.find((m) => m.id === models.active.aligner);
+  const separator = models.models.find((m) => m.id === models.active.separator);
+  const hasLyrics = allLines(doc).some((l) => l.words.length + l.background.length > 0);
+  const syncBlocker = !audio
+    ? "Open the song's audio first"
+    : !hasLyrics
+      ? "Import the lyrics first"
+      : !aligner?.installed
+        ? "Download an aligner model first"
+        : separator && !separator.installed
+          ? `Download ${separator.name} or choose no separation`
+          : null;
+
+  useEffect(() => {
+    document.title = `${dirty ? "• " : ""}${fileName} · Soloveyko`;
+  }, [dirty, fileName]);
+
+  useEffect(() => {
+    const sub = on("align-progress", (p) => setAlign((running) => (running === null ? null : p)));
+    return () => void sub.then((off) => off());
+  }, []);
+
+  useEffect(
+    () => guardClose(() => confirm("You have unsaved changes. Close without saving?", "Close"), () => latest.current.dirty),
+    [confirm],
+  );
+
+  const discardOk = useCallback(
+    async () => !latest.current.dirty || (await confirm("You have unsaved changes. Discard them?", "Discard")),
+    [confirm],
+  );
+
+  const loadDoc = (next: LyricsDoc, path: string | null) => {
+    dispatch({ type: "load", doc: next.language ? next : { ...next, language } });
+    setFilePath(path);
+  };
+
+  const openAudio = async (path: string | null) => {
+    const picked = path ?? (await pickAudioPath());
+    if (!picked) return;
+    try {
+      const info = await call("load_audio", { path: picked });
+      setAudio(info);
+      player.load(audioSrc(info));
+    } catch (e) {
+      notify(`Could not open audio: ${String(e)}`);
+    }
+  };
+
+  const openTtml = async () => {
+    if (!(await discardOk())) return;
+    try {
+      const file = await openTextFile(TTML_FILTER);
+      if (!file) return;
+      loadDoc(parseTtml(file.text), file.path ?? file.name);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const save = useCallback(
+    async (saveAs: boolean) => {
+      try {
+        const written = await saveTextFile(serializeTtml(latest.current.state.doc), fileName, saveAs ? null : filePath);
+        if (!written) return;
+        setFilePath(written);
+        dispatch({ type: "saved" });
+      } catch (e) {
+        notify(`Could not save: ${String(e)}`);
+      }
+    },
+    [fileName, filePath, notify],
+  );
+
+  const runAlign = async (lineIds: string[] | null) => {
+    if (syncBlocker || !audio || !aligner) {
+      notify(syncBlocker ?? "Nothing to align");
+      if (syncBlocker?.startsWith("Download")) setDrawer(true);
+      return;
+    }
+    setAlign("starting");
+    try {
+      const result = await call("align", {
+        request: {
+          lines: alignLines(doc, lineIds),
+          alignerId: aligner.id,
+          separatorId: models.active.separator,
+          range: lineIds ? realignRange(doc, lineIds, audio.duration) : null,
+        },
+      });
+      dispatch({ type: "applyAligned", result });
+    } catch (e) {
+      if (!/cancel/i.test(String(e))) notify(`Alignment failed: ${String(e)}`);
+    } finally {
+      setAlign(null);
+    }
+  };
+
+  const toggleTap = () => {
+    if (tap) {
+      dispatch({ type: "tapStop", time: player.time });
+      return;
+    }
+    dispatch({ type: "tapStart", from: selection.word });
+    player.play();
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const { state } = latest.current;
+      if (mod && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void save(e.shiftKey);
+        return;
+      }
+      if (isTyping(e.target) || document.querySelector("dialog[open]")) return;
+      if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        dispatch({ type: e.shiftKey ? "redo" : "undo" });
+      } else if (mod && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        dispatch({ type: "redo" });
+      } else if (state.tap && TAP_KEYS.has(e.key)) {
+        e.preventDefault();
+        if (!e.repeat) dispatch({ type: "tapDown", time: player.time });
+      } else if (state.tap && e.key === "Escape") {
+        dispatch({ type: "tapStop", time: player.time });
+      } else if (e.key === " ") {
+        e.preventDefault();
+        player.toggle();
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        const step = (e.shiftKey ? 0.1 : 0.01) * (e.key === "ArrowLeft" ? -1 : 1);
+        dispatch({ type: "nudge", edge: e.altKey ? "end" : "begin", delta: step });
+      } else if (e.key === "[" || e.key === "]") {
+        dispatch({ type: "selectStep", delta: e.key === "[" ? -1 : 1 });
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (isTyping(e.target)) return;
+      if (e.key === " ") e.preventDefault();
+      if (latest.current.state.tap && TAP_KEYS.has(e.key)) dispatch({ type: "tapUp", time: player.time });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [player, save]);
+
+  const words = allLines(doc).flatMap((l) => [...l.words, ...l.background]);
+  const timedCount = words.filter((w) => w.begin !== null && w.end !== null).length;
+  const lowCount = Object.values(state.confidence).filter((c) => c < LOW_CONFIDENCE).length;
+
+  return (
+    <div className="app">
+      <TopBar
+        language={language}
+        canSync={!syncBlocker}
+        syncHint={syncBlocker ?? "Align every line to the audio"}
+        aligning={align !== null}
+        onNew={async () => (await discardOk()) && loadDoc(newDoc(language, []), null)}
+        onOpenAudio={() => void openAudio(null)}
+        onImport={() => setImporting(true)}
+        onOpenTtml={() => void openTtml()}
+        onSave={() => void save(false)}
+        onExport={() => void save(true)}
+        onLanguage={(code) => dispatch({ type: "setLanguage", language: code })}
+        onSync={() => void runAlign(null)}
+        onModels={() => setDrawer((d) => !d)}
+      />
+      <main className="workspace">
+        <section className="pane lyrics-pane" aria-label="Lyrics">
+          <LyricsList doc={doc} selection={selection} confidence={state.confidence} tap={tap} dispatch={dispatch} onSeek={player.seek} />
+        </section>
+        <section className="pane karaoke-pane" aria-label="Preview">
+          <Karaoke doc={doc} player={player} />
+        </section>
+      </main>
+      <section className="editor-bottom">
+        <Transport
+          player={player}
+          duration={audio?.duration ?? 0}
+          doc={doc}
+          selection={selection}
+          tapping={tap !== null}
+          hasAudio={audio !== null}
+          canUndo={state.past.length > 0}
+          canRedo={state.future.length > 0}
+          canRealign={selection.lines.length > 0 && align === null}
+          dispatch={dispatch}
+          onTap={toggleTap}
+          onRealign={() => void runAlign(selection.lines)}
+        />
+        {audio ? (
+          <Timeline audio={audio} player={player} doc={doc} selection={selection} confidence={state.confidence} dispatch={dispatch} />
+        ) : (
+          <div className="timeline-empty">
+            <button onClick={() => void openAudio(null)}>
+              <Icon name="audio" />
+              Open the song's audio
+            </button>
+            {DEMO_AUDIO_PATH && (
+              <button className="ghost" onClick={() => void openAudio(DEMO_AUDIO_PATH)}>
+                Load demo audio (mock)
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+      <StatusBar
+        fileName={fileName}
+        dirty={dirty}
+        align={align}
+        onCancelAlign={() => void call("cancel_align")}
+        modelsLabel={`${aligner?.name ?? "No aligner"}${separator ? ` + ${separator.name}` : ""}`}
+        audioLabel={audio ? `${fileNameOf(audio.path)} · ${formatClock(audio.duration)}` : "No audio"}
+        wordStats={`${timedCount}/${words.length} words timed${lowCount ? ` · ${lowCount} to check` : ""}`}
+      />
+      {drawer && <ModelsPanel models={models} onClose={() => setDrawer(false)} confirm={confirm} />}
+      {importing && (
+        <ImportDialog
+          language={language}
+          onClose={() => setImporting(false)}
+          onError={notify}
+          onImport={async (next) => {
+            if (!(await discardOk())) return;
+            setImporting(false);
+            loadDoc(next, null);
+          }}
+        />
+      )}
+      <Toasts toasts={toasts} dismiss={dismiss} />
+      {confirmElement}
+    </div>
+  );
+}
