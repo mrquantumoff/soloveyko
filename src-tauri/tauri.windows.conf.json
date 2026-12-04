@@ -1,1 +1,8 @@
-{ "build": { "features": ["directml"] } }
+{
+  "build": { "features": ["directml"] },
+  "bundle": {
+    "resources": {
+      "../target/release/DirectML.dll": "DirectML.dll"
+    }
+  }
+}
