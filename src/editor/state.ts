@@ -57,7 +57,8 @@ export type Edge = "begin" | "end";
 export type Action =
   | { type: "load"; doc: LyricsDoc }
   | { type: "saved" }
-  | { type: "select"; word: WordRef | null }
+  /** `keepLines` keeps a multi-line selection, so the word can be dragged together with those lines. */
+  | { type: "select"; word: WordRef | null; keepLines?: boolean }
   | { type: "selectLines"; lines: string[] }
   | { type: "selectStep"; delta: 1 | -1 }
   | { type: "setTime"; ref: WordRef; edge: Edge; time: Seconds; gesture?: string }
@@ -68,7 +69,7 @@ export type Action =
   | { type: "tapUp"; time: Seconds }
   | { type: "tapStop"; time: Seconds }
   | { type: "fillGaps"; maxGap: Seconds }
-  | { type: "offset"; delta: Seconds; lines: string[] | null }
+  | { type: "offset"; delta: Seconds; lines: string[] | null; gesture?: string }
   | { type: "applyAligned"; result: AlignedLine[] }
   | { type: "editLine"; lineId: string; text: string }
   | { type: "splitLine"; lineId: string; at: number }
@@ -301,7 +302,7 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
       return {
         ...state,
         gesture: null,
-        selection: { word: action.word, lines: action.word ? [action.word.lineId] : state.selection.lines },
+        selection: { word: action.word, lines: action.word && !action.keepLines ? [action.word.lineId] : state.selection.lines },
       };
     case "selectLines":
       return { ...state, selection: { word: state.selection.word, lines: action.lines } };
@@ -393,7 +394,7 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
             word.end = shift(word.end, action.delta);
           }
         }
-      });
+      }, action.gesture ?? null);
     case "applyAligned":
       return edit(state, (doc, confidence) => {
         let changed = false;

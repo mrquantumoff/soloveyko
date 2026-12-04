@@ -25,10 +25,11 @@ interface Hit {
 
 type Drag =
   | { kind: "word"; ref: WordRef; mode: "begin" | "end" | "body"; gesture: string; startT: Seconds; begin: Seconds; end: Seconds }
+  | { kind: "lines"; lines: string[]; gesture: string; startT: Seconds; anchor: Seconds; minBegin: Seconds; applied: Seconds }
+  | { kind: "marquee"; from: Seconds; to: Seconds }
   | { kind: "scrub" };
 
 const RULER = 18;
-const LANE_H: Record<Lane, number> = { main: 24, bg: 18 };
 const LANE_GAP = 4;
 const EDGE_PX = 6;
 const SNAP_PX = 8;
@@ -58,8 +59,19 @@ const PALETTE = [
 
 let gestureCount = 0;
 
-const laneTop = (height: number, lane: Lane) =>
-  lane === "bg" ? height - LANE_H.bg - LANE_GAP : height - LANE_H.bg - LANE_H.main - 2 * LANE_GAP;
+/** Word lanes grow with the timeline so a taller timeline gives roomier words. */
+const laneHeights = (height: number): Record<Lane, number> => ({
+  main: Math.round(Math.min(44, Math.max(24, height * 0.14))),
+  bg: Math.round(Math.min(32, Math.max(18, height * 0.1))),
+});
+
+function laneTop(height: number, lane: Lane): number {
+  const lh = laneHeights(height);
+  return lane === "bg" ? height - lh.bg - LANE_GAP : height - lh.bg - lh.main - 2 * LANE_GAP;
+}
+
+const wordTimes = (line: { words: { begin: Seconds | null; end: Seconds | null }[]; background: { begin: Seconds | null; end: Seconds | null }[] }) =>
+  [...line.words, ...line.background].flatMap((wd) => (wd.begin !== null && wd.end !== null ? [wd.begin, wd.end] : []));
 
 function snapTime(t: Seconds, candidates: Seconds[], tolerance: Seconds): Seconds | null {
   let best: Seconds | null = null;
@@ -120,8 +132,16 @@ export function Timeline(props: Props) {
     ctx.fillStyle = palette["tl-select-band"];
     for (const line of allLines(doc)) {
       if (!selection.lines.includes(line.id)) continue;
-      const times = [...line.words, ...line.background].flatMap((wd) => (wd.begin !== null && wd.end !== null ? [wd.begin, wd.end] : []));
+      const times = wordTimes(line);
       if (times.length > 0) ctx.fillRect(x(Math.min(...times)), RULER, (Math.max(...times) - Math.min(...times)) * scale, h - RULER);
+    }
+    const band = drag.current?.kind === "marquee" ? drag.current : null;
+    if (band) {
+      ctx.fillStyle = palette["tl-select-band"];
+      ctx.fillRect(x(Math.min(band.from, band.to)), RULER, Math.abs(band.to - band.from) * scale, h - RULER);
+      ctx.fillStyle = palette["accent"];
+      ctx.fillRect(x(band.from), RULER, 1, h - RULER);
+      ctx.fillRect(x(band.to), RULER, 1, h - RULER);
     }
 
     const played = palette["tl-wave-played"];
@@ -150,12 +170,13 @@ export function Timeline(props: Props) {
     }
 
     const nextHits: Hit[] = [];
-    ctx.font = `11px ${palette["font-ui"] || "sans-serif"}`;
+    const lanes = laneHeights(h);
+    ctx.font = `${lanes.main >= 32 ? 13 : 11}px ${palette["font-ui"] || "sans-serif"}`;
     for (const line of allLines(doc)) {
       const lineSelected = selection.lines.includes(line.id);
       for (const lane of LANES) {
         const top = laneTop(h, lane);
-        const lh = LANE_H[lane];
+        const lh = lanes[lane];
         laneWords(line, lane).forEach((word, index) => {
           if (word.begin === null || word.end === null || word.end < t0 || word.begin > t1) return;
           const ref = { lineId: line.id, lane, index };
@@ -187,7 +208,7 @@ export function Timeline(props: Props) {
 
     ctx.fillStyle = palette["text-muted"];
     ctx.font = `9px ${palette["font-ui"] || "sans-serif"}`;
-    ctx.fillText("BG", 4, laneTop(h, "bg") + LANE_H.bg / 2);
+    ctx.fillText("BG", 4, laneTop(h, "bg") + lanes.bg / 2);
 
     const px = x(now);
     if (px >= 0 && px <= w) {
@@ -307,8 +328,29 @@ export function Timeline(props: Props) {
     if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const found = hitAt(e);
-    if (found) {
-      const word = wordAt(live.current.doc, found.hit.ref)!;
+    const { doc, selection } = live.current;
+    if (found && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+      props.dispatch({ type: "selectLines", lines: extendSelection(found.hit.ref.lineId, e.shiftKey) });
+      return;
+    }
+    const lineId = found?.hit.ref.lineId;
+    if (found && lineId && found.mode === "body" && selection.lines.length > 1 && selection.lines.includes(lineId)) {
+      const word = wordAt(doc, found.hit.ref)!;
+      const begins = allLines(doc)
+        .filter((l) => selection.lines.includes(l.id))
+        .flatMap(wordTimes);
+      props.dispatch({ type: "select", word: found.hit.ref, keepLines: true });
+      drag.current = {
+        kind: "lines",
+        lines: selection.lines,
+        gesture: `drag:${++gestureCount}`,
+        startT: timeAt(e.clientX),
+        anchor: word.begin!,
+        minBegin: Math.min(...begins),
+        applied: 0,
+      };
+    } else if (found) {
+      const word = wordAt(doc, found.hit.ref)!;
       props.dispatch({ type: "select", word: found.hit.ref });
       drag.current = {
         kind: "word",
@@ -319,10 +361,25 @@ export function Timeline(props: Props) {
         begin: word.begin!,
         end: word.end!,
       };
+    } else if (e.shiftKey) {
+      const t = timeAt(e.clientX);
+      drag.current = { kind: "marquee", from: t, to: t };
     } else {
       drag.current = { kind: "scrub" };
       player.seek(timeAt(e.clientX));
     }
+  };
+
+  /** Ctrl toggles one line in the selection; Shift selects every line from the first selected one. */
+  const extendSelection = (lineId: string, range: boolean): string[] => {
+    const current = live.current.selection.lines;
+    if (range && current.length > 0) {
+      const ids = allLines(live.current.doc).map((l) => l.id);
+      const a = ids.indexOf(current[0]!);
+      const b = ids.indexOf(lineId);
+      return ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+    }
+    return current.includes(lineId) ? current.filter((id) => id !== lineId) : [...current, lineId];
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -334,6 +391,19 @@ export function Timeline(props: Props) {
     }
     if (d.kind === "scrub") {
       player.seek(timeAt(e.clientX));
+      return;
+    }
+    if (d.kind === "marquee") {
+      d.to = timeAt(e.clientX);
+      draw();
+      return;
+    }
+    if (d.kind === "lines") {
+      let delta = Math.max(-d.minBegin, timeAt(e.clientX) - d.startT);
+      const snapped = e.shiftKey ? null : snapTime(d.anchor + delta, [player.time], SNAP_PX / ppsRef.current);
+      if (snapped !== null) delta = Math.max(-d.minBegin, snapped - d.anchor);
+      if (delta !== d.applied) props.dispatch({ type: "offset", delta: delta - d.applied, lines: d.lines, gesture: d.gesture });
+      d.applied = delta;
       return;
     }
     const delta = timeAt(e.clientX) - d.startT;
@@ -355,7 +425,18 @@ export function Timeline(props: Props) {
   };
 
   const onPointerUp = () => {
+    const d = drag.current;
     drag.current = null;
+    if (d?.kind !== "marquee") return;
+    const [from, to] = [Math.min(d.from, d.to), Math.max(d.from, d.to)];
+    const lines = allLines(live.current.doc)
+      .filter((l) => {
+        const times = wordTimes(l);
+        return times.length > 0 && Math.min(...times) < to && Math.max(...times) > from;
+      })
+      .map((l) => l.id);
+    props.dispatch({ type: "selectLines", lines });
+    draw();
   };
 
   return (

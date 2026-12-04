@@ -237,7 +237,7 @@ input[type="number"] {
 
 .app {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto minmax(0, 1fr) auto auto auto;
   grid-template-columns: minmax(0, 1fr);
   height: 100%;
 }
@@ -276,13 +276,43 @@ input[type="number"] {
   overflow: auto;
 }
 
-.lyrics-pane {
-  border-right: 1px solid var(--border);
+.editor-bottom {
+  background: var(--bg-raised);
 }
 
-.editor-bottom {
-  border-top: 1px solid var(--border);
-  background: var(--bg-raised);
+.splitter {
+  position: relative;
+  z-index: 2;
+  background: var(--border);
+  touch-action: none;
+}
+
+.splitter.x {
+  width: 1px;
+  cursor: col-resize;
+}
+
+.splitter.y {
+  height: 1px;
+  cursor: row-resize;
+}
+
+/* A wider invisible grab area around the 1px line. */
+.splitter::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+}
+
+.splitter.x::after {
+  inset: 0 -4px;
+}
+
+.splitter:hover,
+.splitter:focus-visible,
+.splitter:active {
+  background: var(--accent);
+  outline: none;
 }
 
 /* ---- lyrics list ---- */
@@ -304,7 +334,7 @@ input[type="number"] {
 
 .timeline-empty {
   flex-direction: row;
-  height: 200px;
+  height: var(--timeline-h, 240px);
   background: var(--tl-bg);
 }
 
@@ -599,7 +629,7 @@ input[type="number"] {
 
 .timeline {
   position: relative;
-  height: 200px;
+  height: var(--timeline-h, 240px);
 }
 
 .timeline-scroll {

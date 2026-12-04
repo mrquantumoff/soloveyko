@@ -114,6 +114,21 @@ describe("timing edits", () => {
     expect(times(run(s, { type: "undo" }), "L1")[0]).toEqual([10, 11]);
   });
 
+  it("drags selected lines together as one undo step, keeping the selection", () => {
+    const doc = timed("a b\nc d\ne f", [10, 20, 30]);
+    const ids = allLines(doc).map((l) => l.id);
+    const picked = run(initEditor(doc), { type: "selectLines", lines: [ids[0]!, ids[1]!] }, { type: "select", word: main(ids[1]!, 0), keepLines: true });
+    expect(picked.selection.lines).toEqual([ids[0], ids[1]]);
+    const s = run(picked, { type: "offset", delta: 0.5, lines: picked.selection.lines, gesture: "g2" }, { type: "offset", delta: 0.25, lines: picked.selection.lines, gesture: "g2" });
+    expect(s.past).toHaveLength(1);
+    expect([times(s, ids[0]!)[0], times(s, ids[1]!)[0], times(s, ids[2]!)[0]]).toEqual([
+      [10.75, 11.75],
+      [20.75, 21.75],
+      [30, 31],
+    ]);
+    expect(times(run(s, { type: "undo" }), ids[1]!)[0]).toEqual([20, 21]);
+  });
+
   it("fills gaps shorter than the threshold only", () => {
     const doc = timed("a b c", [0]);
     const [a, b, c] = doc.sections[0]!.lines[0]!.words;

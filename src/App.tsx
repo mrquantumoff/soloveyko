@@ -8,6 +8,7 @@ import type { LyricsDoc } from "./lyrics/model";
 import { newDoc } from "./lyrics/ops";
 import { parseLyrics } from "./lyrics/parse";
 import { parseTtml, serializeTtml } from "./lyrics/ttml";
+import { DEFAULT_LAYOUT, Splitter, useLayout, type Layout } from "./layout";
 import { hasStoredChoice, useModels } from "./models";
 import { Player } from "./player";
 import { BatchDialog, type DroppedPaths } from "./components/BatchDialog";
@@ -38,6 +39,9 @@ export function App() {
   const [batch, setBatch] = useState(false);
   const [dropped, setDropped] = useState<DroppedPaths | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [layout, setLayout] = useLayout();
+  const layoutAtDragStart = useRef<Layout>(layout);
+  const workspaceRef = useRef<HTMLElement>(null);
   const [toasts, notify, dismiss] = useToasts();
   const [confirmElement, confirm] = useConfirm();
   const models = useModels(notify);
@@ -231,7 +235,7 @@ export function App() {
   const lowCount = Object.values(state.confidence).filter((c) => c < LOW_CONFIDENCE).length;
 
   return (
-    <div className="app">
+    <div className="app" style={{ "--timeline-h": `${layout.timelineHeight}px` } as React.CSSProperties}>
       <TopBar
         language={language}
         canSync={!syncBlocker}
@@ -248,14 +252,39 @@ export function App() {
         onBatch={inTauri ? () => setBatch(true) : null}
         onModels={() => setDrawer((d) => !d)}
       />
-      <main className="workspace">
+      <main
+        className="workspace"
+        ref={workspaceRef}
+        style={{ gridTemplateColumns: `minmax(0, ${layout.lyricsShare}fr) auto minmax(0, ${1 - layout.lyricsShare}fr)` }}
+      >
         <section className="pane lyrics-pane" aria-label="Lyrics">
           <LyricsList doc={doc} selection={selection} confidence={state.confidence} tap={tap} dispatch={dispatch} onSeek={player.seek} />
         </section>
+        <Splitter
+          axis="x"
+          label="Resize the lyrics and preview panels"
+          onDrag={(delta, phase) => {
+            if (phase === "start") layoutAtDragStart.current = layout;
+            const width = workspaceRef.current?.clientWidth || 1;
+            setLayout({ ...layout, lyricsShare: layoutAtDragStart.current.lyricsShare + delta / width });
+          }}
+          onKeyStep={(delta) => setLayout({ ...layout, lyricsShare: layout.lyricsShare + delta / (workspaceRef.current?.clientWidth || 1) })}
+          onReset={() => setLayout({ ...layout, lyricsShare: DEFAULT_LAYOUT.lyricsShare })}
+        />
         <section className="pane karaoke-pane" aria-label="Preview">
           <Karaoke doc={doc} player={player} />
         </section>
       </main>
+      <Splitter
+        axis="y"
+        label="Resize the timeline"
+        onDrag={(delta, phase) => {
+          if (phase === "start") layoutAtDragStart.current = layout;
+          setLayout({ ...layout, timelineHeight: layoutAtDragStart.current.timelineHeight - delta });
+        }}
+        onKeyStep={(delta) => setLayout({ ...layout, timelineHeight: layout.timelineHeight - delta })}
+        onReset={() => setLayout({ ...layout, timelineHeight: DEFAULT_LAYOUT.timelineHeight })}
+      />
       <section className="editor-bottom">
         <Transport
           player={player}
