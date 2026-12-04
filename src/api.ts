@@ -116,8 +116,14 @@ export interface Commands {
   cancel_align: { args: Record<string, never>; result: void };
 }
 
+/** Something the user should know about a run, e.g. a model fell back from the GPU to the CPU. */
+export interface AlignNotice {
+  message: string;
+}
+
 export interface Events {
   "model-download-progress": DownloadProgress;
   "model-download-done": DownloadDone;
   "align-progress": AlignProgress;
+  "align-notice": AlignNotice;
 }

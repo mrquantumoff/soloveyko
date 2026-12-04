@@ -61,6 +61,9 @@ fn main() -> Result<()> {
     let (frames, dur) = (em.frames, em.duration());
     let secs = t.elapsed().as_secs_f64();
     let lines = parse_lrc(&std::fs::read_to_string(lrc)?);
+    for notice in pipeline.take_notices() {
+        eprintln!("notice: {notice}");
+    }
     let em = pipeline.cached().expect("emissions computed above");
     // `word` scores what the app does (backing vocals split out, gaps filled); `line` is the raw single-pass baseline.
     let times: Vec<Vec<Option<aligner::WordTime>>> = match stars {
@@ -83,6 +86,10 @@ fn main() -> Result<()> {
     // Lyric sites keep ad-libs in parentheses that are often not sung clearly; score the lead text.
     let lyrics: String = lines.iter().map(|(_, l)| LineText::parse(l).words.join(" ")).collect::<Vec<_>>().join(" ");
     let cer = cer(&normalize(&lyrics), &normalize(&transcript));
+    if let Ok(path) = std::env::var("WORDS") {
+        let rows: Vec<_> = times.iter().map(|l| l.iter().map(|w| w.map(|w| (w.start, w.end, w.confidence))).collect::<Vec<_>>()).collect();
+        std::fs::write(path, serde_json::to_string(&rows)?)?;
+    }
     let mut errs = Vec::new();
     let mut conf = Vec::new();
     for ((t_ref, text), wt) in lines.iter().zip(&times) {

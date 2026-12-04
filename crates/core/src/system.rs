@@ -143,40 +143,57 @@ pub fn detect() -> SystemInfo {
     info
 }
 
+/// VRAM left for the desktop, browser and compositor on a dedicated GPU. Without it a model that
+/// "fits" on paper fails mid-run (Omnilingual 7B on a 16 GB card with a busy desktop does).
+const DESKTOP_RESERVE_MB: u64 = 2_048;
+
+/// Below this many CPU threads, Omnilingual 1B takes minutes per song on the CPU.
+const FAST_CPU_THREADS: usize = 12;
+
 impl SystemInfo {
     /// Memory the best GPU can give a model, or 0 without a usable GPU.
     pub fn usable_vram_mb(&self) -> u64 {
-        self.gpus.iter().filter_map(|g| g.vram_mb).max().unwrap_or(0)
+        self.gpus
+            .iter()
+            .filter_map(|g| Some(if g.unified_memory { g.vram_mb? } else { g.vram_mb?.saturating_sub(DESKTOP_RESERVE_MB) }))
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn device_for(&self, m: &Model) -> Device {
-        if m.vram_mb > 0 && (m.vram_mb as u64) <= self.usable_vram_mb() * 9 / 10 { Device::Gpu } else { Device::Cpu }
+        if m.vram_mb > 0 && m.vram_mb as u64 <= self.usable_vram_mb() { Device::Gpu } else { Device::Cpu }
     }
 
     fn cpu_speed_factor(&self) -> f64 {
         8.0 / self.cpu_threads.clamp(2, 32) as f64
     }
 
+    /// Estimated seconds to process a typical 3.5-minute song on the CPU.
+    fn cpu_secs_per_song(&self, m: &Model) -> f64 {
+        m.cpu_secs_per_min as f64 * self.cpu_speed_factor() * 3.5
+    }
+
     pub fn fit(&self, m: &Model) -> (Fit, String) {
         let vram = self.usable_vram_mb();
         let gb = |mb: u64| format!("{:.1} GB", mb as f64 / 1024.0);
+        let on_gpu = self.device_for(m) == Device::Gpu;
         if self.recommended(m.role) == Some(m.id) {
-            let why = if self.device_for(m) == Device::Gpu {
-                format!("Best fit for {} of GPU memory", gb(vram))
+            let why = if on_gpu {
+                format!("Best fit for {} of usable GPU memory", gb(vram))
             } else {
-                "Best choice without a large GPU".into()
+                format!("Best choice for this CPU, about {:.0} s per song", self.cpu_secs_per_song(m))
             };
             return (Fit::Recommended, why);
         }
-        if self.device_for(m) == Device::Gpu {
-            return (Fit::Good, format!("Runs on your GPU (needs ~{}, you have {})", gb(m.vram_mb as u64), gb(vram)));
+        if on_gpu {
+            return (Fit::Good, format!("Runs on your GPU (needs ~{}, {} usable)", gb(m.vram_mb as u64), gb(vram)));
         }
         if m.ram_mb as u64 > self.ram_mb * 8 / 10 {
             return (Fit::TooBig, format!("Needs ~{} of memory; you have {} RAM{}", gb(m.ram_mb as u64), gb(self.ram_mb),
-                if vram > 0 { format!(" and {} VRAM", gb(vram)) } else { String::new() }));
+                if vram > 0 { format!(" and {} usable VRAM", gb(vram)) } else { String::new() }));
         }
-        let secs = m.cpu_secs_per_min as f64 * self.cpu_speed_factor() * 3.5;
-        let gpu_note = if m.vram_mb > 0 { format!("needs ~{} VRAM for GPU", gb(m.vram_mb as u64)) } else { "CPU only".into() };
+        let secs = self.cpu_secs_per_song(m);
+        let gpu_note = format!("needs ~{} free VRAM for GPU", gb(m.vram_mb as u64 + DESKTOP_RESERVE_MB));
         if secs <= 90.0 {
             (Fit::Good, format!("Runs on CPU, about {secs:.0} s per song ({gpu_note})"))
         } else {
@@ -185,33 +202,41 @@ impl SystemInfo {
     }
 
     /// The default model for a role on this machine.
+    ///
+    /// On 18 hard-to-understand rap songs, Omnilingual 1B and 3B put 88% of words within 50 ms of each
+    /// other and tie on line timing, while 1B runs twice as fast, transcribes sung vocals best and its
+    /// confidence scores flag far fewer words for review. 7B scored lowest. So 1B is the default wherever
+    /// it runs comfortably, and 300M covers small GPUs and slow CPUs.
     pub fn recommended(&self, role: Role) -> Option<&'static str> {
-        let vram = self.usable_vram_mb();
         match role {
-            Role::Aligner => Some(match vram {
-                18_000.. => "omni-7b",
-                10_000.. => "omni-3b",
-                4_500.. => "omni-1b",
-                _ => "omni-300m",
-            }),
+            Role::Aligner => {
+                let one_b = crate::models::get("omni-1b")?;
+                let fast_cpu = self.cpu_threads >= FAST_CPU_THREADS && one_b.ram_mb as u64 <= self.ram_mb / 2;
+                Some(if self.device_for(one_b) == Device::Gpu || fast_cpu { "omni-1b" } else { "omni-300m" })
+            }
             Role::Separator => Some("mdx-voc-ft"),
         }
     }
 }
 
 fn recommendation_text(info: &SystemInfo) -> String {
-    let aligner = info.recommended(Role::Aligner).and_then(crate::models::get).map_or("", |m| m.name);
+    let Some(aligner) = info.recommended(Role::Aligner).and_then(crate::models::get) else { return String::new() };
     let gpu = info.gpus.iter().max_by_key(|g| g.vram_mb.unwrap_or(0));
+    let vram_gb = info.usable_vram_mb() as f64 / 1024.0;
     match gpu {
-        Some(g) if info.usable_vram_mb() >= 4_500 => format!(
-            "{} with {:.0} GB {}: {aligner} runs on the GPU via {}, with MDX-Net vocal separation.",
+        Some(g) if info.device_for(aligner) == Device::Gpu => format!(
+            "{}: {} runs on the GPU via {} with MDX-Net vocal separation. {}",
             g.name,
-            info.usable_vram_mb() as f64 / 1024.0,
-            if g.unified_memory { "usable unified memory" } else { "VRAM" },
-            info.gpu_backend
+            aligner.name,
+            info.gpu_backend,
+            if vram_gb >= 8.0 {
+                format!("Omnilingual 3B also fits in your {vram_gb:.0} GB of usable memory; it times words the same as 1B in our tests and is slower.")
+            } else {
+                "This is the most accurate setup we measured.".into()
+            }
         ),
-        Some(g) => format!("{} has too little dedicated memory for the larger models; {aligner} with MDX-Net is fast and accurate on GPU or CPU.", g.name),
-        None => format!("No GPU detected; {aligner} with MDX-Net runs well on the CPU ({} threads).", info.cpu_threads),
+        Some(g) => format!("{} has too little free memory for the larger models, so {} runs on the CPU with MDX-Net.", g.name, aligner.name),
+        None => format!("No GPU detected; {} with MDX-Net runs on the CPU ({} threads).", aligner.name, info.cpu_threads),
     }
 }
 

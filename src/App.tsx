@@ -65,6 +65,11 @@ export function App() {
     return () => void sub.then((off) => off());
   }, []);
 
+  useEffect(() => {
+    const sub = on("align-notice", ({ message }) => notify(message));
+    return () => void sub.then((off) => off());
+  }, [notify]);
+
   useEffect(
     () => guardClose(() => confirm("You have unsaved changes. Close without saving?", "Close"), () => latest.current.dirty),
     [confirm],

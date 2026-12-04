@@ -236,6 +236,11 @@ pub struct AlignedLine {
 }
 
 #[derive(Clone, Serialize)]
+struct AlignNotice {
+    message: String,
+}
+
+#[derive(Clone, Serialize)]
 struct AlignProgress {
     stage: Stage,
     progress: f32,
@@ -258,7 +263,11 @@ pub async fn align(app: AppHandle, state: State<'_, AppState>, request: AlignReq
         let emit = |stage, progress| {
             app2.emit("align-progress", AlignProgress { stage, progress }).ok();
         };
-        pipeline.emissions(&req, &cancel, &mut |s, p| emit(s, p))?;
+        let result = pipeline.emissions(&req, &cancel, &mut |s, p| emit(s, p)).map(|_| ());
+        for message in pipeline.take_notices() {
+            app2.emit("align-notice", AlignNotice { message }).ok();
+        }
+        result?;
         emit(Stage::Aligning, 0.0);
         let em = pipeline.cached().expect("emissions just computed");
         let texts: Vec<LineText> =

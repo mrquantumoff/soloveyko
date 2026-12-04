@@ -1,10 +1,11 @@
 //! Audio → (optional vocal separation) → frame emissions, with caching between runs.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 use ort::environment::Environment;
+use ort::session::Session;
 use serde::Serialize;
 
 use crate::aligner::{self, Aligner, Emissions};
@@ -38,8 +39,11 @@ pub struct Pipeline {
     force: Option<Device>,
     mix: Option<(PathBuf, Audio)>,
     vocals: Option<((PathBuf, String), Audio)>,
-    aligner: Option<(String, Aligner)>,
+    /// The loaded aligner: catalog id, the device it runs on, and the model.
+    aligner: Option<(String, Device, Aligner)>,
     emissions: Option<(Request, Emissions)>,
+    /// Things the user should know about the last run, such as a GPU fallback.
+    notices: Vec<String>,
 }
 
 impl Pipeline {
@@ -49,11 +53,31 @@ impl Pipeline {
             Ok("gpu") => Some(Device::Gpu),
             _ => None,
         };
-        Ok(Pipeline { env: engine::environment()?, system, force, mix: None, vocals: None, aligner: None, emissions: None })
+        Ok(Pipeline { env: engine::environment()?, system, force, mix: None, vocals: None, aligner: None, emissions: None, notices: Vec::new() })
     }
 
     fn device_for(&self, m: &models::Model) -> Device {
         self.force.unwrap_or_else(|| self.system.device_for(m))
+    }
+
+    /// Loads `m` on its preferred device, noting when the GPU provider wasn't available.
+    fn load(&mut self, m: &models::Model, device: Device) -> Result<(Session, Device)> {
+        let (session, used) = engine::load(&self.env, &m.entry_path(), device)?;
+        if used != device {
+            self.notices.push(format!("{}: the GPU backend couldn't start, so it ran on the CPU (slower).", m.name));
+        }
+        Ok((session, used))
+    }
+
+    /// Notes a GPU failure that will be retried on the CPU.
+    fn gpu_failed(&mut self, m: &models::Model, e: &anyhow::Error) {
+        eprintln!("{} failed on the GPU, retrying on the CPU: {e:#}", m.name);
+        self.notices.push(format!("{} ran out of GPU memory or hit a GPU error, so it ran on the CPU (slower).", m.name));
+    }
+
+    /// Notices from the last [`Pipeline::emissions`] call, oldest first.
+    pub fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notices)
     }
 
     fn mix(&mut self, path: &Path) -> Result<&Audio> {
@@ -102,9 +126,17 @@ impl Pipeline {
                     progress(Stage::LoadingModel, 0.0);
                     // Free the aligner's memory first so large aligners and the separator never share the GPU.
                     self.aligner = None;
-                    let (mut session, _) = engine::load(&self.env, &sep.entry_path(), self.device_for(sep))?;
-                    let mix = &self.mix.as_ref().unwrap().1;
-                    let vocals = separate::separate(&mut session, arch, mix, &mut |p| progress(Stage::Separating, p))?;
+                    let (mut session, device) = self.load(sep, self.device_for(sep))?;
+                    let mix = self.mix.as_ref().unwrap().1.clone();
+                    let vocals = match separate::separate(&mut session, arch, &mix, &mut |p| progress(Stage::Separating, p)) {
+                        Err(e) if device == Device::Gpu && !cancel.load(Ordering::Relaxed) => {
+                            drop(session);
+                            self.gpu_failed(sep, &e);
+                            let (mut session, _) = self.load(sep, Device::Cpu)?;
+                            separate::separate(&mut session, arch, &mix, &mut |p| progress(Stage::Separating, p))?
+                        }
+                        result => result?,
+                    };
                     self.vocals = Some((key, vocals));
                 }
                 self.vocals.as_ref().unwrap().1.clone()
@@ -112,15 +144,27 @@ impl Pipeline {
         };
         let wav = source.resampled(aligner::SAMPLE_RATE as u32)?.to_mono();
 
-        if self.aligner.as_ref().is_none_or(|(k, _)| *k != req.aligner) {
+        if self.aligner.as_ref().is_none_or(|(k, _, _)| *k != req.aligner) {
             ensure_installed(aligner_model)?;
             progress(Stage::LoadingModel, 0.0);
             self.aligner = None;
-            let (session, _) = engine::load(&self.env, &aligner_model.entry_path(), self.device_for(aligner_model))?;
-            self.aligner = Some((req.aligner.clone(), Aligner::new(aligner_model, session)?));
+            let (session, device) = self.load(aligner_model, self.device_for(aligner_model))?;
+            self.aligner = Some((req.aligner.clone(), device, Aligner::new(aligner_model, session)?));
         }
-        let aligner = &mut self.aligner.as_mut().unwrap().1;
-        let em = aligner.emissions(&wav, cancel, &mut |p| progress(Stage::Analyzing, p))?;
+        let (_, device, aligner) = self.aligner.as_mut().unwrap();
+        let em = match aligner.emissions(&wav, cancel, &mut |p| progress(Stage::Analyzing, p)) {
+            Err(e) if *device == Device::Gpu && !cancel.load(Ordering::Relaxed) => {
+                self.aligner = None;
+                self.gpu_failed(aligner_model, &e);
+                progress(Stage::LoadingModel, 0.0);
+                let (session, device) = self.load(aligner_model, Device::Cpu)?;
+                let mut aligner = Aligner::new(aligner_model, session)?;
+                let em = aligner.emissions(&wav, cancel, &mut |p| progress(Stage::Analyzing, p))?;
+                self.aligner = Some((req.aligner.clone(), device, aligner));
+                em
+            }
+            result => result?,
+        };
         self.emissions = Some((req.clone(), em));
         Ok(&self.emissions.as_ref().unwrap().1)
     }
@@ -132,12 +176,12 @@ impl Pipeline {
 
     /// Greedy transcript of the cached emissions (a check on what the model hears).
     pub fn transcript(&self) -> Option<String> {
-        Some(self.aligner.as_ref()?.1.greedy_transcript(self.cached()?))
+        Some(self.aligner.as_ref()?.2.greedy_transcript(self.cached()?))
     }
 
     /// Token ids for `word` under the currently loaded aligner.
     pub fn tokenize(&self, word: &str) -> Vec<u32> {
-        self.aligner.as_ref().map(|(_, a)| a.tokenize(word)).unwrap_or_default()
+        self.aligner.as_ref().map(|(_, _, a)| a.tokenize(word)).unwrap_or_default()
     }
 }
 

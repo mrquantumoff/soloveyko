@@ -42,7 +42,8 @@ pub struct Model {
     pub kind: Kind,
     pub description: &'static str,
     pub files: &'static [RemoteFile],
-    /// Peak GPU memory (MB) while running, weights included; measured on WebGPU (Vulkan) with an RTX 5080.
+    /// Peak GPU memory (MB) while running, weights included; measured on WebGPU (Vulkan) with an RTX 5080,
+    /// plus headroom where sampling missed allocation spikes.
     pub vram_mb: u32,
     /// Peak RAM (MB) when running on the CPU, measured.
     pub ram_mb: u32,
@@ -85,7 +86,7 @@ pub static CATALOG: &[Model] = &[
         name: "Omnilingual 1B",
         role: Role::Aligner,
         kind: Kind::Omnilingual,
-        description: "Omnilingual ASR 1B (fp16 weights). Noticeably better on fast or mumbled vocals.",
+        description: "Omnilingual ASR 1B (fp16 weights). The best all-rounder in our tests on fast, mumbled and non-English rap.",
         files: &[
             RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "fp16/model.onnx"), size: 1_327_125, sha256: "0940bddb44754fc3bc31860f4034eacb8e077a2b7b1fe9abd2184d2330bd7f64" },
             RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "fp16/model.onnx.data"), size: 1_987_614_912, sha256: "8a27d62d90f8956de3ffa7eb7c4ce6807d6b34997152c1293c26415fce23d0a7" },
@@ -103,7 +104,7 @@ pub static CATALOG: &[Model] = &[
         name: "Omnilingual 3B",
         role: Role::Aligner,
         kind: Kind::Omnilingual,
-        description: "Omnilingual ASR 3B (fp16 weights). High accuracy for hard-to-understand lyrics.",
+        description: "Omnilingual ASR 3B (fp16 weights). Times words like 1B in our tests and transcribes clean vocals best, but runs slower and rates its own confidence low, so more words get flagged for review.",
         files: &[
             RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-3B-v2-ONNX", "8fb58071aa9c65f99e3a0cbd6a1d2cb79400298f", "fp16/model.onnx"), size: 1_651_271, sha256: "af71f4451bcf228bfb550097332eb4fe8d2ab9f696ec866286ca79056d379590" },
             RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-3B-v2-ONNX", "8fb58071aa9c65f99e3a0cbd6a1d2cb79400298f", "fp16/model.onnx.data"), size: 6_241_560_768, sha256: "854a5ada33031dd78f266d115d825082396044eb0495a4a8980306cc422dd6bd" },
@@ -121,13 +122,13 @@ pub static CATALOG: &[Model] = &[
         name: "Omnilingual 7B",
         role: Role::Aligner,
         kind: Kind::Omnilingual,
-        description: "Omnilingual ASR 7B (fp16 weights). The largest model; for 16 GB+ GPUs.",
+        description: "Omnilingual ASR 7B (fp16 weights). The largest model, but it timed rap vocals slightly worse than 1B and 3B in our tests. Needs about 16 GB of free GPU memory.",
         files: &[
             RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-7B-v2-ONNX", "b291c0ff68e5b23232be49231d4d42fc4cff2c23", "fp16/model.onnx"), size: 3_500_941, sha256: "5db601452f6590bee00550f73064b74fee5d95f3fc8ca66e4d720289a6130d9f" },
             RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-7B-v2-ONNX", "b291c0ff68e5b23232be49231d4d42fc4cff2c23", "fp16/model.onnx.data"), size: 13_093_906_624, sha256: "ce9d88bfd21c14b6ef69fdff5437b2b271c67a1be9b4dd048ee35d987a87decc" },
             RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-7B-v2-ONNX", "b291c0ff68e5b23232be49231d4d42fc4cff2c23", "tokenizer.model"), size: 91_481, sha256: OMNI_TOKENIZER_SHA },
         ],
-        vram_mb: 13_800,
+        vram_mb: 14_500,
         ram_mb: 35_500,
         cpu_secs_per_min: 122,
         license: "Apache-2.0",
