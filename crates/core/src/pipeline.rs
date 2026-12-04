@@ -87,11 +87,6 @@ impl Pipeline {
         Ok(&self.mix.as_ref().unwrap().1)
     }
 
-    /// The most recently decoded audio file.
-    pub fn current_audio(&self) -> Option<&Path> {
-        self.mix.as_ref().map(|(p, _)| p.as_path())
-    }
-
     pub fn decode(&mut self, path: &Path) -> Result<&Audio> {
         self.mix(path)
     }

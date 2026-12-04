@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type { AlignProgress, AudioInfo } from "./api";
-import { DEMO_AUDIO_PATH, audioSrc, call, fileNameOf, guardClose, on, openTextFile, pickAudioPath, saveTextFile, TTML_FILTER } from "./backend";
+import { DEMO_AUDIO_PATH, audioSrc, baseName, call, fileNameOf, guardClose, inTauri, on, onFilesDropped, openTextFile, pickAudioPath, readText, saveTextFile, TTML_FILTER } from "./backend";
+import { kindOf } from "./batch";
 import { alignLines, allLines, realignRange } from "./editor/doc";
 import { editorReducer, initEditor, isDirty, LOW_CONFIDENCE } from "./editor/state";
 import type { LyricsDoc } from "./lyrics/model";
 import { newDoc } from "./lyrics/ops";
+import { parseLyrics } from "./lyrics/parse";
 import { parseTtml, serializeTtml } from "./lyrics/ttml";
 import { hasStoredChoice, useModels } from "./models";
 import { Player } from "./player";
+import { BatchDialog, type DroppedPaths } from "./components/BatchDialog";
 import { ImportDialog } from "./components/ImportDialog";
 import { Karaoke } from "./components/Karaoke";
 import { LyricsList } from "./components/LyricsList";
@@ -32,6 +35,9 @@ export function App() {
   const [align, setAlign] = useState<AlignProgress | "starting" | null>(null);
   const [drawer, setDrawer] = useState(() => !hasStoredChoice());
   const [importing, setImporting] = useState(false);
+  const [batch, setBatch] = useState(false);
+  const [dropped, setDropped] = useState<DroppedPaths | null>(null);
+  const [dragging, setDragging] = useState(false);
   const [toasts, notify, dismiss] = useToasts();
   const [confirmElement, confirm] = useConfirm();
   const models = useModels(notify);
@@ -46,15 +52,13 @@ export function App() {
   const aligner = models.models.find((m) => m.id === models.active.aligner);
   const separator = models.models.find((m) => m.id === models.active.separator);
   const hasLyrics = allLines(doc).some((l) => l.words.length + l.background.length > 0);
-  const syncBlocker = !audio
-    ? "Open the song's audio first"
-    : !hasLyrics
-      ? "Import the lyrics first"
-      : !aligner?.installed
-        ? "Download an aligner model first"
-        : separator && !separator.installed
-          ? `Download ${separator.name} or choose no separation`
-          : null;
+  const modelBlocker = !aligner?.installed
+    ? "Download an aligner model first"
+    : separator && !separator.installed
+      ? `Download ${separator.name} or choose no separation`
+      : null;
+  const syncBlocker = !audio ? "Open the song's audio first" : !hasLyrics ? "Import the lyrics first" : modelBlocker;
+  const modelsLabel = `${aligner?.name ?? "No aligner"}${separator ? ` + ${separator.name}` : ""}`;
 
   useEffect(() => {
     document.title = `${dirty ? "• " : ""}${fileName} · Soloveyko`;
@@ -108,6 +112,27 @@ export function App() {
     }
   };
 
+  const openDropped = async (paths: string[]) => {
+    const kind = paths.length === 1 ? kindOf(paths[0]!) : null;
+    if (batch || kind === null) {
+      setBatch(true);
+      setDropped((d) => ({ paths, seq: (d?.seq ?? 0) + 1 }));
+    } else if (kind === "audio") {
+      await openAudio(paths[0]!);
+    } else if (await discardOk()) {
+      try {
+        const path = paths[0]!;
+        const next = parseLyrics(await readText(path), language, baseName(path));
+        loadDoc(next, kindOf(path) === "lyrics" && /\.(ttml|xml)$/i.test(path) ? path : null);
+      } catch (e) {
+        notify(`Couldn't read the file: ${String(e)}`);
+      }
+    }
+  };
+  const latestDrop = useRef(openDropped);
+  latestDrop.current = openDropped;
+  useEffect(() => onFilesDropped((paths) => void latestDrop.current(paths), setDragging), []);
+
   const save = useCallback(
     async (saveAs: boolean) => {
       try {
@@ -132,6 +157,7 @@ export function App() {
     try {
       const result = await call("align", {
         request: {
+          audio: audio.path,
           lines: alignLines(doc, lineIds),
           alignerId: aligner.id,
           separatorId: models.active.separator,
@@ -219,6 +245,7 @@ export function App() {
         onExport={() => void save(true)}
         onLanguage={(code) => dispatch({ type: "setLanguage", language: code })}
         onSync={() => void runAlign(null)}
+        onBatch={inTauri ? () => setBatch(true) : null}
         onModels={() => setDrawer((d) => !d)}
       />
       <main className="workspace">
@@ -265,7 +292,7 @@ export function App() {
         dirty={dirty}
         align={align}
         onCancelAlign={() => void call("cancel_align")}
-        modelsLabel={`${aligner?.name ?? "No aligner"}${separator ? ` + ${separator.name}` : ""}`}
+        modelsLabel={modelsLabel}
         audioLabel={audio ? `${fileNameOf(audio.path)} · ${formatClock(audio.duration)}` : "No audio"}
         wordStats={`${timedCount}/${words.length} words timed${lowCount ? ` · ${lowCount} to check` : ""}`}
       />
@@ -282,6 +309,25 @@ export function App() {
           }}
         />
       )}
+      <BatchDialog
+        visible={batch}
+        dropped={dropped}
+        dragging={dragging}
+        language={language}
+        alignerId={aligner?.id ?? null}
+        separatorId={models.active.separator}
+        blocker={modelBlocker}
+        modelsLabel={modelsLabel}
+        onClose={() => setBatch(false)}
+        onError={notify}
+        onOpen={async (audioPath, ttml, next) => {
+          if (!(await discardOk())) return;
+          setBatch(false);
+          await openAudio(audioPath);
+          loadDoc(next, ttml);
+        }}
+      />
+      {dragging && !batch && <div className="drop-hint">Drop one audio or lyrics file to open it, or several to sync them in a batch</div>}
       <Toasts toasts={toasts} dismiss={dismiss} />
       {confirmElement}
     </div>

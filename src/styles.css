@@ -881,6 +881,10 @@ input[type="number"] {
   box-shadow: var(--shadow);
 }
 
+.modal.wide {
+  width: min(980px, calc(100vw - 32px));
+}
+
 .modal::backdrop {
   background: rgba(0, 0, 0, 0.5);
 }
@@ -952,4 +956,176 @@ input[type="number"] {
 
 .toast span {
   flex: 1;
+}
+
+/* ---- batch sync ---- */
+
+button.link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+button.link:disabled {
+  color: var(--text-faint);
+}
+
+.batch-drop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--text-muted);
+}
+
+.batch-drop.over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.batch-empty,
+.batch-note {
+  margin: 12px 0 0;
+  color: var(--text-muted);
+}
+
+.batch-table-wrap {
+  max-height: min(52vh, 480px);
+  margin-top: 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.batch-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.batch-table th {
+  position: sticky;
+  top: 0;
+  padding: 6px 10px;
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  font-weight: 500;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+.batch-table th:nth-child(3) {
+  width: 30%;
+}
+
+.batch-table td {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.batch-table tr:last-child td {
+  border-bottom: none;
+}
+
+.batch-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-table select {
+  width: calc(100% - 22px);
+}
+
+.batch-table select.missing {
+  color: var(--text-faint);
+}
+
+.batch-table select.guessed {
+  border-color: var(--warn);
+}
+
+.batch-guess {
+  display: inline-block;
+  width: 18px;
+  margin-left: 4px;
+  color: var(--warn);
+  font-weight: 600;
+  text-align: center;
+}
+
+.batch-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.batch-status > :first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent);
+}
+
+.batch-done {
+  display: inline-flex;
+  gap: 10px;
+  color: var(--ok);
+}
+
+.batch-failed {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--danger);
+}
+
+.batch-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 14px;
+}
+
+.batch-options > span {
+  color: var(--text-muted);
+}
+
+.batch-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.batch-summary {
+  color: var(--text-muted);
+}
+
+.drop-hint {
+  position: fixed;
+  inset: 12px;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--accent);
+  border-radius: 12px;
+  background: rgba(17, 18, 21, 0.82);
+  color: var(--text);
+  font-size: 16px;
+  pointer-events: none;
 }

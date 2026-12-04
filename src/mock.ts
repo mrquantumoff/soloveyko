@@ -224,7 +224,7 @@ const handlers: Handler = {
     return audio;
   },
   align: async ({ request }) => {
-    if (!audio) throw new Error("Open an audio file first");
+    const duration = audio?.path === request.audio ? audio.duration : 180;
     if (!installed.has(request.alignerId)) throw new Error(`Model ${request.alignerId} is not installed`);
     if (request.separatorId && !installed.has(request.separatorId)) throw new Error(`Model ${request.separatorId} is not installed`);
     let cancelled = false;
@@ -232,7 +232,7 @@ const handlers: Handler = {
     try {
       const stages: AlignStage[] = ["decoding", ...(request.separatorId ? (["separating"] as const) : []), "loading-model", "analyzing", "aligning"];
       await runStages(stages, () => cancelled);
-      return fakeAlign(request, audio.duration);
+      return fakeAlign(request, duration);
     } finally {
       cancelAlign = null;
     }

@@ -1,22 +1,8 @@
 import { useState } from "react";
 import type { LyricsDoc } from "../lyrics/model";
-import { parseLrc } from "../lyrics/lrc";
-import { parsePlainLyrics } from "../lyrics/plain";
-import { parseTtml } from "../lyrics/ttml";
+import { parseLyrics } from "../lyrics/parse";
 import { LYRICS_FILTER, openTextFile } from "../backend";
 import { Icon, Modal } from "../ui";
-
-/** Picks the parser from the file extension when known, otherwise sniffs the text. */
-export function parseLyrics(text: string, language: string, fileName: string | null = null): LyricsDoc {
-  const ext = fileName?.split(".").pop()?.toLowerCase();
-  const trimmed = text.trimStart();
-  if (ext === "ttml" || ext === "xml" || (!ext && (trimmed.startsWith("<tt") || trimmed.startsWith("<?xml")))) {
-    const doc = parseTtml(text);
-    return doc.language ? doc : { ...doc, language };
-  }
-  if (ext === "lrc" || (!ext && /^\s*\[\d+:\d+(?:[.:]\d+)?\]/m.test(text))) return parseLrc(text, language);
-  return parsePlainLyrics(text, language);
-}
 
 interface Props {
   language: string;

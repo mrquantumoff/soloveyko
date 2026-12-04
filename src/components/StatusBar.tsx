@@ -1,6 +1,6 @@
 import type { AlignProgress, AlignStage } from "../api";
 
-const STAGE_LABEL: Record<AlignStage, string> = {
+export const STAGE_LABEL: Record<AlignStage, string> = {
   "loading-model": "Loading model",
   decoding: "Decoding audio",
   separating: "Separating vocals",

@@ -1,8 +1,9 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
+import { exists, readDir, readTextFile, stat, writeTextFile } from "@tauri-apps/plugin-fs";
 import type { AudioInfo, Commands, Events } from "./api";
 import { DEMO_AUDIO, mockFile, mockInvoke, mockListen, registerMockFile } from "./mock";
 
@@ -46,6 +47,58 @@ async function openDialog(filter: FileFilter): Promise<string | null> {
   return typeof path === "string" ? path : null;
 }
 
+/** Asks for folders or several files at once (desktop only). E2E tests queue them newline-separated. */
+export async function pickPaths(what: "folder" | "files"): Promise<string[]> {
+  const queued = e2ePath();
+  if (queued !== undefined) return queued ? queued.split("\n") : [];
+  const picked =
+    what === "folder"
+      ? await open({ multiple: true, directory: true })
+      : await open({ multiple: true, directory: false, filters: [{ name: "Audio and lyrics", extensions: [...AUDIO_FILTER.extensions, ...LYRICS_FILTER.extensions] }] });
+  return picked === null ? [] : Array.isArray(picked) ? picked : [picked];
+}
+
+const MAX_DEPTH = 4;
+
+/** Replaces folders with the files inside them, a few levels deep. Unreadable paths go to `failed`. */
+export async function expandPaths(paths: string[]): Promise<{ files: string[]; failed: string[] }> {
+  const files: string[] = [];
+  const failed: string[] = [];
+  const walk = async (path: string, depth: number): Promise<void> => {
+    try {
+      if (!(await stat(path)).isDirectory) {
+        files.push(path);
+        return;
+      }
+      if (depth > MAX_DEPTH) return;
+      const sep = path.includes("\\") && !path.includes("/") ? "\\" : "/";
+      for (const entry of await readDir(path)) {
+        if (!entry.name.startsWith(".")) await walk(`${path.replace(/[\\/]$/, "")}${sep}${entry.name}`, depth + 1);
+      }
+    } catch {
+      failed.push(path);
+    }
+  };
+  for (const path of paths) await walk(path, 0);
+  return { files, failed };
+}
+
+/** Calls `handler` with the paths dropped onto the window, and `hovering` while files are dragged over it. */
+export function onFilesDropped(handler: (paths: string[]) => void, hovering?: (over: boolean) => void): () => void {
+  if (!inTauri) return () => {};
+  const pending = getCurrentWebview().onDragDropEvent(({ payload }) => {
+    if (payload.type === "drop") {
+      hovering?.(false);
+      handler(payload.paths);
+    } else hovering?.(payload.type !== "leave");
+  });
+  return () => void pending.then((unlisten) => unlisten());
+}
+
+export const pathExists = (path: string): Promise<boolean> => exists(path);
+export const readText = (path: string): Promise<string> => readTextFile(path);
+export const writeText = (path: string, text: string): Promise<void> => writeTextFile(path, text);
+
 function pickBrowserFile(filter: FileFilter): Promise<File | null> {
   return new Promise((resolve) => {
     const input = document.createElement("input");
@@ -79,7 +132,6 @@ export interface TextFile {
   text: string;
 }
 
-const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 export async function openTextFile(filter: FileFilter): Promise<TextFile | null> {
   if (inTauri) {
@@ -107,6 +159,8 @@ export async function saveTextFile(text: string, suggestedName: string, path: st
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return suggestedName;
 }
+
+export const baseName = (path: string): string => path.split(/[\\/]/).pop() ?? path;
 
 export const fileNameOf = (path: string): string => (inTauri ? baseName(path) : (mockFile(path)?.name ?? baseName(path)));
 

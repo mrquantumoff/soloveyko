@@ -8,6 +8,9 @@
     "fs:default",
     "fs:allow-read-text-file",
     "fs:allow-write-text-file",
+    "fs:allow-read-dir",
+    "fs:allow-exists",
+    "fs:allow-stat",
     "core:window:allow-destroy",
     { "identifier": "fs:scope", "allow": [{ "path": "$HOME/**" }, { "path": "/media/**" }, { "path": "/mnt/**" }, { "path": "/run/media/**" }] }
   ]

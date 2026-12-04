@@ -222,6 +222,7 @@ pub struct Range {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlignRequest {
+    audio: PathBuf,
     lines: Vec<AlignLine>,
     aligner_id: String,
     separator_id: Option<String>,
@@ -248,7 +249,6 @@ struct AlignProgress {
 
 #[tauri::command]
 pub async fn align(app: AppHandle, state: State<'_, AppState>, request: AlignRequest) -> CmdResult<Vec<AlignedLine>> {
-    let path = app_audio_path(&state)?;
     state.align_cancel.store(false, Ordering::Relaxed);
     let cancel = state.align_cancel.clone();
     let app2 = app.clone();
@@ -256,7 +256,7 @@ pub async fn align(app: AppHandle, state: State<'_, AppState>, request: AlignReq
         let state = app2.state::<AppState>();
         let mut pipeline = state.pipeline.lock().unwrap();
         let req = Request {
-            audio: path,
+            audio: request.audio,
             aligner: request.aligner_id,
             separator: request.separator_id,
         };
@@ -282,10 +282,6 @@ pub async fn align(app: AppHandle, state: State<'_, AppState>, request: AlignReq
             .collect())
     })
     .await
-}
-
-fn app_audio_path(state: &State<AppState>) -> CmdResult<PathBuf> {
-    state.pipeline.lock().unwrap().current_audio().map(Path::to_path_buf).ok_or_else(|| "Open an audio file first".to_string())
 }
 
 #[tauri::command]

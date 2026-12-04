@@ -74,6 +74,8 @@ export interface AlignLine {
 }
 
 export interface AlignRequest {
+  /** The audio file to align against (any path `load_audio` accepts). */
+  audio: string;
   lines: AlignLine[];
   alignerId: string;
   /** Null skips vocal separation. */

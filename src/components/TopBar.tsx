@@ -45,6 +45,7 @@ interface Props {
   onExport: () => void;
   onLanguage: (code: string) => void;
   onSync: () => void;
+  onBatch: (() => void) | null;
   onModels: () => void;
 }
 
@@ -88,6 +89,12 @@ export function TopBar(p: Props) {
             </option>
           ))}
         </select>
+        {p.onBatch && (
+          <button onClick={p.onBatch} title="Sync many songs at once: pick or drop folders of audio and lyrics">
+            <Icon name="sync" />
+            Batch…
+          </button>
+        )}
         <button onClick={p.onModels} title="Choose and download models">
           <Icon name="chip" />
           Models

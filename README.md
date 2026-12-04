@@ -8,6 +8,12 @@ A desktop app that turns plain lyrics into word-synced Apple Music TTML. The ali
 4. Fix what needs fixing on the waveform timeline. You can drag words, nudge with `[` and `]`, tap-sync, or re-align single lines. Words the model was unsure of are flagged.
 5. Save or export the TTML.
 
+## Batch sync
+
+**Batch…** syncs many songs in one go. Add an audio folder and a lyrics folder, pick several files, or drop files and folders on the window. The app pairs files by name and ignores video ids, "(Official Video)" tags, track numbers, accents and case. Pairs found by similar names get a **?**, and you can change any pair. Songs sync one after another with the models picked in the Models panel. Each TTML goes next to its audio file or into a folder you choose. Existing TTML files are skipped unless you tick **Overwrite**. You can stop the queue at any time, and **Open** loads a finished song into the editor.
+
+Dropping one audio or lyrics file on the window opens it in the editor.
+
 ## Models
 
 The Models panel detects your GPU and VRAM, recommends a setup, and labels every model by how it runs on your machine: recommended, good, slow, or too big.
