@@ -13,8 +13,8 @@ export type TimelineView = "waveform" | "spectrogram";
 export interface Layout {
   /** Share of the workspace width taken by the lyrics list. */
   lyricsShare: number;
-  /** Height of the timeline in CSS pixels. */
-  timelineHeight: number;
+  /** Height of the waveform or spectrogram in CSS pixels; the timeline grows around it. */
+  waveHeight: number;
   lanes: Lanes;
   view: TimelineView;
 }
@@ -22,23 +22,43 @@ export interface Layout {
 const STORAGE_KEY = "soloveyko.layout";
 export const DEFAULT_LANES: Lanes = { main: 36, bg: 26, gap: 10 };
 export const LANE_RANGE: Record<keyof Lanes, readonly [number, number]> = { main: [20, 80], bg: [14, 60], gap: [0, 48] };
-export const DEFAULT_LAYOUT: Layout = { lyricsShare: 0.55, timelineHeight: 300, lanes: DEFAULT_LANES, view: "waveform" };
+export const DEFAULT_LAYOUT: Layout = { lyricsShare: 0.55, waveHeight: 160, lanes: DEFAULT_LANES, view: "waveform" };
 const SHARE_RANGE = [0.2, 0.8] as const;
-const MIN_TIMELINE = 120;
+const MIN_WAVE = 40;
 /** Room kept for the top bar, transport, status bar and a usable lyrics pane. */
 const RESERVED_HEIGHT = 320;
+
+/** The timeline canvas, top down: ruler, waveform, line spans, main words, the gap, adlibs, then room for the scrollbar. */
+export const RULER = 18;
+export const WAVE_TOP = RULER + 4;
+export const LANE_GAP = 4;
+export const LINE_ROW = 18;
+export const BOTTOM_PAD = 16;
+/** The canvas is this much shorter than the timeline element. */
+const CANVAS_INSET = 2;
+
+/** Height of the timeline element holding a `wave`-tall waveform above `lanes`. */
+export function timelineHeight(wave: number, lanes: Lanes): number {
+  return CANVAS_INSET + WAVE_TOP + wave + LANE_GAP + LINE_ROW + LANE_GAP + lanes.main + lanes.gap + lanes.bg + BOTTOM_PAD;
+}
+
+/** Waveform heights that leave the rest of the window usable. */
+export function waveRange(lanes: Lanes, windowHeight: number): readonly [number, number] {
+  return [MIN_WAVE, Math.max(MIN_WAVE, windowHeight - RESERVED_HEIGHT - timelineHeight(0, lanes))];
+}
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 export function clampLayout(layout: Layout, windowHeight: number): Layout {
+  const lanes = {
+    main: Math.round(clamp(layout.lanes.main, ...LANE_RANGE.main)),
+    bg: Math.round(clamp(layout.lanes.bg, ...LANE_RANGE.bg)),
+    gap: Math.round(clamp(layout.lanes.gap, ...LANE_RANGE.gap)),
+  };
   return {
     lyricsShare: clamp(layout.lyricsShare, ...SHARE_RANGE),
-    timelineHeight: Math.round(clamp(layout.timelineHeight, MIN_TIMELINE, Math.max(MIN_TIMELINE, windowHeight - RESERVED_HEIGHT))),
-    lanes: {
-      main: Math.round(clamp(layout.lanes.main, ...LANE_RANGE.main)),
-      bg: Math.round(clamp(layout.lanes.bg, ...LANE_RANGE.bg)),
-      gap: Math.round(clamp(layout.lanes.gap, ...LANE_RANGE.gap)),
-    },
+    waveHeight: Math.round(clamp(layout.waveHeight, ...waveRange(lanes, windowHeight))),
+    lanes,
     view: layout.view === "spectrogram" ? "spectrogram" : "waveform",
   };
 }
@@ -47,8 +67,11 @@ function readStored(): Layout {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_LAYOUT;
-    const stored = JSON.parse(raw) as Partial<Layout>;
-    return { ...DEFAULT_LAYOUT, ...stored, lanes: { ...DEFAULT_LANES, ...stored.lanes } };
+    const stored = JSON.parse(raw) as Partial<Layout> & { timelineHeight?: number };
+    const lanes = { ...DEFAULT_LANES, ...stored.lanes };
+    // Before 0.3 the whole timeline's height was stored; keep the waveform the size it was.
+    const waveHeight = stored.waveHeight ?? (stored.timelineHeight ? stored.timelineHeight - timelineHeight(0, lanes) : DEFAULT_LAYOUT.waveHeight);
+    return { lyricsShare: stored.lyricsShare ?? DEFAULT_LAYOUT.lyricsShare, waveHeight, lanes, view: stored.view ?? DEFAULT_LAYOUT.view };
   } catch {
     return DEFAULT_LAYOUT;
   }

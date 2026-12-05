@@ -3,7 +3,7 @@ import type { AudioInfo } from "../api";
 import type { LyricsDoc, Seconds } from "../lyrics/model";
 import { LANES, allLines, laneWords, refKey, sameRef, wordAt, type Lane, type WordRef } from "../editor/doc";
 import { LOW_CONFIDENCE, type Action, type Confidence, type Selection } from "../editor/state";
-import { DEFAULT_LANES, LANE_RANGE, type Lanes, type TimelineView } from "../layout";
+import { BOTTOM_PAD, DEFAULT_LANES, LANE_GAP, LANE_RANGE, LINE_ROW, RULER, WAVE_TOP, waveRange, type Lanes, type TimelineView } from "../layout";
 import type { Player } from "../player";
 import { drawSpectrogram, loadSpectrogram, type SpectrogramImage } from "../spectrogram";
 import { Icon } from "../ui";
@@ -15,9 +15,11 @@ interface Props {
   selection: Selection;
   confidence: Confidence;
   lanes: Lanes;
+  waveHeight: number;
   view: TimelineView;
   dispatch: Dispatch<Action>;
   onLanes: (lanes: Lanes) => void;
+  onWaveHeight: (height: number) => void;
   onView: (view: TimelineView) => void;
 }
 
@@ -47,8 +49,6 @@ type Drag =
 /** Rows under the waveform: line spans, then main words, then backing vocals. */
 type Row = Lane | "line";
 
-const RULER = 18;
-const LANE_GAP = 4;
 const EDGE_PX = 6;
 const CLICK_PX = 3;
 const SNAP_PX = 8;
@@ -79,10 +79,6 @@ const PALETTE = [
 ] as const;
 
 let gestureCount = 0;
-
-const LINE_ROW = 18;
-/** Keeps the lanes clear of the horizontal scrollbar. */
-const BOTTOM_PAD = 16;
 
 /** Where each row sits, bottom up: backing vocals, the user's gap, main words, then line spans. */
 function rowBoxes(height: number, lanes: Lanes): Record<Row, { top: number; height: number }> {
@@ -153,7 +149,7 @@ export function Timeline(props: Props) {
     ctx.fillRect(0, 0, w, h);
 
     const rows = rowBoxes(h, lanes);
-    const waveTop = RULER + 4;
+    const waveTop = WAVE_TOP;
     const waveBottom = Math.max(waveTop, rows.line.top - LANE_GAP);
     const spec = view === "spectrogram" ? spectrogramRef.current : null;
     if (spec) drawSpectrogram(ctx, spec, t0, t1, x, waveTop, waveBottom - waveTop);
@@ -617,38 +613,34 @@ export function Timeline(props: Props) {
         >
           Spectrogram
         </button>
-        <button className={`text-btn ${laneMenu ? "active" : ""}`} onClick={() => setLaneMenu(!laneMenu)} title="Lane heights and spacing" aria-expanded={laneMenu}>
-          Lanes
+        <button className={`text-btn ${laneMenu ? "active" : ""}`} onClick={() => setLaneMenu(!laneMenu)} title={`${props.view === "spectrogram" ? "Spectrogram" : "Waveform"} and lane heights`} aria-expanded={laneMenu}>
+          Sizes
         </button>
       </div>
       {props.view === "spectrogram" && spectrogram && !spectrogram.image && (
         <div className="timeline-note">{spectrogram.error ?? "Computing spectrogram…"}</div>
       )}
-      {laneMenu && <LaneMenu lanes={props.lanes} onChange={props.onLanes} />}
+      {laneMenu && <SizeMenu {...props} />}
     </div>
   );
 }
 
 const LANE_LABELS: Record<keyof Lanes, string> = { main: "Main lyrics", gap: "Space between", bg: "Adlibs" };
 
-function LaneMenu({ lanes, onChange }: { lanes: Lanes; onChange: (lanes: Lanes) => void }) {
+function SizeMenu({ lanes, waveHeight, view, onLanes, onWaveHeight }: Props) {
+  const slider = (label: string, [min, max]: readonly [number, number], value: number, onChange: (v: number) => void) => (
+    <label key={label}>
+      <span>{label}</span>
+      <input type="range" min={min} max={max} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+      <span className="unit">{value} px</span>
+    </label>
+  );
   return (
-    <div className="lane-menu" role="group" aria-label="Lane sizes">
-      {(Object.keys(LANE_LABELS) as (keyof Lanes)[]).map((key) => (
-        <label key={key}>
-          <span>{LANE_LABELS[key]}</span>
-          <input
-            type="range"
-            min={LANE_RANGE[key][0]}
-            max={LANE_RANGE[key][1]}
-            value={lanes[key]}
-            onChange={(e) => onChange({ ...lanes, [key]: Number(e.target.value) })}
-          />
-          <span className="unit">{lanes[key]} px</span>
-        </label>
-      ))}
-      <button className="text-btn" onClick={() => onChange(DEFAULT_LANES)}>
-        Reset
+    <div className="lane-menu" role="group" aria-label="Timeline sizes">
+      {slider(view === "spectrogram" ? "Spectrogram" : "Waveform", waveRange(lanes, window.innerHeight), waveHeight, onWaveHeight)}
+      {(Object.keys(LANE_LABELS) as (keyof Lanes)[]).map((key) => slider(LANE_LABELS[key], LANE_RANGE[key], lanes[key], (v) => onLanes({ ...lanes, [key]: v })))}
+      <button className="text-btn" onClick={() => onLanes(DEFAULT_LANES)}>
+        Reset lanes
       </button>
     </div>
   );

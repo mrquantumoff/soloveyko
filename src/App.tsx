@@ -8,7 +8,7 @@ import type { LyricsDoc } from "./lyrics/model";
 import { newDoc } from "./lyrics/ops";
 import { parseLyrics } from "./lyrics/parse";
 import { parseTtml, serializeTtml } from "./lyrics/ttml";
-import { DEFAULT_LAYOUT, Splitter, useLayout, type Layout } from "./layout";
+import { DEFAULT_LAYOUT, Splitter, timelineHeight, useLayout, type Layout } from "./layout";
 import { hasStoredChoice, useModels } from "./models";
 import { Player } from "./player";
 import { BatchDialog, type DroppedPaths } from "./components/BatchDialog";
@@ -238,7 +238,7 @@ export function App() {
   const lowCount = Object.values(state.confidence).filter((c) => c < LOW_CONFIDENCE).length;
 
   return (
-    <div className="app" style={{ "--timeline-h": `${layout.timelineHeight}px` } as React.CSSProperties}>
+    <div className="app" style={{ "--timeline-h": `${timelineHeight(layout.waveHeight, layout.lanes)}px` } as React.CSSProperties}>
       <TopBar
         language={language}
         canSync={!syncBlocker}
@@ -281,13 +281,13 @@ export function App() {
       </main>
       <Splitter
         axis="y"
-        label="Resize the timeline"
+        label={`Resize the ${layout.view}`}
         onDrag={(delta, phase) => {
           if (phase === "start") layoutAtDragStart.current = layout;
-          setLayout({ ...layout, timelineHeight: layoutAtDragStart.current.timelineHeight - delta });
+          setLayout({ ...layout, waveHeight: layoutAtDragStart.current.waveHeight - delta });
         }}
-        onKeyStep={(delta) => setLayout({ ...layout, timelineHeight: layout.timelineHeight - delta })}
-        onReset={() => setLayout({ ...layout, timelineHeight: DEFAULT_LAYOUT.timelineHeight })}
+        onKeyStep={(delta) => setLayout({ ...layout, waveHeight: layout.waveHeight - delta })}
+        onReset={() => setLayout({ ...layout, waveHeight: DEFAULT_LAYOUT.waveHeight })}
       />
       <section className="editor-bottom">
         <Transport
@@ -312,9 +312,11 @@ export function App() {
             selection={selection}
             confidence={state.confidence}
             lanes={layout.lanes}
+            waveHeight={layout.waveHeight}
             view={layout.view}
             dispatch={dispatch}
             onLanes={(lanes) => setLayout({ ...layout, lanes })}
+            onWaveHeight={(waveHeight) => setLayout({ ...layout, waveHeight })}
             onView={(view) => setLayout({ ...layout, view })}
           />
         ) : (
