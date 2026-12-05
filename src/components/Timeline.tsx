@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch } from "react";
 import type { AudioInfo } from "../api";
 import type { Line, LyricsDoc, Seconds } from "../lyrics/model";
+import { overlapping } from "../lyrics/ops";
 import { LANES, allLines, laneWords, refKey, sameRef, wordAt, type Lane, type WordRef } from "../editor/doc";
 import { LOW_CONFIDENCE, dragGesture, type Action, type Confidence, type Selection } from "../editor/state";
 import { BOTTOM_PAD, DEFAULT_LANES, LANE_GAP, LANE_RANGE, LINE_ROW, RULER, WAVE_TOP, waveRange, type Lanes, type TimelineView } from "../layout";
@@ -65,6 +66,7 @@ const PALETTE = [
   "tl-word",
   "tl-word-active",
   "tl-word-low",
+  "tl-word-bad",
   "tl-word-handle",
   "tl-word-handle-sel",
   "tl-line",
@@ -262,14 +264,16 @@ export function Timeline(props: Props) {
       for (const lane of LANES) {
         const { top, height: lh } = trackBox(rows[lane], tracks[lane].get(line.id)?.half ?? null);
         ctx.font = `${lh >= 32 ? 13 : lh >= 20 ? 11 : 9}px ${palette["font-ui"] || "sans-serif"}`;
-        laneWords(line, lane).forEach((word, index) => {
+        const words = laneWords(line, lane);
+        const bad = overlapping(words);
+        words.forEach((word, index) => {
           if (word.begin === null || word.end === null || word.end < t0 || word.begin > t1) return;
           const ref = { lineId: line.id, lane, index };
           const bx = x(word.begin);
           const bw = Math.max(3, (word.end - word.begin) * scale);
           const selected = sameRef(ref, selection.word) || picked.has(refKey(ref));
           const low = (confidence[refKey(ref)] ?? 0) < LOW_CONFIDENCE;
-          ctx.fillStyle = selected ? palette["accent"] : low ? palette["tl-word-low"] : lineSelected ? palette["tl-word-active"] : palette["tl-word"];
+          ctx.fillStyle = selected ? palette["accent"] : bad[index] ? palette["tl-word-bad"] : low ? palette["tl-word-low"] : lineSelected ? palette["tl-word-active"] : palette["tl-word"];
           ctx.beginPath();
           ctx.roundRect(bx, top, bw, lh, 3);
           ctx.fill();

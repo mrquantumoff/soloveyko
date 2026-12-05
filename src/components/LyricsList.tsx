@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type Dispatch } from "react";
 import type { Line, LyricsDoc, Seconds, Word } from "../lyrics/model";
+import { overlapping } from "../lyrics/ops";
 import { lineToText } from "../lyrics/plain";
 import { allLines, refKey, sameRef, type Lane, type WordRef } from "../editor/doc";
 import { LOW_CONFIDENCE, type Action, type Confidence, type Selection, type TapState } from "../editor/state";
@@ -162,6 +163,7 @@ const LineRow = memo(function LineRow(p: RowProps) {
 
   const splitAt = p.selectedWord?.lane === "main" ? p.selectedWord.index : 0;
 
+  const bad = { main: overlapping(line.words), bg: overlapping(line.background) };
   const chip = (word: Word, lane: Lane, index: number) => {
     const ref = { lineId: line.id, lane, index };
     const conf = p.confidence[lane === "main" ? index : line.words.length + index];
@@ -172,12 +174,13 @@ const LineRow = memo(function LineRow(p: RowProps) {
       sameRef(ref, p.tapNext) && "tap-next",
       word.begin === null && "untimed",
       conf !== undefined && conf < LOW_CONFIDENCE && "low",
+      bad[lane][index] && "overlap",
     ];
     return (
       <button
         key={`${lane}${index}`}
         className={classes.filter(Boolean).join(" ")}
-        title={`${fmt(word.begin)} → ${fmt(word.end)}${conf === undefined ? "" : ` · confidence ${conf.toFixed(1)}`}`}
+        title={`${fmt(word.begin)} → ${fmt(word.end)}${conf === undefined ? "" : ` · confidence ${conf.toFixed(1)}`}${bad[lane][index] ? " · starts before the word ahead of it ends" : ""}`}
         onClick={() => {
           dispatch({ type: "select", word: ref });
           if (word.begin !== null) p.onSeek(word.begin);

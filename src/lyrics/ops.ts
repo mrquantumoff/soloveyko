@@ -54,6 +54,17 @@ export function snapOverlaps(words: Word[]): boolean {
   return changed;
 }
 
+/** For each word, whether it starts before the timed word ahead of it ends: what snapping can't fix, a word dragged out of order. */
+export function overlapping(words: Word[]): boolean[] {
+  let prevEnd = -Infinity;
+  return words.map((w) => {
+    if (!isTimed(w)) return false;
+    const bad = w.begin < prevEnd;
+    prevEnd = w.end;
+    return bad;
+  });
+}
+
 export function cloneDoc(doc: LyricsDoc): LyricsDoc {
   return structuredClone(doc);
 }

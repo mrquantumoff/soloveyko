@@ -32,6 +32,7 @@
   --tl-word: #18303c;
   --tl-word-active: #1f4757;
   --tl-word-low: #4a3a1c;
+  --tl-word-bad: #5c2326;
   --tl-word-handle: rgba(255, 255, 255, 0.28);
   --tl-word-handle-sel: rgba(0, 0, 0, 0.45);
   --tl-select-band: rgba(45, 212, 191, 0.07);
@@ -74,6 +75,7 @@
     --tl-word: #dfe4ec;
     --tl-word-active: #c9d6e8;
     --tl-word-low: #f3d6a8;
+    --tl-word-bad: #f4b8b8;
     --tl-word-handle: rgba(0, 0, 0, 0.25);
     --tl-select-band: rgba(15, 148, 136, 0.08);
     --tl-line: rgba(0, 0, 0, 0.06);
@@ -453,6 +455,11 @@ input[type="number"] {
 .chip.low {
   background: var(--warn-soft);
   box-shadow: inset 0 -2px 0 var(--warn);
+}
+
+.chip.overlap {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  box-shadow: inset 0 -2px 0 var(--danger);
 }
 
 .chip.selected,

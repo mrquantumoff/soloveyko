@@ -5,7 +5,7 @@ import { kindOf } from "./batch";
 import { alignLines, allLines, realignRange } from "./editor/doc";
 import { editorReducer, initEditor, isDirty, LOW_CONFIDENCE } from "./editor/state";
 import type { LyricsDoc } from "./lyrics/model";
-import { newDoc } from "./lyrics/ops";
+import { newDoc, overlapping } from "./lyrics/ops";
 import { parseLyrics } from "./lyrics/parse";
 import { parseTtml, serializeTtml } from "./lyrics/ttml";
 import { DEFAULT_LAYOUT, Splitter, timelineHeight, useLayout, type Layout } from "./layout";
@@ -236,6 +236,7 @@ export function App() {
   const words = allLines(doc).flatMap((l) => [...l.words, ...l.background]);
   const timedCount = words.filter((w) => w.begin !== null && w.end !== null).length;
   const lowCount = Object.values(state.confidence).filter((c) => c < LOW_CONFIDENCE).length;
+  const overlapCount = allLines(doc).flatMap((l) => [...overlapping(l.words), ...overlapping(l.background)]).filter(Boolean).length;
 
   return (
     <div className="app" style={{ "--timeline-h": `${timelineHeight(layout.waveHeight, layout.lanes)}px` } as React.CSSProperties}>
@@ -340,7 +341,7 @@ export function App() {
         onCancelAlign={() => void call("cancel_align")}
         modelsLabel={modelsLabel}
         audioLabel={audio ? `${fileNameOf(audio.path)} · ${formatClock(audio.duration)}` : "No audio"}
-        wordStats={`${timedCount}/${words.length} words timed${lowCount ? ` · ${lowCount} to check` : ""}`}
+        wordStats={`${timedCount}/${words.length} words timed${lowCount ? ` · ${lowCount} to check` : ""}${overlapCount ? ` · ${overlapCount} out of order` : ""}`}
       />
       {drawer && <ModelsPanel models={models} onClose={() => setDrawer(false)} confirm={confirm} />}
       {editingInfo && (

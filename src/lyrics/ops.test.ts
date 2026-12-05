@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Line, Word } from "./model";
-import { cloneDoc, docTiming, lineBegin, lineEnd, snapOverlaps } from "./ops";
+import { cloneDoc, docTiming, lineBegin, lineEnd, overlapping, snapOverlaps } from "./ops";
 import { parseLrc } from "./lrc";
 import { parsePlainLyrics } from "./plain";
 
@@ -98,5 +98,13 @@ describe("snapOverlaps", () => {
     snapOverlaps(words);
     expect(spans(words)).toEqual([[0, 1], [null, null], [1, 2], [2, 2.5]]);
     expect(snapOverlaps(words)).toBe(false);
+  });
+});
+
+describe("overlapping", () => {
+  it("marks a word dragged before the one ahead of it, which snapping leaves alone", () => {
+    const words = [w(5, 6), w(null, null), w(1, 2), w(6, 7)];
+    expect(snapOverlaps(words)).toBe(false);
+    expect(overlapping(words)).toEqual([false, false, true, false]);
   });
 });
