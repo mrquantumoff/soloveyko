@@ -6,16 +6,15 @@ import { usePlayerTime, type Player } from "../player";
 
 type Phase = "past" | "active" | "future";
 
-/** The last line that has started, and whether it is still being sung (with a short tail after its end). */
-function position(lines: Line[], t: Seconds): { started: number; active: boolean } {
-  let started = -1;
-  lines.forEach((line, i) => {
-    const begin = lineBegin(line);
-    if (begin !== null && begin <= t) started = i;
-  });
-  const line = lines[started];
-  const end = line ? lineEnd(line) : null;
-  return { started, active: line !== undefined && (end === null || t <= end + 0.5) };
+/** How long a line stays lit after its last word ends. */
+const TAIL = 0.5;
+
+/** Lines overlap when one singer starts before another finishes, so each line is judged on its own span. */
+function phaseOf(line: Line, t: Seconds): Phase {
+  const begin = lineBegin(line);
+  if (begin === null || t < begin) return "future";
+  const end = lineEnd(line);
+  return end === null || t <= end + TAIL ? "active" : "past";
 }
 
 const progress = (word: Word, t: Seconds): number => {
@@ -64,20 +63,14 @@ const KaraokeLine = memo(function KaraokeLine({ line, phase, t, onSeek }: { line
 export function Karaoke({ doc, player }: { doc: LyricsDoc; player: Player }) {
   const t = usePlayerTime(player);
   const lines = allLines(doc).filter((l) => !isEmptyLine(l));
-  const { started, active } = position(lines, t);
   if (lines.length === 0) return <div className="karaoke empty">The karaoke preview appears here once there are lyrics.</div>;
   return (
     <div className="karaoke">
       <div className="k-pad" />
-      {lines.map((line, i) => (
-        <KaraokeLine
-          key={line.id}
-          line={line}
-          phase={i === started && active ? "active" : i <= started ? "past" : "future"}
-          t={i === started && active ? t : 0}
-          onSeek={player.seek}
-        />
-      ))}
+      {lines.map((line) => {
+        const phase = phaseOf(line, t);
+        return <KaraokeLine key={line.id} line={line} phase={phase} t={phase === "active" ? t : 0} onSeek={player.seek} />;
+      })}
       <div className="k-pad" />
     </div>
   );

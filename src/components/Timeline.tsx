@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch } from "react";
 import type { AudioInfo } from "../api";
-import type { LyricsDoc, Seconds } from "../lyrics/model";
+import type { Line, LyricsDoc, Seconds } from "../lyrics/model";
 import { LANES, allLines, laneWords, refKey, sameRef, wordAt, type Lane, type WordRef } from "../editor/doc";
 import { LOW_CONFIDENCE, type Action, type Confidence, type Selection } from "../editor/state";
 import { BOTTOM_PAD, DEFAULT_LANES, LANE_GAP, LANE_RANGE, LINE_ROW, RULER, WAVE_TOP, waveRange, type Lanes, type TimelineView } from "../layout";
@@ -90,8 +90,43 @@ function rowBoxes(height: number, lanes: Lanes): Record<Row, { top: number; heig
 
 const overlaps = (a0: number, a1: number, b0: number, b1: number) => a0 < b1 && a1 > b0;
 
-const wordTimes = (line: { words: { begin: Seconds | null; end: Seconds | null }[]; background: { begin: Seconds | null; end: Seconds | null }[] }) =>
-  [...line.words, ...line.background].flatMap((wd) => (wd.begin !== null && wd.end !== null ? [wd.begin, wd.end] : []));
+interface Track {
+  begin: Seconds;
+  end: Seconds;
+  /** Which half of the row the span takes when it overlaps a neighbour, else null for the whole row. */
+  half: 0 | 1 | null;
+}
+
+/**
+ * Spans of `lines` in one row, keyed by line id. Lines overlap when one singer starts before another
+ * finishes; an overlapping pair splits the row in two so neither hides the other.
+ */
+function rowTracks(lines: Line[], times: (line: Line) => Seconds[]): Map<string, Track> {
+  const spans = lines.flatMap((line) => {
+    const ts = times(line);
+    return ts.length > 0 ? [{ id: line.id, begin: Math.min(...ts), end: Math.max(...ts) }] : [];
+  });
+  const out = new Map<string, Track>();
+  let half: 0 | 1 = 0;
+  spans.forEach(({ id, begin, end }, k) => {
+    const overlapsPrev = k > 0 && begin < spans[k - 1]!.end;
+    const overlapsNext = k + 1 < spans.length && spans[k + 1]!.begin < end;
+    half = overlapsPrev ? (half === 0 ? 1 : 0) : 0;
+    out.set(id, { begin, end, half: overlapsPrev || overlapsNext ? half : null });
+  });
+  return out;
+}
+
+/** The part of a `top`/`height` row a track takes. */
+function trackBox(row: { top: number; height: number }, half: 0 | 1 | null): { top: number; height: number } {
+  if (half === null) return row;
+  const h = row.height / 2 - 1;
+  return { top: row.top + half * (h + 2), height: h };
+}
+
+const timesOf = (words: { begin: Seconds | null; end: Seconds | null }[]) =>
+  words.flatMap((wd) => (wd.begin !== null && wd.end !== null ? [wd.begin, wd.end] : []));
+const wordTimes = (line: Line) => timesOf([...line.words, ...line.background]);
 
 function snapTime(t: Seconds, candidates: Seconds[], tolerance: Seconds): Seconds | null {
   let best: Seconds | null = null;
@@ -189,40 +224,44 @@ export function Timeline(props: Props) {
     }
 
     const nextLineHits: LineHit[] = [];
-    const lineTop = rows.line.top;
-    ctx.font = `10px ${palette["font-ui"] || "sans-serif"}`;
-    allLines(doc).forEach((line, i) => {
-      const times = wordTimes(line);
-      if (times.length === 0) return;
-      const [begin, end] = [Math.min(...times), Math.max(...times)];
-      if (end < t0 || begin > t1) return;
-      const bx = x(begin);
-      const bw = Math.max(3, (end - begin) * scale);
+    const lines = allLines(doc);
+    const tracks = {
+      line: rowTracks(lines, wordTimes),
+      main: rowTracks(lines, (l) => timesOf(l.words)),
+      bg: rowTracks(lines, (l) => timesOf(l.background)),
+    } satisfies Record<Row, Map<string, Track>>;
+    lines.forEach((line, i) => {
+      const span = tracks.line.get(line.id);
+      if (!span || span.end < t0 || span.begin > t1) return;
+      const { top: by, height: bh } = trackBox(rows.line, span.half);
+      const bx = x(span.begin);
+      const bw = Math.max(3, (span.end - span.begin) * scale);
       ctx.fillStyle = selection.lines.includes(line.id) ? palette["tl-line-selected"] : palette["tl-line"];
       ctx.beginPath();
-      ctx.roundRect(bx, lineTop, bw, LINE_ROW, 3);
+      ctx.roundRect(bx, by, bw, bh, 3);
       ctx.fill();
       if (bw > 18) {
         ctx.save();
         ctx.beginPath();
-        ctx.rect(bx + 4, lineTop, bw - 8, LINE_ROW);
+        ctx.rect(bx + 4, by, bw - 8, bh);
         ctx.clip();
+        ctx.font = `${span.half === null ? 10 : 8}px ${palette["font-ui"] || "sans-serif"}`;
         ctx.fillStyle = palette["text-muted"];
-        ctx.fillText(`${i + 1}  ${line.words.map((wd) => wd.text).join(" ")}`, bx + 5, lineTop + LINE_ROW / 2 + 1);
+        ctx.fillText(`${i + 1}  ${line.words.map((wd) => wd.text).join(" ")}`, bx + 5, by + bh / 2 + 1);
         ctx.restore();
       }
-      nextLineHits.push({ lineId: line.id, x: bx, y: lineTop, w: bw, h: LINE_ROW });
+      nextLineHits.push({ lineId: line.id, x: bx, y: by, w: bw, h: bh });
     });
     lineHits.current = nextLineHits;
 
     const nextHits: Hit[] = [];
     const picked = new Set(selection.words.map(refKey));
-    ctx.font = `${lanes.main >= 32 ? 13 : 11}px ${palette["font-ui"] || "sans-serif"}`;
     ctx.textBaseline = "middle";
-    for (const line of allLines(doc)) {
+    for (const line of lines) {
       const lineSelected = selection.lines.includes(line.id);
       for (const lane of LANES) {
-        const { top, height: lh } = rows[lane];
+        const { top, height: lh } = trackBox(rows[lane], tracks[lane].get(line.id)?.half ?? null);
+        ctx.font = `${lh >= 32 ? 13 : lh >= 20 ? 11 : 9}px ${palette["font-ui"] || "sans-serif"}`;
         laneWords(line, lane).forEach((word, index) => {
           if (word.begin === null || word.end === null || word.end < t0 || word.begin > t1) return;
           const ref = { lineId: line.id, lane, index };
