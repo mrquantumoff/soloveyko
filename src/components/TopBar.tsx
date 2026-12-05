@@ -75,6 +75,7 @@ export function TopBar(p: Props) {
           <Icon name="open" />
           Open TTML
         </button>
+        <span className="divider" />
         <button onClick={p.onSave} title="Save (Ctrl+S)">
           <Icon name="save" />
           Save
@@ -82,6 +83,7 @@ export function TopBar(p: Props) {
         <button onClick={p.onExport} title="Save as a new TTML file">
           Export…
         </button>
+        <span className="divider" />
         <button onClick={p.onSongInfo} title="Title, artists, album, ISRC, songwriters and singer names">
           Song info…
         </button>

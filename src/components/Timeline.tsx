@@ -323,7 +323,7 @@ export function Timeline(props: Props) {
     hits.current = nextHits;
 
     ctx.fillStyle = palette["text-muted"];
-    ctx.font = `9px ${palette["font-ui"] || "sans-serif"}`;
+    ctx.font = `600 10px ${palette["font-ui"] || "sans-serif"}`;
     ctx.fillText("BG", 4, rows.bg.top + rows.bg.height / 2);
 
     const box = drag.current?.kind === "box" && drag.current.moved ? drag.current : null;

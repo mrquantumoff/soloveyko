@@ -38,8 +38,8 @@
   --tl-bg: #0b1222;
   --tl-ruler: #0f172a;
   --tl-tick: #334155;
-  --tl-wave: rgba(148, 163, 184, 0.3);
-  --tl-wave-played: rgba(255, 107, 107, 0.55);
+  --tl-wave: rgba(148, 163, 184, 0.22);
+  --tl-wave-played: rgba(203, 213, 225, 0.6);
   --tl-word: #1e293b;
   --tl-word-active: #2a3850;
   --tl-word-low: #47361a;
@@ -81,8 +81,8 @@
     --text: #0f172a;
     --text-muted: #475569;
     --text-faint: #94a3b8;
-    --accent: #e5484d;
-    --accent-text: #c9353a;
+    --accent: #cf3a3f;
+    --accent-text: #b8323a;
     --accent-contrast: #ffffff;
     --accent-soft: rgba(229, 72, 77, 0.1);
     --accent-strong: rgba(229, 72, 77, 0.26);
@@ -95,8 +95,8 @@
     --tl-bg: #ffffff;
     --tl-ruler: #f8fafc;
     --tl-tick: #cbd5e1;
-    --tl-wave: rgba(100, 116, 139, 0.3);
-    --tl-wave-played: rgba(229, 72, 77, 0.5);
+    --tl-wave: rgba(100, 116, 139, 0.22);
+    --tl-wave-played: rgba(51, 65, 85, 0.55);
     --tl-word: #e2e8f0;
     --tl-word-active: #cbd5e1;
     --tl-word-low: #fde3b0;
@@ -136,7 +136,7 @@ body {
 }
 
 ::selection {
-  background: var(--accent-strong);
+  background-color: var(--accent-strong);
 }
 
 * {
@@ -381,7 +381,7 @@ textarea {
   height: 30px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--bg-sunken);
+  background-color: var(--bg-sunken);
   padding: 0 8px;
   transition:
     border-color var(--fast) ease,
@@ -413,7 +413,14 @@ textarea:focus {
   outline: none;
 }
 
+/* The webview's native select is a grey box that ignores the theme; draw our own chevron instead. */
 select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 26px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2394a3b8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
   cursor: pointer;
   font-weight: 500;
 }
@@ -510,8 +517,8 @@ input[type="radio"] {
 
 .topbar select {
   border-radius: var(--pill);
-  padding: 0 12px;
-  background: var(--bg-card);
+  padding: 0 28px 0 12px;
+  background-color: var(--bg-card);
 }
 
 .workspace {
@@ -609,17 +616,19 @@ input[type="radio"] {
   height: 24px;
   border-radius: var(--pill);
   font-size: 11px;
-  background: transparent;
+  background-color: transparent;
   border-color: transparent;
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.08em;
   font-weight: 800;
+  padding: 0 22px 0 8px;
+  background-position: right 8px center;
 }
 
 .section-head select:hover {
   border-color: var(--border);
-  background: var(--bg-hover);
+  background-color: var(--bg-hover);
 }
 
 .line-row {
@@ -652,7 +661,7 @@ input[type="radio"] {
 }
 
 .line-row.selected {
-  background: var(--accent-soft);
+  background-color: var(--accent-soft);
 }
 
 .line-row.selected::before {
@@ -687,11 +696,16 @@ input[type="radio"] {
 .agent {
   height: 22px;
   font-size: 11px;
-  padding: 0 4px;
+  padding: 0 18px 0 6px;
+  background-position: right 6px center;
   border-radius: var(--pill);
-  background: transparent;
+  background-color: transparent;
   border-color: transparent;
   color: var(--text-muted);
+}
+
+.agent:hover {
+  background-color: var(--bg-hover);
 }
 
 .line-words {
@@ -736,7 +750,7 @@ input[type="radio"] {
 
 .chip.selected,
 .chip.selected:hover {
-  background: var(--accent);
+  background-color: var(--accent);
   border-color: var(--accent);
   color: var(--accent-contrast);
   animation: pop 260ms var(--spring);
@@ -941,6 +955,17 @@ input[type="radio"] {
   width: 66px;
 }
 
+/* The spinners crowd the value out; arrow keys and [ ] still step it. */
+.transport input[type="number"]::-webkit-inner-spin-button,
+.transport input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.transport input[type="number"] {
+  -moz-appearance: textfield;
+}
+
 .transport .play {
   width: 36px;
   height: 36px;
@@ -984,6 +1009,11 @@ input[type="radio"] {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.inspector-word.none {
+  color: var(--text-faint);
+  font-weight: 500;
 }
 
 .inspector-word {
@@ -1060,6 +1090,10 @@ input[type="radio"] {
   background: var(--border);
 }
 
+.topbar .divider {
+  margin: 0 4px;
+}
+
 .timeline-zoom .text-btn.active {
   background: var(--accent);
   color: var(--accent-contrast);
@@ -1090,8 +1124,9 @@ input[type="radio"] {
 
 .transport .speed {
   width: auto;
-  padding-inline: 8px;
+  padding: 0 24px 0 10px;
   border-radius: var(--pill);
+  background-color: var(--bg-card);
 }
 
 /* ---- status bar ---- */

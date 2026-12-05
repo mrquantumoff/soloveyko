@@ -102,7 +102,7 @@ export function Transport(p: Props) {
       </button>
       <span className="divider" />
       <div className="inspector" aria-label="Selected word">
-        <span className="inspector-word">{word ? word.text : "No word selected"}</span>
+        <span className={word ? "inspector-word" : "inspector-word none"}>{word ? word.text : "No word selected"}</span>
         <TimeField label="Begin" value={word?.begin ?? null} onChange={(t) => ref && p.dispatch({ type: "setTime", ref, edge: "begin", time: t })} />
         <TimeField label="End" value={word?.end ?? null} onChange={(t) => ref && p.dispatch({ type: "setTime", ref, edge: "end", time: t })} />
       </div>
