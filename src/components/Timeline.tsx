@@ -4,7 +4,7 @@ import type { Line, LyricsDoc, Seconds } from "../lyrics/model";
 import { overlapping } from "../lyrics/ops";
 import { LANES, allLines, laneWords, refKey, sameRef, wordAt, type Lane, type WordRef } from "../editor/doc";
 import { LOW_CONFIDENCE, dragGesture, type Action, type Confidence, type Selection } from "../editor/state";
-import { BOTTOM_PAD, DEFAULT_LANES, LANE_GAP, LANE_RANGE, LINE_ROW, RULER, WAVE_TOP, waveRange, type Lanes, type TimelineView } from "../layout";
+import { BOTTOM_PAD, DEFAULT_LANES, DEFAULT_LAYOUT, LANE_GAP, LANE_RANGE, LINE_ROW, RULER, WAVE_TOP, waveRange, type Lanes, type TimelineView } from "../layout";
 import type { Player } from "../player";
 import { drawSpectrogram, loadSpectrogram, type SpectrogramImage } from "../spectrogram";
 import { Icon } from "../ui";
@@ -45,7 +45,34 @@ type Drag =
   | { kind: "group"; move: (delta: Seconds, gesture: string) => Action; gesture: string; startT: Seconds; anchor: Seconds; minBegin: Seconds; applied: Seconds }
   /** A selection box: times across, canvas pixels down. */
   | { kind: "box"; from: Seconds; to: Seconds; top: number; bottom: number; additive: boolean; moved: boolean }
-  | { kind: "scrub" };
+  | { kind: "scrub" }
+  /** Dragging a lane boundary: the size under it follows the pointer. */
+  | { kind: "resize"; edge: SizeEdge; startY: number; start: number };
+
+/** Boundaries that resize what sits above them: the waveform, main words, the gap, and adlibs. */
+type SizeEdge = "wave" | "main" | "gap" | "bg";
+const RESIZE_PX = 4;
+
+function edgeLines(height: number, lanes: Lanes): [SizeEdge, number][] {
+  const rows = rowBoxes(height, lanes);
+  // With little or no gap the main and gap edges meet; split the boundary between them.
+  const split = lanes.gap < 2 * RESIZE_PX ? RESIZE_PX / 2 : 0;
+  return [
+    ["wave", rows.line.top - LANE_GAP / 2],
+    ["main", rows.main.top + rows.main.height - split],
+    ["gap", rows.bg.top + split],
+    ["bg", rows.bg.top + rows.bg.height],
+  ];
+}
+
+function edgeAt(py: number, height: number, lanes: Lanes): SizeEdge | null {
+  let best: SizeEdge | null = null;
+  let dist = RESIZE_PX;
+  for (const [edge, y] of edgeLines(height, lanes)) {
+    if (Math.abs(py - y) <= dist) [best, dist] = [edge, Math.abs(py - y)];
+  }
+  return best;
+}
 
 /** Rows under the waveform: line spans, then main words, then backing vocals. */
 type Row = Lane | "line";
@@ -156,7 +183,7 @@ export function Timeline(props: Props) {
   const [width, setWidth] = useState(0);
   const [spectrogram, setSpectrogram] = useState<{ path: string; image: SpectrogramImage | null; error: string | null } | null>(null);
   const spectrogramRef = useRef<SpectrogramImage | null>(null);
-  const [laneMenu, setLaneMenu] = useState(false);
+  const hoverEdge = useRef<SizeEdge | null>(null);
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -311,6 +338,13 @@ export function Timeline(props: Props) {
       ctx.strokeRect(bx + 0.5, by + 0.5, bw, bh);
     }
 
+    const edge = drag.current?.kind === "resize" ? drag.current.edge : hoverEdge.current;
+    const edgeY = edgeLines(h, lanes).find(([e]) => e === edge)?.[1];
+    if (edgeY !== undefined) {
+      ctx.fillStyle = palette["accent"];
+      ctx.fillRect(0, Math.round(edgeY) - 1, w, 2);
+    }
+
     const px = x(now);
     if (px >= 0 && px <= w) {
       ctx.fillStyle = palette["playhead"];
@@ -430,7 +464,7 @@ export function Timeline(props: Props) {
     return (clientX - scroller.getBoundingClientRect().left + scroller.scrollLeft) / ppsRef.current;
   };
 
-  const local = (e: React.PointerEvent) => {
+  const local = (e: React.MouseEvent) => {
     const rect = canvasRef.current!.getBoundingClientRect();
     return { px: e.clientX - rect.left, py: e.clientY - rect.top };
   };
@@ -517,6 +551,12 @@ export function Timeline(props: Props) {
       player.seek(timeAt(e.clientX));
       return;
     }
+    const edge = edgeAt(py, e.currentTarget.clientHeight, live.current.lanes);
+    if (edge) {
+      const { lanes, waveHeight } = live.current;
+      drag.current = { kind: "resize", edge, startY: e.clientY, start: edge === "wave" ? waveHeight : lanes[edge] };
+      return;
+    }
     const found = hitAt(e);
     if (found) return onWordDown(e, found.hit, found.mode);
     const line = lineHitAt(e);
@@ -540,10 +580,20 @@ export function Timeline(props: Props) {
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const d = drag.current;
     if (!d) {
-      const found = hitAt(e);
       const style = e.currentTarget.style;
-      if (found) style.cursor = found.mode === "body" ? "grab" : "ew-resize";
+      const edge = edgeAt(local(e).py, e.currentTarget.clientHeight, live.current.lanes);
+      if (edge !== hoverEdge.current) {
+        hoverEdge.current = edge;
+        draw();
+      }
+      const found = edge ? null : hitAt(e);
+      if (edge) style.cursor = "row-resize";
+      else if (found) style.cursor = found.mode === "body" ? "grab" : "ew-resize";
       else style.cursor = lineHitAt(e) ? "grab" : local(e).py < RULER ? "text" : "crosshair";
+      return;
+    }
+    if (d.kind === "resize") {
+      setSize(d.edge, d.start + e.clientY - d.startY);
       return;
     }
     if (d.kind === "scrub") {
@@ -606,9 +656,29 @@ export function Timeline(props: Props) {
     return { words, lines: [...lines] };
   };
 
+  const setSize = (edge: SizeEdge, value: number) => {
+    const { lanes, onLanes, onWaveHeight } = live.current;
+    const clamp = ([lo, hi]: readonly [number, number]) => Math.round(Math.min(hi, Math.max(lo, value)));
+    if (edge === "wave") onWaveHeight(clamp(waveRange(lanes, window.innerHeight)));
+    else onLanes({ ...lanes, [edge]: clamp(LANE_RANGE[edge]) });
+  };
+
+  /** Double-clicking a boundary puts its size back to the default. */
+  const onDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const edge = edgeAt(local(e).py, e.currentTarget.clientHeight, live.current.lanes);
+    if (edge) setSize(edge, edge === "wave" ? DEFAULT_LAYOUT.waveHeight : DEFAULT_LANES[edge]);
+  };
+
+  const onPointerLeave = () => {
+    if (hoverEdge.current === null) return;
+    hoverEdge.current = null;
+    draw();
+  };
+
   const onPointerUp = () => {
     const d = drag.current;
     drag.current = null;
+    if (d?.kind === "resize") draw();
     if (d?.kind === "word" || d?.kind === "group") props.dispatch({ type: "settle", gesture: d.gesture });
     if (d?.kind !== "box") return;
     if (!d.moved) {
@@ -635,6 +705,8 @@ export function Timeline(props: Props) {
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
+            onPointerLeave={onPointerLeave}
+            onDoubleClick={onDoubleClick}
           />
         </div>
       </div>
@@ -657,35 +729,10 @@ export function Timeline(props: Props) {
         >
           Spectrogram
         </button>
-        <button className={`text-btn ${laneMenu ? "active" : ""}`} onClick={() => setLaneMenu(!laneMenu)} title={`${props.view === "spectrogram" ? "Spectrogram" : "Waveform"} and lane heights`} aria-expanded={laneMenu}>
-          Sizes
-        </button>
       </div>
       {props.view === "spectrogram" && spectrogram && !spectrogram.image && (
         <div className="timeline-note">{spectrogram.error ?? "Computing spectrogram…"}</div>
       )}
-      {laneMenu && <SizeMenu {...props} />}
-    </div>
-  );
-}
-
-const LANE_LABELS: Record<keyof Lanes, string> = { main: "Main lyrics", gap: "Space between", bg: "Adlibs" };
-
-function SizeMenu({ lanes, waveHeight, view, onLanes, onWaveHeight }: Props) {
-  const slider = (label: string, [min, max]: readonly [number, number], value: number, onChange: (v: number) => void) => (
-    <label key={label}>
-      <span>{label}</span>
-      <input type="range" min={min} max={max} value={value} onChange={(e) => onChange(Number(e.target.value))} />
-      <span className="unit">{value} px</span>
-    </label>
-  );
-  return (
-    <div className="lane-menu" role="group" aria-label="Timeline sizes">
-      {slider(view === "spectrogram" ? "Spectrogram" : "Waveform", waveRange(lanes, window.innerHeight), waveHeight, onWaveHeight)}
-      {(Object.keys(LANE_LABELS) as (keyof Lanes)[]).map((key) => slider(LANE_LABELS[key], LANE_RANGE[key], lanes[key], (v) => onLanes({ ...lanes, [key]: v })))}
-      <button className="text-btn" onClick={() => onLanes(DEFAULT_LANES)}>
-        Reset lanes
-      </button>
     </div>
   );
 }
