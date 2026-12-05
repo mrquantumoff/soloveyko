@@ -81,6 +81,8 @@ export interface AlignLine {
   id: string;
   words: string[];
   background: string[];
+  /** The backing vocals are timed before the lead words, so they may start before the line does. */
+  backgroundFirst: boolean;
 }
 
 export interface AlignRequest {

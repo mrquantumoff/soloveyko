@@ -83,10 +83,17 @@ export function matchWords(before: string[], after: string[]): (number | null)[]
   return map;
 }
 
+const firstBegin = (words: Word[]) => Math.min(...words.flatMap((w) => (w.begin === null ? [] : [w.begin])));
+
 export function alignLines(doc: LyricsDoc, lineIds: string[] | null): AlignLine[] {
   return allLines(doc)
     .filter((l) => !isEmptyLine(l) && (lineIds === null || lineIds.includes(l.id)))
-    .map((l) => ({ id: l.id, words: l.words.map((w) => w.text), background: l.background.map((w) => w.text) }));
+    .map((l) => ({
+      id: l.id,
+      words: l.words.map((w) => w.text),
+      background: l.background.map((w) => w.text),
+      backgroundFirst: firstBegin(l.background) < firstBegin(l.words),
+    }));
 }
 
 const REALIGN_MARGIN = 0.5;

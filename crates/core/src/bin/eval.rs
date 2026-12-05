@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
 use soloveyko_core::aligner::{self, Stars};
-use soloveyko_core::sync::{self, LineText};
+use soloveyko_core::sync::{self, Background, LineText, LineTimes};
 use soloveyko_core::pipeline::{Pipeline, Request};
 use soloveyko_core::refine::{Onsets, Snap};
 
@@ -86,13 +86,13 @@ fn main() -> Result<()> {
     }
     // Lyric sites keep ad-libs in parentheses that are often not sung clearly; score the lead text.
     let lyrics: String = lines.iter().map(|(_, l)| LineText::parse(l).words.join(" ")).collect::<Vec<_>>().join(" ");
-    let cer = cer(&normalize(&lyrics), &normalize(&transcript));
+    let lead_cer = cer(&normalize(&lyrics), &normalize(&transcript));
     if let Ok(path) = std::env::var("WORDS") {
         let rows: Vec<_> = times.iter().map(|l| l.iter().map(|w| w.map(|w| (w.start, w.end, w.confidence))).collect::<Vec<_>>()).collect();
         std::fs::write(path, serde_json::to_string(&rows)?)?;
     }
     let mut result = score(&lines, &times, std::env::var("VERBOSE").is_ok());
-    result["cer"] = serde_json::json!((cer * 1000.0).round() / 10.0);
+    result["cer"] = serde_json::json!((lead_cer * 1000.0).round() / 10.0);
     result["frames"] = serde_json::json!(frames);
     result["secs"] = serde_json::json!(secs);
     // VARIANTS="window:z:lead,..." also scores word starts snapped to vocal onsets with those settings.
@@ -114,8 +114,94 @@ fn main() -> Result<()> {
         }
         result["variants"] = serde_json::Value::Object(variants);
     }
+    // BG="penalty[:c][w][:lead_in],..." scores the backing-vocal pass with that lead penalty, `c` singing each
+    // group as one phrase, `w` forgetting where groups sat (as the editor does), and `lead_in` seconds allowed
+    // before the line's first word.
+    if let Ok(spec) = std::env::var("BG") {
+        let texts: Vec<LineText> = lines.iter().map(|(_, l)| LineText::parse(l)).collect();
+        let mut out = serde_json::Map::new();
+        for v in spec.split(',').filter(|v| !v.is_empty()) {
+            let mut parts = v.split(':');
+            let penalty = parts.next().unwrap_or("0");
+            let flags = parts.next().unwrap_or("");
+            let lead_in = parts.next().map_or(Ok(1.0), str::parse)?;
+            let opts = Background { lead_penalty: penalty.parse()?, contiguous: flags.contains('c'), lead_in };
+            let fed: Vec<LineText> = texts.iter().map(|t| if flags.contains('w') { LineText { groups: Vec::new(), ..t.clone() } } else { t.clone() }).collect();
+            let synced = sync::sync_lines_with(em, &|w| pipeline.tokenize(w), &fed, None, opts, &mut |_| {})?;
+            out.insert(v.to_string(), score_background(&texts, &synced, std::env::var("VERBOSE").is_ok()));
+        }
+        result["background"] = serde_json::Value::Object(out);
+    }
     println!("{result}");
     Ok(())
+}
+
+/// Plausibility of the backing-vocal times, judged against where each `(...)` group sat in the text.
+///
+/// There is no word-level truth for adlibs, so this checks what the text implies: a group starts no
+/// earlier than the lead word written before it and no later than shortly after the lead word written
+/// after it. It also counts the known failure shapes: an adlib laid over the lead's identical word, an
+/// adlib stretched past 1.5 s, and a group torn apart by a gap over 1 s.
+fn score_background(texts: &[LineText], times: &[LineTimes], verbose: bool) -> serde_json::Value {
+    let norm = |w: &str| w.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let (mut groups, mut placed, mut words, mut timed, mut collide, mut long, mut torn) = (0, 0, 0, 0, 0, 0, 0);
+    let mut conf = Vec::new();
+    for (text, t) in texts.iter().zip(times) {
+        if text.words.is_empty() {
+            continue;
+        }
+        let lead: Vec<_> = t.words.iter().map(|w| w.map(|w| (w.start, w.end))).collect();
+        let mut first = 0;
+        for g in &text.groups {
+            let bg = &t.background[first..first + g.len];
+            let names = &text.background[first..first + g.len];
+            first += g.len;
+            groups += 1;
+            words += g.len;
+            timed += bg.iter().flatten().count();
+            conf.extend(bg.iter().flatten().map(|w| w.confidence));
+            for (w, name) in bg.iter().zip(names) {
+                let Some(w) = w else { continue };
+                if w.end - w.start > 1.5 {
+                    long += 1;
+                }
+                let echo = text.words.iter().zip(&lead).any(|(lw, lt)| {
+                    lt.is_some_and(|(s, e)| norm(lw) == norm(name) && (w.end.min(e) - w.start.max(s)) / (w.end.max(e) - w.start.min(s)) > 0.5)
+                });
+                collide += echo as usize;
+            }
+            let starts: Vec<f64> = bg.iter().flatten().map(|w| w.start).collect();
+            if bg.iter().flatten().zip(bg.iter().flatten().skip(1)).any(|(a, b)| b.start - a.end > 1.0) {
+                torn += 1;
+            }
+            let Some(&start) = starts.first() else { continue };
+            let before = g.after.checked_sub(1).and_then(|i| lead.get(i).copied().flatten());
+            let after = lead.get(g.after).copied().flatten();
+            let last = lead.iter().flatten().last().copied();
+            let (lo, hi) = match (before, after) {
+                (Some(b), Some(a)) => (b.0 - 0.3, a.0 + 1.5),
+                (Some(b), None) => (b.0 - 0.3, last.map_or(f64::MAX, |l| l.1 + 2.0)),
+                (None, Some(a)) => (a.0 - 1.5, a.1 + 0.5),
+                (None, None) => (f64::MIN, f64::MAX),
+            };
+            let ok = (lo..=hi).contains(&start);
+            placed += ok as usize;
+            if verbose && !ok {
+                println!("misplaced {start:7.2} not in [{lo:.2}, {hi:.2}]  {} ({})", text.words.join(" "), names.join(" "));
+            }
+        }
+    }
+    let pct = |n: usize, d: usize| (1000.0 * n as f64 / d.max(1) as f64).round() / 10.0;
+    serde_json::json!({
+        "groups": groups,
+        "placed": pct(placed, groups),
+        "words": words,
+        "timed": pct(timed, words),
+        "echo_on_lead": pct(collide, timed),
+        "over_1_5s": pct(long, timed),
+        "torn_groups": pct(torn, groups),
+        "mean_conf": conf.iter().sum::<f32>() / conf.len().max(1) as f32,
+    })
 }
 
 /// Line-start accuracy of `times` against the LRC's `lines`.

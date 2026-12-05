@@ -245,10 +245,13 @@ pub async fn load_spectrogram(app: AppHandle, path: String) -> CmdResult<Spectro
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AlignLine {
     id: String,
     words: Vec<String>,
     background: Vec<String>,
+    #[serde(default)]
+    background_first: bool,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -309,7 +312,7 @@ pub async fn align(app: AppHandle, state: State<'_, AppState>, request: AlignReq
         emit(Stage::Aligning, 0.0);
         let em = pipeline.cached().expect("emissions just computed");
         let texts: Vec<LineText> =
-            request.lines.iter().map(|l| LineText { words: l.words.clone(), background: l.background.clone() }).collect();
+            request.lines.iter().map(|l| LineText { words: l.words.clone(), background: l.background.clone(), background_first: l.background_first, ..Default::default() }).collect();
         let range = request.range.map(|r| (r.from, r.to));
         let times = sync::sync_lines(em, &|w| pipeline.tokenize(w), &texts, range, &mut |p| emit(Stage::Aligning, p))?;
         Ok(request

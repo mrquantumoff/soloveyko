@@ -9,6 +9,36 @@ use crate::aligner::{self, Emissions, Stars, WordTime};
 pub struct LineText {
     pub words: Vec<String>,
     pub background: Vec<String>,
+    /// Where each parenthesised group sat, when the text showed it.
+    pub groups: Vec<Group>,
+    /// The backing vocals come before the lead words, so they may start before the line does.
+    pub background_first: bool,
+}
+
+/// A run of backing-vocal words written after `after` lead words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Group {
+    pub after: usize,
+    pub len: usize,
+}
+
+/// How the backing-vocal pass places adlibs. The defaults are what scored best in the eval tool's `BG` sweep.
+#[derive(Debug, Clone, Copy)]
+pub struct Background {
+    /// Log-probability taken off every letter in frames a lead word occupies, so an adlib that echoes
+    /// the lead lands on its own repeat instead of on the lead's word.
+    pub lead_penalty: f32,
+    /// Sing each `(...)` group as one phrase: wildcards only between groups, not between their words.
+    pub contiguous: bool,
+    /// How long before the line's first lead word its backing vocals may start, in seconds. Lyrics write
+    /// almost every adlib after the first lead word; lines marked `background_first` get a second.
+    pub lead_in: f64,
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Background { lead_penalty: 6.0, contiguous: true, lead_in: 0.0 }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -21,7 +51,8 @@ impl LineText {
     /// Splits `(...)` groups into the background lane, like the editor's plain-text import.
     pub fn parse(text: &str) -> Self {
         let mut main = String::new();
-        let mut background = Vec::new();
+        let mut background: Vec<String> = Vec::new();
+        let mut groups = Vec::new();
         let mut rest = text;
         while let Some(open) = rest.find('(') {
             let Some(close) = rest[open + 1..].find(['(', ')']).map(|i| open + 1 + i) else { break };
@@ -32,11 +63,16 @@ impl LineText {
             }
             main.push_str(&rest[..open]);
             main.push(' ');
-            background.extend(rest[open + 1..close].split_whitespace().map(str::to_string));
+            let words: Vec<String> = rest[open + 1..close].split_whitespace().map(str::to_string).collect();
+            if !words.is_empty() {
+                groups.push(Group { after: main.split_whitespace().count(), len: words.len() });
+            }
+            background.extend(words);
             rest = &rest[close + 1..];
         }
         main.push_str(rest);
-        LineText { words: main.split_whitespace().map(str::to_string).collect(), background }
+        let background_first = groups.first().is_some_and(|g| g.after == 0);
+        LineText { words: main.split_whitespace().map(str::to_string).collect(), background, groups, background_first }
     }
 }
 
@@ -59,9 +95,9 @@ pub fn fill_short_gaps(words: &mut [Option<WordTime>]) {
 
 /// Aligns `lines` within `range` (the whole song when `None`).
 ///
-/// Lead words are aligned in one sequential pass. Backing vocals overlap the lead, so each
-/// line's background gets its own pass from 1 s before the line to 3 s after it. A line that is
-/// all background is sung on its own, so it joins the sequential pass instead.
+/// Lead words are aligned in one sequential pass. Backing vocals overlap the lead, so each line's
+/// background gets its own pass, from its first lead word to 3 s after its last (see [`Background`]).
+/// A line that is all background is sung on its own, so it joins the sequential pass instead.
 pub fn sync_lines(
     em: &Emissions,
     tokenize: &dyn Fn(&str) -> Vec<u32>,
@@ -69,14 +105,30 @@ pub fn sync_lines(
     range: Option<(f64, f64)>,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<LineTimes>> {
+    sync_lines_with(em, tokenize, lines, range, Background::default(), progress)
+}
+
+/// [`sync_lines`] with backing-vocal settings other than the defaults (the eval tool sweeps them).
+pub fn sync_lines_with(
+    em: &Emissions,
+    tokenize: &dyn Fn(&str) -> Vec<u32>,
+    lines: &[LineText],
+    range: Option<(f64, f64)>,
+    bg_opts: Background,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Vec<LineTimes>> {
     let (from, to) = range.map_or((0.0, em.duration()), |(a, b)| (a.max(0.0), b.min(em.duration())));
     let tok = |words: &[String]| words.iter().map(|w| tokenize(w)).collect::<Vec<_>>();
     let only_background = |l: &LineText| l.words.is_empty() && !l.background.is_empty();
     let sequential: Vec<_> = lines.iter().map(|l| tok(if only_background(l) { &l.background } else { &l.words })).collect();
-    let main = aligner::align(em, &sequential, from, to, Stars::Word)?;
+    let mut main = aligner::align(em, &sequential, from, to, Stars::Word)?;
+    for words in &mut main {
+        fill_short_gaps(words);
+    }
+    let lead: Vec<(f64, f64)> =
+        lines.iter().zip(&main).filter(|(l, _)| !only_background(l)).flat_map(|(_, w)| w.iter().flatten().map(|w| (w.start, w.end))).collect();
     let mut out = Vec::with_capacity(lines.len());
-    for (i, (line, mut words)) in lines.iter().zip(main).enumerate() {
-        fill_short_gaps(&mut words);
+    for (i, (line, words)) in lines.iter().zip(main).enumerate() {
         let times = if only_background(line) {
             LineTimes { words: Vec::new(), background: words }
         } else {
@@ -84,9 +136,10 @@ pub fn sync_lines(
             let start = words.iter().flatten().map(|w| w.start).next();
             let end = words.iter().flatten().map(|w| w.end).last();
             if let (false, Some(s), Some(e)) = (line.background.is_empty(), start, end) {
-                let window = ((s - 1.0).max(from), (e + 3.0).min(to));
-                if let Ok(mut bg) = aligner::align(em, &[tok(&line.background)], window.0, window.1, Stars::Word) {
-                    background = bg.remove(0);
+                let lead_in = if line.background_first { 1.0 } else { bg_opts.lead_in };
+                let window = ((s - lead_in).max(from), (e + 3.0).min(to));
+                if let Ok(bg) = align_background(em, &tok(&line.background), &line.groups, window, &lead, bg_opts) {
+                    background = bg;
                     fill_short_gaps(&mut background);
                 }
             }
@@ -94,6 +147,54 @@ pub fn sync_lines(
         };
         out.push(times);
         progress((i + 1) as f32 / lines.len().max(1) as f32);
+    }
+    Ok(out)
+}
+
+/// Aligns one line's backing vocals inside `window`, discouraging letters where `lead` words sit.
+fn align_background(
+    em: &Emissions,
+    words: &[Vec<u32>],
+    groups: &[Group],
+    window: (f64, f64),
+    lead: &[(f64, f64)],
+    opts: Background,
+) -> Result<Vec<Option<WordTime>>> {
+    // Text with no recorded groups (the editor keeps one backing part per line) is one group.
+    let whole = [Group { after: 0, len: words.len() }];
+    let groups = if groups.iter().map(|g| g.len).sum::<usize>() == words.len() { groups } else { &whole };
+    let phrases: Vec<Vec<Vec<u32>>> = if opts.contiguous {
+        let mut rest = words;
+        groups
+            .iter()
+            .map(|g| {
+                let (head, tail) = rest.split_at(g.len);
+                rest = tail;
+                head.to_vec()
+            })
+            .collect()
+    } else {
+        vec![words.to_vec()]
+    };
+    let stars = if opts.contiguous { Stars::Line } else { Stars::Word };
+    let (f0, f1) = (em.frame_at(window.0), em.frame_at(window.1));
+    let mut logp = em.logp[f0 * em.vocab..f1 * em.vocab].to_vec();
+    if opts.lead_penalty > 0.0 {
+        for &(s, e) in lead.iter().filter(|(s, e)| *e > window.0 && *s < window.1) {
+            for f in em.frame_at(s).max(f0)..em.frame_at(e).min(f1) {
+                // Blank (first) and the wildcard (last) keep their odds.
+                for v in &mut logp[(f - f0) * em.vocab + 1..(f - f0 + 1) * em.vocab - 1] {
+                    *v -= opts.lead_penalty;
+                }
+            }
+        }
+    }
+    let local = Emissions { logp, frames: f1 - f0, vocab: em.vocab, frame_secs: em.frame_secs };
+    let offset = f0 as f64 * em.frame_secs;
+    let mut out: Vec<Option<WordTime>> = aligner::align(&local, &phrases, 0.0, local.duration(), stars)?.into_iter().flatten().collect();
+    for w in out.iter_mut().flatten() {
+        w.start += offset;
+        w.end += offset;
     }
     Ok(out)
 }
@@ -107,10 +208,47 @@ mod tests {
         let l = LineText::parse("I got money (yeah, yeah) on my mind (what)");
         assert_eq!(l.words, ["I", "got", "money", "on", "my", "mind"]);
         assert_eq!(l.background, ["yeah,", "yeah", "what"]);
+        assert_eq!(l.groups, [Group { after: 3, len: 2 }, Group { after: 6, len: 1 }]);
         let l = LineText::parse("(ooh ooh)");
         assert!(l.words.is_empty());
         assert_eq!(l.background, ["ooh", "ooh"]);
         assert_eq!(LineText::parse("open (paren").words, ["open", "(paren"]);
+    }
+
+    /// Two seconds of emissions over blank, `a`, `b` and the wildcard, with each `(class, frames, logp)` lit.
+    fn emissions(lit: &[(usize, std::ops::Range<usize>, f32)]) -> Emissions {
+        let vocab = 4;
+        let mut logp: Vec<f32> = (0..100).flat_map(|_| [-0.1, -8.0, -8.0, 0.0]).collect();
+        for (class, frames, p) in lit {
+            for f in frames.clone() {
+                logp[f * vocab + class] = *p;
+            }
+        }
+        Emissions { logp, frames: 100, vocab, frame_secs: 0.02 }
+    }
+
+    #[test]
+    fn an_adlib_echoing_the_lead_lands_on_its_own_repeat() {
+        // The lead sings "b a" at 0.2 and 0.4 s; a quieter backing "a" repeats it at 0.8 s.
+        let em = emissions(&[(2, 10..13, -0.05), (1, 20..23, -0.05), (1, 40..43, -1.0)]);
+        let tokenize = |w: &str| vec![if w == "a" { 1 } else { 2 }];
+        let line = LineText { words: vec!["b".into(), "a".into()], background: vec!["a".into()], ..Default::default() };
+        let times = sync_lines(&em, &tokenize, &[line], None, &mut |_| {}).unwrap();
+        let echo = times[0].background[0].unwrap();
+        assert!((0.8..0.96).contains(&echo.start), "the echo starts at {}", echo.start);
+    }
+
+    #[test]
+    fn an_adlib_waits_for_the_line_unless_written_first() {
+        // A backing "a" at 0.1 s, before the lead's "b" at 0.4 s, and a weaker one after it at 1.2 s.
+        let em = emissions(&[(1, 5..8, -0.05), (2, 20..23, -0.05), (1, 60..63, -1.0)]);
+        let tokenize = |w: &str| vec![if w == "a" { 1 } else { 2 }];
+        let after = LineText::parse("b (a)");
+        let first = LineText::parse("(a) b");
+        assert!(first.background_first && !after.background_first);
+        let start = |line: LineText| sync_lines(&em, &tokenize, &[line], None, &mut |_| {}).unwrap()[0].background[0].unwrap().start;
+        assert!(start(after) >= 1.2);
+        assert!(start(first) < 0.2);
     }
 
     #[test]
