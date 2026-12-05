@@ -28,6 +28,32 @@ export function docTiming(doc: LyricsDoc): Timing {
   return "None";
 }
 
+type Timed = Word & { begin: Seconds; end: Seconds };
+const isTimed = (w: Word): w is Timed => w.begin !== null && w.end !== null;
+
+/**
+ * Makes each word start where the one before it ends, so no two words overlap. A word that sits inside the
+ * one before it cuts that one short instead. Returns whether any time changed.
+ */
+export function snapOverlaps(words: Word[]): boolean {
+  let changed = false;
+  let prev: Timed | null = null;
+  for (const w of words) {
+    if (!isTimed(w)) continue;
+    if (prev && w.begin < prev.end) {
+      if (w.end > prev.end) {
+        w.begin = prev.end;
+        changed = true;
+      } else if (w.begin >= prev.begin) {
+        prev.end = w.begin;
+        changed = true;
+      }
+    }
+    prev = w;
+  }
+  return changed;
+}
+
 export function cloneDoc(doc: LyricsDoc): LyricsDoc {
   return structuredClone(doc);
 }

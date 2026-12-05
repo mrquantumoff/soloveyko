@@ -3,7 +3,7 @@ import type { LyricsDoc } from "../lyrics/model";
 import { parsePlainLyrics } from "../lyrics/plain";
 import { serializeTtml } from "../lyrics/ttml";
 import { allLines, realignRange, type WordRef } from "./doc";
-import { HISTORY_LIMIT, editorReducer, initEditor, isDirty, type Action, type EditorState } from "./state";
+import { HISTORY_LIMIT, dragGesture, editorReducer, initEditor, isDirty, type Action, type EditorState } from "./state";
 
 const main = (lineId: string, index: number): WordRef => ({ lineId, lane: "main", index });
 
@@ -343,7 +343,7 @@ describe("selected words and line spans", () => {
     const refs = [main("L1", 1), main("L2", 0)];
     let s = run(initEditor(timed("a b c\nd e", [1, 5])), { type: "selectWords", words: refs, lines: ["L1", "L2"] });
     expect(s.selection.words).toEqual(refs);
-    s = run(s, { type: "moveWords", refs, delta: 0.5, gesture: "g" }, { type: "moveWords", refs, delta: 0.25, gesture: "g" });
+    s = run(s, { type: "moveWords", refs, delta: 0.5, gesture: dragGesture(1) }, { type: "moveWords", refs, delta: 0.25, gesture: dragGesture(1) });
     expect(times(s, "L1")).toEqual([
       [1, 2],
       [2.75, 3.75],
@@ -366,5 +366,37 @@ describe("selected words and line spans", () => {
     expect(s.selection).toEqual({ word: refs[1], words: refs, lines: ["L1"] });
     s = run(s, { type: "select", word: main("L1", 1) });
     expect(s.selection.words).toEqual([main("L1", 1)]);
+  });
+});
+
+describe("overlapping words", () => {
+  it("snap together when a document loads", () => {
+    const doc = timed("a b", [0]);
+    allLines(doc)[0]!.words[0]!.end = 1.5;
+    expect(times(initEditor(doc), "L1")).toEqual([[0, 1.5], [1.5, 2]]);
+  });
+
+  it("snap together after alignment, main and backing lanes apart", () => {
+    const s = run(initEditor(timed("a b (c d)", [0])), {
+      type: "applyAligned",
+      result: [
+        {
+          id: "L1",
+          words: [{ start: 0, end: 0.6, confidence: 0 }, { start: 0.5, end: 1, confidence: 0 }],
+          background: [{ start: 0.2, end: 0.9, confidence: 0 }, { start: 0.8, end: 1.2, confidence: 0 }],
+        },
+      ],
+    });
+    expect(times(s, "L1")).toEqual([[0, 0.6], [0.6, 1]]);
+    expect(times(s, "L1", "background")).toEqual([[0.2, 0.9], [0.9, 1.2]]);
+  });
+
+  it("pass over each other during a drag and snap when it ends, in one undo step", () => {
+    const gesture = dragGesture(1);
+    let s = run(initEditor(timed("a b c", [0])), { type: "moveWord", ref: main("L1", 2), begin: 1.4, gesture });
+    expect(times(s, "L1")[2]).toEqual([1.4, 2.4]);
+    s = run(s, { type: "moveWord", ref: main("L1", 2), begin: 1.5, gesture }, { type: "settle", gesture });
+    expect(times(s, "L1")).toEqual([[0, 1], [1, 2], [2, 2.5]]);
+    expect(times(run(s, { type: "undo" }), "L1")).toEqual([[0, 1], [1, 2], [2, 3]]);
   });
 });

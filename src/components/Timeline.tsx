@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatc
 import type { AudioInfo } from "../api";
 import type { Line, LyricsDoc, Seconds } from "../lyrics/model";
 import { LANES, allLines, laneWords, refKey, sameRef, wordAt, type Lane, type WordRef } from "../editor/doc";
-import { LOW_CONFIDENCE, type Action, type Confidence, type Selection } from "../editor/state";
+import { LOW_CONFIDENCE, dragGesture, type Action, type Confidence, type Selection } from "../editor/state";
 import { BOTTOM_PAD, DEFAULT_LANES, LANE_GAP, LANE_RANGE, LINE_ROW, RULER, WAVE_TOP, waveRange, type Lanes, type TimelineView } from "../layout";
 import type { Player } from "../player";
 import { drawSpectrogram, loadSpectrogram, type SpectrogramImage } from "../spectrogram";
@@ -453,7 +453,7 @@ export function Timeline(props: Props) {
   };
 
   const startGroup = (e: React.PointerEvent, anchor: Seconds, times: Seconds[], move: (delta: Seconds, gesture: string) => Action) => {
-    drag.current = { kind: "group", move, gesture: `drag:${++gestureCount}`, startT: timeAt(e.clientX), anchor, minBegin: Math.min(...times), applied: 0 };
+    drag.current = { kind: "group", move, gesture: dragGesture(++gestureCount), startT: timeAt(e.clientX), anchor, minBegin: Math.min(...times), applied: 0 };
   };
 
   const linesDrag = (e: React.PointerEvent, lines: string[], anchor: Seconds) => {
@@ -488,7 +488,7 @@ export function Timeline(props: Props) {
       return;
     }
     props.dispatch({ type: "select", word: ref });
-    drag.current = { kind: "word", ref, mode, gesture: `drag:${++gestureCount}`, startT: timeAt(e.clientX), begin: word.begin!, end: word.end! };
+    drag.current = { kind: "word", ref, mode, gesture: dragGesture(++gestureCount), startT: timeAt(e.clientX), begin: word.begin!, end: word.end! };
   };
 
   const onLineDown = (e: React.PointerEvent, hit: LineHit) => {
@@ -605,6 +605,7 @@ export function Timeline(props: Props) {
   const onPointerUp = () => {
     const d = drag.current;
     drag.current = null;
+    if (d?.kind === "word" || d?.kind === "group") props.dispatch({ type: "settle", gesture: d.gesture });
     if (d?.kind !== "box") return;
     if (!d.moved) {
       player.seek(d.from);

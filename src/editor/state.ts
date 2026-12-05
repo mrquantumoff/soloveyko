@@ -1,6 +1,6 @@
 import type { AlignedLine, WordTime } from "../api";
 import type { Agent, Line, LyricsDoc, Seconds, SongInfo, Word } from "../lyrics/model";
-import { cloneDoc, docTiming, lineBegin, lineEnd } from "../lyrics/ops";
+import { cloneDoc, docTiming, lineBegin, lineEnd, snapOverlaps } from "../lyrics/ops";
 import { lineToText, parseLine } from "../lyrics/plain";
 import {
   LANES,
@@ -76,6 +76,8 @@ export type Action =
   | { type: "fillGaps"; maxGap: Seconds }
   | { type: "offset"; delta: Seconds; lines: string[] | null; gesture?: string }
   | { type: "applyAligned"; result: AlignedLine[] }
+  /** Ends a drag: words it left overlapping snap together, folded into the drag's undo step. */
+  | { type: "settle"; gesture: string }
   | { type: "editLine"; lineId: string; text: string }
   | { type: "splitLine"; lineId: string; at: number }
   | { type: "mergeNext"; lineId: string }
@@ -96,7 +98,7 @@ export const HOLD_THRESHOLD = 0.3;
 export const MAX_AUTO_END = 3;
 
 export function initEditor(doc: LyricsDoc): EditorState {
-  const unique = withLineTimes(dedupeLineIds(doc));
+  const unique = settled(dedupeLineIds(doc));
   return {
     doc: unique,
     confidence: {},
@@ -126,10 +128,22 @@ function syncLineTimes(doc: LyricsDoc): boolean {
   return changed;
 }
 
-function withLineTimes(doc: LyricsDoc): LyricsDoc {
-  const next = cloneDoc(doc);
-  return syncLineTimes(next) ? next : doc;
+function snapAll(doc: LyricsDoc): boolean {
+  let changed = false;
+  for (const line of allLines(doc)) for (const lane of LANES) changed = snapOverlaps(laneWords(line, lane)) || changed;
+  return changed;
 }
+
+/** `doc` with no overlapping words and each line spanning its words. */
+function settled(doc: LyricsDoc): LyricsDoc {
+  const next = cloneDoc(doc);
+  const snapped = snapAll(next);
+  return syncLineTimes(next) || snapped ? next : doc;
+}
+
+/** Drags snap words together only when they end, so a word passing over its neighbour keeps its length. */
+export const dragGesture = (n: number): string => `drag:${n}`;
+const isDrag = (gesture: string | null): boolean => gesture?.startsWith("drag:") ?? false;
 
 function dedupeLineIds(doc: LyricsDoc): LyricsDoc {
   const ids = allLines(doc).map((l) => l.id);
@@ -172,6 +186,7 @@ function edit(state: EditorState, mutate: Mutation, gesture: string | null = nul
   const draft = cloneDoc(state.doc);
   const draftConfidence = { ...state.confidence };
   if (mutate(draft, draftConfidence) === false) return state;
+  if (!isDrag(gesture)) snapAll(draft);
   syncLineTimes(draft);
   draft.timing = docTiming(draft);
   const doc = shareUnchanged(state.doc, draft);
@@ -469,6 +484,8 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
         }
         return changed;
       });
+    case "settle":
+      return edit(state, snapAll, action.gesture);
     case "editLine":
       return edit(state, (doc, confidence) => {
         const line = findLine(doc, action.lineId);

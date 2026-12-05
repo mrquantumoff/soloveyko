@@ -91,6 +91,17 @@ pub fn fill_short_gaps(words: &mut [Option<WordTime>]) {
     for w in words.iter_mut().flatten() {
         w.end = w.end.max(w.start + MIN_LEN);
     }
+    // Lengthening a word can run it into the next one, which then starts where it ends.
+    for pair in timed.windows(2) {
+        let (prev, next) = (words[pair[0]].unwrap(), words[pair[1]].as_mut().unwrap());
+        if next.start < prev.end {
+            if next.end > prev.end {
+                next.start = prev.end;
+            } else {
+                words[pair[0]].as_mut().unwrap().end = next.start;
+            }
+        }
+    }
 }
 
 /// Aligns `lines` within `range` (the whole song when `None`).
@@ -259,5 +270,17 @@ mod tests {
         assert_eq!(w[0].unwrap().end, 0.7);
         assert!((w[1].unwrap().end - 0.78).abs() < 1e-9);
         assert_eq!(w[3].unwrap().end, 2.5);
+    }
+
+    #[test]
+    fn a_lengthened_word_pushes_the_next_one_back() {
+        let wt = |start, end| Some(WordTime { start, end, confidence: 0.0 });
+        let mut w = vec![wt(1.0, 1.02), wt(1.04, 1.4), wt(1.42, 1.44), wt(1.46, 1.47)];
+        fill_short_gaps(&mut w);
+        let w: Vec<_> = w.into_iter().flatten().collect();
+        for pair in w.windows(2) {
+            assert!(pair[1].start >= pair[0].end && pair[0].end > pair[0].start, "{w:?}");
+        }
+        assert!((w[1].start - 1.08).abs() < 1e-9);
     }
 }

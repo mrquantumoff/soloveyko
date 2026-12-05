@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Line, Word } from "./model";
-import { cloneDoc, docTiming, lineBegin, lineEnd } from "./ops";
+import { cloneDoc, docTiming, lineBegin, lineEnd, snapOverlaps } from "./ops";
 import { parseLrc } from "./lrc";
 import { parsePlainLyrics } from "./plain";
 
@@ -75,5 +75,28 @@ describe("cloneDoc", () => {
     expect(copy).toEqual(doc);
     copy.sections[0]!.lines[0]!.words[0]!.text = "changed";
     expect(doc.sections[0]!.lines[0]!.words[0]!.text).toBe("a");
+  });
+});
+
+describe("snapOverlaps", () => {
+  const spans = (words: Word[]) => words.map((x) => [x.begin, x.end]);
+
+  it("starts a word where the overlapping one before it ends", () => {
+    const words = [w(0, 1.2), w(1, 2), w(2, 3)];
+    expect(snapOverlaps(words)).toBe(true);
+    expect(spans(words)).toEqual([[0, 1.2], [1.2, 2], [2, 3]]);
+  });
+
+  it("cuts a word short when the next one sits inside it", () => {
+    const words = [w(0, 3), w(1, 2)];
+    snapOverlaps(words);
+    expect(spans(words)).toEqual([[0, 1], [1, 2]]);
+  });
+
+  it("skips untimed words and leaves touching words alone", () => {
+    const words = [w(0, 1), w(null, null), w(1, 2), w(1.5, 2.5)];
+    snapOverlaps(words);
+    expect(spans(words)).toEqual([[0, 1], [null, null], [1, 2], [2, 2.5]]);
+    expect(snapOverlaps(words)).toBe(false);
   });
 });
