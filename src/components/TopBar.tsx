@@ -54,7 +54,10 @@ export function TopBar(p: Props) {
   const known = LANGUAGES.some(([code]) => code === p.language);
   return (
     <header className="topbar">
-      <div className="brand">Soloveyko</div>
+      <div className="brand">
+        <img src="/favicon.svg" alt="" />
+        Soloveyko
+      </div>
       <div className="group">
         <button onClick={p.onNew} title="New document">
           <Icon name="file" />
@@ -103,7 +106,7 @@ export function TopBar(p: Props) {
           <Icon name="chip" />
           Models
         </button>
-        <button className="primary" onClick={p.onSync} disabled={p.aligning} title={p.syncHint}>
+        <button className={p.aligning ? "primary busy" : "primary"} onClick={p.onSync} disabled={p.aligning} title={p.syncHint}>
           <Icon name="sync" />
           {p.canSync ? "Sync" : "Sync…"}
         </button>
