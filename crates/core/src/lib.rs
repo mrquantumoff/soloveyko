@@ -4,6 +4,7 @@ pub mod ctc;
 pub mod dsp;
 pub mod engine;
 pub mod models;
+pub mod onnx_inline;
 pub mod pipeline;
 pub mod refine;
 pub mod separate;

@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::separate::MdxNet;
+use crate::separate::{Arch, MdxNet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -24,7 +24,7 @@ pub enum Role {
 pub enum Kind {
     /// Meta Omnilingual ASR CTC: cased characters of every script, `audio` → `logits`.
     Omnilingual,
-    Separator(MdxNet),
+    Separator(Arch),
 }
 
 pub struct RemoteFile {
@@ -139,7 +139,7 @@ pub static CATALOG: &[Model] = &[
         id: "mdx-voc-ft",
         name: "UVR MDX-Net Voc FT",
         role: Role::Separator,
-        kind: Kind::Separator(MdxNet { n_fft: 7680, dim_f: 3072, dim_t: 256, compensate_permille: 1021 }),
+        kind: Kind::Separator(Arch::MdxNet(MdxNet { n_fft: 7680, dim_f: 3072, dim_t: 256, compensate_permille: 1021 })),
         description: "Removes the beat before aligning. Fast on GPU and usable on CPU.",
         files: &[RemoteFile { name: "model.onnx", url: "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx", size: 66_762_490, sha256: "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111" }],
         vram_mb: 2_600,
@@ -148,6 +148,37 @@ pub static CATALOG: &[Model] = &[
         license: "UVR public model (terms unverified)",
         languages: "any",
         entry: "model.onnx",
+    },
+    Model {
+        id: "kim-vocal-2",
+        name: "UVR MDX-Net Kim Vocal 2",
+        role: Role::Separator,
+        kind: Kind::Separator(Arch::MdxNet(MdxNet { n_fft: 7680, dim_f: 3072, dim_t: 256, compensate_permille: 1009 })),
+        description: "Kimberley Jensen's vocal model on the same network as Voc FT, trained separately. Same speed and memory, and it timed lines the same in our tests.",
+        files: &[RemoteFile { name: "model.onnx", url: "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/Kim_Vocal_2.onnx", size: 66_759_214, sha256: "ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b" }],
+        vram_mb: 2_600,
+        ram_mb: 2_500,
+        cpu_secs_per_min: 25,
+        license: "UVR public model (terms unverified)",
+        languages: "any",
+        entry: "model.onnx",
+    },
+    Model {
+        id: "bs-roformer",
+        name: "BS-RoFormer (viperx 1297)",
+        role: Role::Separator,
+        kind: Kind::Separator(Arch::BsRoformer),
+        description: "A band-split transformer that separates vocals far more cleanly than the MDX-Net models (12.9 dB vocal SDR on MUSDB18-HQ), so the aligner hears the words better, though line timing matched Voc FT in our tests. About 7x slower than Voc FT on a GPU and very slow on the CPU.",
+        files: &[
+            RemoteFile { name: "bs_roformer_ep317_sdr12.9755.onnx", url: hf!("xycld/BS-RoFormer-ONNX", "f020228f4d25616c8ff4146c339c33687c0be43f", "bs_roformer_ep317_sdr12.9755.onnx"), size: 4_870_922, sha256: "357837834747cbf3cd680bfab33f9bfd08b99d493d8dfabc84b92e59e4fcfe73" },
+            RemoteFile { name: "bs_roformer_ep317_sdr12.9755.onnx.data", url: hf!("xycld/BS-RoFormer-ONNX", "f020228f4d25616c8ff4146c339c33687c0be43f", "bs_roformer_ep317_sdr12.9755.onnx.data"), size: 639_959_040, sha256: "3f3677f7ed3801f7415db4b4c900e6e81f4f41d5b4bc83c0bf899c353b2f9995" },
+        ],
+        vram_mb: 11_000,
+        ram_mb: 8_900,
+        cpu_secs_per_min: 850,
+        license: "MIT (ONNX export); weights trained by viperx, terms unverified",
+        languages: "any",
+        entry: "bs_roformer_ep317_sdr12.9755.onnx",
     },
 ];
 
@@ -168,6 +199,15 @@ impl Model {
 
     pub fn entry_path(&self) -> PathBuf {
         self.dir().join(self.entry)
+    }
+
+    /// The graph to hand ONNX Runtime. The BS-RoFormer export keeps shape tensors in its weights file,
+    /// which the runtime can't read during shape inference, so it loads a copy with those inlined.
+    pub fn session_path(&self) -> Result<PathBuf> {
+        match self.kind {
+            Kind::Separator(Arch::BsRoformer) => crate::onnx_inline::prepare(&self.entry_path()),
+            _ => Ok(self.entry_path()),
+        }
     }
 
     pub fn download_bytes(&self) -> u64 {

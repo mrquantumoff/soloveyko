@@ -24,7 +24,9 @@ The Models panel detects your GPU and VRAM, recommends a setup, and labels every
 | Omnilingual 1B | 2.0 GB | 3.5 GB | 6.9 GB | **Default** wherever it fits |
 | Omnilingual 3B | 6.2 GB | 7.6 GB | 17 GB | Same word timing as 1B, slower, low self-confidence |
 | Omnilingual 7B | 13.1 GB | 14.5 GB | 35 GB | No accuracy gain in our tests |
-| UVR MDX-Net Voc FT | 67 MB | 2.6 GB | 2.5 GB | Vocal separation before alignment |
+| UVR MDX-Net Voc FT | 67 MB | 2.6 GB | 2.5 GB | **Default** vocal separation before alignment |
+| UVR MDX-Net Kim Vocal 2 | 67 MB | 2.6 GB | 2.5 GB | Same network as Voc FT, trained separately; same timing in our tests |
+| BS-RoFormer (viperx 1297) | 645 MB | 11 GB | 8.9 GB | Much cleaner vocals (character error rate 51.6% vs 60.0%), same line timing, about 7× slower |
 
 On dedicated GPUs, 2 GB is kept free for the desktop. A model that doesn't fit runs on the CPU, and the app shows a notice if a GPU run fails and falls back.
 
@@ -95,4 +97,4 @@ tools/eval/run.sh ~/Music/test omni1b omni-1b mdx-voc-ft
 
 ## Licences
 
-The code is MIT. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT comes from the Ultimate Vocal Remover project's public model repository; check its terms before redistributing.
+The code is MIT. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT and Kim Vocal 2 come from the Ultimate Vocal Remover project's public model repository; check their terms before redistributing. The BS-RoFormer ONNX export ([xycld/BS-RoFormer-ONNX](https://huggingface.co/xycld/BS-RoFormer-ONNX)) is MIT; its weights were trained by viperx on MUSDB18-HQ plus other songs, and their terms are unverified.

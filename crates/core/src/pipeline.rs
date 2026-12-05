@@ -62,7 +62,7 @@ impl Pipeline {
 
     /// Loads `m` on its preferred device, noting when the GPU provider wasn't available.
     fn load(&mut self, m: &models::Model, device: Device) -> Result<(Session, Device)> {
-        let (session, used) = engine::load(&self.env, &m.entry_path(), device)?;
+        let (session, used) = engine::load(&self.env, &m.session_path()?, device)?;
         if used != device {
             self.notices.push(format!("{}: the GPU backend couldn't start, so it ran on the CPU (slower).", m.name));
         }
