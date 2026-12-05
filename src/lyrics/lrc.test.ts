@@ -39,6 +39,15 @@ describe("parseLrc line-synced", () => {
     expect(d.sections[0]!.lines[0]!.begin).toBe(9.5);
   });
 
+  it("moves parenthesised adlibs to the background, like plain lyrics", () => {
+    const [line, adlibOnly] = parseLrc("[00:01.00]Blatt, the knees, yeah (woah)\n[00:03.00](Let's go)").sections[0]!.lines;
+    expect(texts(line!.words)).toEqual(["Blatt,", "the", "knees,", "yeah"]);
+    expect(texts(line!.background)).toEqual(["(woah)"]);
+    expect([line!.begin, line!.end]).toEqual([1, 3]);
+    expect(adlibOnly!.words).toEqual([]);
+    expect(texts(adlibOnly!.background)).toEqual(["(Let's", "go)"]);
+  });
+
   it("returns an empty document for text with no lyrics", () => {
     const d = parseLrc("[ar:x]\njust some text");
     expect(d.sections).toEqual([]);

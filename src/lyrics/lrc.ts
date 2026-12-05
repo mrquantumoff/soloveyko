@@ -1,6 +1,6 @@
 import type { Line, LyricsDoc, Seconds, Word } from "./model";
 import { newDoc } from "./ops";
-import { tokenizeWords } from "./plain";
+import { parseLine } from "./plain";
 
 /** Length given to the final word of an enhanced file that has no closing tag and no following line. */
 const LAST_WORD_FALLBACK: Seconds = 1;
@@ -80,7 +80,7 @@ export function parseLrc(text: string, language = ""): LyricsDoc {
       if (words.length > 0) lines.push({ ...base, words, begin: null, end: null });
       return;
     }
-    lines.push({ ...base, words: tokenizeWords(body), begin: entry.time, end: next });
+    lines.push({ ...parseLine(body), begin: entry.time, end: next });
   });
   return newDoc(language, lines.length > 0 ? [{ songPart: null, lines }] : []);
 }
