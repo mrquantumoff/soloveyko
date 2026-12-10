@@ -23,7 +23,7 @@ const STORAGE_KEY = "soloveyko.layout";
 export const DEFAULT_LANES: Lanes = { main: 36, bg: 26, gap: 10 };
 export const LANE_RANGE: Record<keyof Lanes, readonly [number, number]> = { main: [20, 80], bg: [14, 60], gap: [0, 48] };
 export const DEFAULT_LAYOUT: Layout = { lyricsShare: 0.55, waveHeight: 160, lanes: DEFAULT_LANES, view: "waveform" };
-const SHARE_RANGE = [0.2, 0.8] as const;
+export const SHARE_RANGE = [0.2, 0.8] as const;
 const MIN_WAVE = 40;
 /** Room kept for the top bar, transport, status bar and a usable lyrics pane. */
 const RESERVED_HEIGHT = 320;
@@ -35,7 +35,7 @@ export const LANE_GAP = 4;
 export const LINE_ROW = 18;
 export const BOTTOM_PAD = 16;
 /** The canvas is this much shorter than the timeline element. */
-const CANVAS_INSET = 2;
+export const CANVAS_INSET = 2;
 
 /** Height of the timeline element holding a `wave`-tall waveform above `lanes`. */
 export function timelineHeight(wave: number, lanes: Lanes): number {
@@ -145,9 +145,15 @@ interface SplitterProps {
   onDrag: (delta: number, phase: "start" | "move") => void;
   onReset: () => void;
   onKeyStep: (delta: number) => void;
+  /** Size an arrow key moves by, in CSS pixels; Shift moves four times as far. */
+  step?: number;
+  /** The size this splitter controls, for assistive tech: current, smallest, largest. */
+  value?: readonly [now: number, min: number, max: number];
+  className?: string;
+  style?: React.CSSProperties;
 }
 
-export function Splitter({ axis, label, onDrag, onReset, onKeyStep }: SplitterProps) {
+export function Splitter({ axis, label, onDrag, onReset, onKeyStep, step = 20, value, className = "", style }: SplitterProps) {
   const start = useRef<number | null>(null);
   const pos = (e: React.PointerEvent) => (axis === "x" ? e.clientX : e.clientY);
   const keys = axis === "x" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
@@ -157,7 +163,11 @@ export function Splitter({ axis, label, onDrag, onReset, onKeyStep }: SplitterPr
       tabIndex={0}
       aria-label={label}
       aria-orientation={axis === "x" ? "vertical" : "horizontal"}
-      className={`splitter ${axis}`}
+      aria-valuenow={value && Math.round(value[0])}
+      aria-valuemin={value && Math.round(value[1])}
+      aria-valuemax={value && Math.round(value[2])}
+      className={`splitter ${axis} ${className}`}
+      style={style}
       title="Drag to resize. Double-click to reset."
       onPointerDown={(e) => {
         if (e.button !== 0) return;
@@ -176,7 +186,7 @@ export function Splitter({ axis, label, onDrag, onReset, onKeyStep }: SplitterPr
         const i = keys.indexOf(e.key);
         if (i < 0) return;
         e.preventDefault();
-        onKeyStep((i === 0 ? -1 : 1) * (e.shiftKey ? 80 : 20));
+        onKeyStep((i === 0 ? -1 : 1) * (e.shiftKey ? step * 4 : step));
       }}
     />
   );

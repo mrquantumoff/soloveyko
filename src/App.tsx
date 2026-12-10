@@ -9,7 +9,7 @@ import type { LyricsDoc } from "./lyrics/model";
 import { newDoc, overlapping } from "./lyrics/ops";
 import { parseLyrics } from "./lyrics/parse";
 import { parseTtml, serializeTtml } from "./lyrics/ttml";
-import { DEFAULT_LAYOUT, Splitter, timelineHeight, useLayout, type Layout } from "./layout";
+import { DEFAULT_LAYOUT, SHARE_RANGE, Splitter, timelineHeight, useLayout, waveRange, type Layout } from "./layout";
 import { readMcpAutoEnable } from "./mcpSettings";
 import { hasStoredChoice, useModels } from "./models";
 import { Player } from "./player";
@@ -33,6 +33,15 @@ const TAP_KEYS = new Set([" ", "j", "J"]);
 
 const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+const ownsKey = (target: EventTarget | null, selector: string) => target instanceof Element && target.closest(selector) !== null;
+/** Controls that answer arrow keys themselves. */
+const OWNS_ARROWS = "[role=separator], [role=slider]";
+/**
+ * Controls that answer Space themselves, once reached with the keyboard. A click also focuses a button in the
+ * webview, and Space after a click should still play rather than repeat that button. Word chips stay out so
+ * Space plays from the word just picked.
+ */
+const OWNS_SPACE = "button:not(.chip), a, [role=button]";
 
 export function App() {
   const [state, dispatch] = useReducer(editorReducer, newDoc(DEFAULT_LANGUAGE, []), initEditor);
@@ -267,7 +276,11 @@ export function App() {
   };
 
   useEffect(() => {
+    let keyboardFocus = false;
+    const spaceIsOwned = (e: KeyboardEvent) => keyboardFocus && ownsKey(e.target, OWNS_SPACE);
+    const onPointerDown = () => (keyboardFocus = false);
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Tab") keyboardFocus = true;
       const mod = e.ctrlKey || e.metaKey;
       const { state } = latest.current;
       if (mod && e.key.toLowerCase() === "s") {
@@ -287,10 +300,10 @@ export function App() {
         if (!e.repeat) dispatch({ type: "tapDown", time: player.time });
       } else if (state.tap && e.key === "Escape") {
         dispatch({ type: "tapStop", time: player.time });
-      } else if (e.key === " ") {
+      } else if (e.key === " " && !spaceIsOwned(e)) {
         e.preventDefault();
         player.toggle();
-      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !ownsKey(e.target, OWNS_ARROWS)) {
         e.preventDefault();
         const step = (e.shiftKey ? 0.1 : 0.01) * (e.key === "ArrowLeft" ? -1 : 1);
         dispatch({ type: "nudge", edge: e.altKey ? "end" : "begin", delta: step });
@@ -300,14 +313,16 @@ export function App() {
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (isTyping(e.target)) return;
-      if (e.key === " ") e.preventDefault();
+      if (e.key === " " && (latest.current.state.tap || !spaceIsOwned(e))) e.preventDefault();
       if (latest.current.state.tap && TAP_KEYS.has(e.key)) dispatch({ type: "tapUp", time: player.time });
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("pointerdown", onPointerDown, true);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("pointerdown", onPointerDown, true);
     };
   }, [player, save]);
 
@@ -348,6 +363,7 @@ export function App() {
         <Splitter
           axis="x"
           label="Resize the lyrics and preview panels"
+          value={[layout.lyricsShare * 100, SHARE_RANGE[0] * 100, SHARE_RANGE[1] * 100]}
           onDrag={(delta, phase) => {
             if (phase === "start") layoutAtDragStart.current = layout;
             const width = workspaceRef.current?.clientWidth || 1;
@@ -363,6 +379,7 @@ export function App() {
       <Splitter
         axis="y"
         label={`Resize the ${layout.view}`}
+        value={[layout.waveHeight, ...waveRange(layout.lanes, window.innerHeight)]}
         onDrag={(delta, phase) => {
           if (phase === "start") layoutAtDragStart.current = layout;
           setLayout({ ...layout, waveHeight: layoutAtDragStart.current.waveHeight - delta });
@@ -384,6 +401,7 @@ export function App() {
           dispatch={dispatch}
           onTap={toggleTap}
           onRealign={() => void runAlign(selection.lines)}
+          onError={notify}
         />
         {audio ? (
           <Timeline

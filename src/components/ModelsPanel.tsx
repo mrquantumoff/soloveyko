@@ -1,6 +1,6 @@
 import type { Fit, ModelEntry, ModelRole } from "../api";
 import type { Models } from "../models";
-import { Icon, formatBytes } from "../ui";
+import { Icon, Progress, formatBytes } from "../ui";
 
 const FIT_LABEL: Record<Fit, string> = { recommended: "Recommended", good: "Good fit", slow: "Slow", "too-big": "Too big" };
 
@@ -23,7 +23,7 @@ export function ModelsPanel({ models, onClose, confirm }: Props) {
   };
 
   return (
-    <aside className="drawer" aria-label="Models">
+    <aside className="drawer" aria-label="Models" onKeyDown={(e) => e.key === "Escape" && onClose()}>
       <header className="drawer-head">
         <h2>Models</h2>
         <button className="icon-btn" onClick={onClose} aria-label="Close models">
@@ -127,12 +127,11 @@ function ModelCard({ model: m, models, active, onChoose }: { model: ModelEntry; 
           </div>
         </dl>
         {progress && (
-          <div className="progress" aria-label={`Downloading ${m.name}`}>
-            <div className="progress-bar" style={{ width: `${pct}%` }} />
+          <Progress label={`Downloading ${m.name}`} value={pct / 100}>
             <span>
               {formatBytes(progress.downloaded)} / {formatBytes(progress.total)}
             </span>
-          </div>
+          </Progress>
         )}
       </div>
       <div className="model-actions">

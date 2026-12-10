@@ -4,8 +4,8 @@ import type { Line, LyricsDoc, Seconds } from "../lyrics/model";
 import { overlapping } from "../lyrics/ops";
 import { LANES, allLines, laneWords, refKey, sameRef, wordAt, type Lane, type WordRef } from "../editor/doc";
 import { LOW_CONFIDENCE, dragGesture, type Action, type Confidence, type Selection } from "../editor/state";
-import { DEFAULT_LANES, LANE_GAP, RULER, WAVE_TOP, dragLane, laneHandleAt, laneHandles, laneRows, type LaneEdge, type Lanes, type TimelineView } from "../layout";
-import type { Player } from "../player";
+import { CANVAS_INSET, DEFAULT_LANES, LANE_GAP, LANE_RANGE, RULER, Splitter, WAVE_TOP, dragLane, laneHandleAt, laneHandles, laneRows, type LaneEdge, type Lanes, type TimelineView } from "../layout";
+import { usePlayerTime, type Player } from "../player";
 import { drawSpectrogram, loadSpectrogram, type SpectrogramImage } from "../spectrogram";
 import { Icon } from "../ui";
 
@@ -62,6 +62,51 @@ interface Grab {
 
 type WordPart = "begin" | "end" | "body";
 
+/** Lane handles keyboard users can move; each sits on the top edge of the lane it sizes. */
+const LANE_EDGES: [LaneEdge, string][] = [
+  ["main", "Resize the main words lane"],
+  ["gap", "Resize the gap between word lanes"],
+  ["bg", "Resize the backing vocals lane"],
+];
+
+const SEEK_KEYS: Record<string, (t: Seconds, duration: Seconds, big: boolean) => Seconds> = {
+  ArrowLeft: (t, _, big) => t - (big ? 5 : 1),
+  ArrowRight: (t, _, big) => t + (big ? 5 : 1),
+  ArrowDown: (t, _, big) => t - (big ? 5 : 1),
+  ArrowUp: (t, _, big) => t + (big ? 5 : 1),
+  PageDown: (t) => t - 10,
+  PageUp: (t) => t + 10,
+  Home: () => 0,
+  End: (_, duration) => duration,
+};
+
+/** m:ss, so a focused slider isn't re-announced on every frame of playback. */
+const wholeClock = (t: Seconds) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+
+/** The ruler as a slider, so the playhead can be moved without a pointer. */
+function PlayheadSlider({ player, duration }: { player: Player; duration: Seconds }) {
+  const t = usePlayerTime(player);
+  return (
+    <div
+      role="slider"
+      tabIndex={0}
+      className="tl-playhead"
+      style={{ height: RULER }}
+      aria-label="Playhead"
+      aria-valuemin={0}
+      aria-valuemax={Math.round(duration)}
+      aria-valuenow={Math.round(t)}
+      aria-valuetext={`${wholeClock(t)} of ${wholeClock(duration)}`}
+      onKeyDown={(e) => {
+        const seek = SEEK_KEYS[e.key];
+        if (!seek) return;
+        e.preventDefault();
+        player.seek(Math.min(duration, Math.max(0, seek(player.time, duration, e.shiftKey))));
+      }}
+    />
+  );
+}
+
 /** Rows under the waveform: line spans, then main words, then backing vocals. */
 type Row = Lane | "line";
 
@@ -89,6 +134,7 @@ const PALETTE = [
   "tl-word-bad",
   "tl-word-handle",
   "tl-word-handle-sel",
+  "tl-word-edge",
   "tl-line",
   "tl-line-selected",
   "accent",
@@ -289,6 +335,13 @@ export function Timeline(props: Props) {
           ctx.beginPath();
           ctx.roundRect(bx, top, bw, lh, 3);
           ctx.fill();
+          if (!selected) {
+            ctx.strokeStyle = palette["tl-word-edge"];
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(bx + 0.5, top + 0.5, bw - 1, lh - 1, 3);
+            ctx.stroke();
+          }
           ctx.fillStyle = selected ? palette["tl-word-handle-sel"] : palette["tl-word-handle"];
           ctx.fillRect(bx, top + 3, 2, lh - 6);
           ctx.fillRect(bx + bw - 2, top + 3, 2, lh - 6);
@@ -342,6 +395,8 @@ export function Timeline(props: Props) {
     }
   }, []);
 
+  // Lanes are laid out up from the canvas bottom, so a handle's distance from the bottom doesn't depend on the canvas height.
+  const handleBottoms = Object.fromEntries(laneHandles(0, props.lanes).map(([edge, y]) => [edge, CANVAS_INSET - y - 1])) as Record<LaneEdge, number>;
   const minPps = width > 0 && audio.duration > 0 ? width / audio.duration : 1;
   const scale = Math.max(pps, minPps);
 
@@ -718,6 +773,26 @@ export function Timeline(props: Props) {
           />
         </div>
       </div>
+      <div className="tl-keys">
+        <PlayheadSlider player={player} duration={audio.duration} />
+        {LANE_EDGES.map(([edge, label]) => (
+          <Splitter
+            key={edge}
+            axis="y"
+            className="tl-edge"
+            label={label}
+            step={2}
+            value={[props.lanes[edge], ...LANE_RANGE[edge]]}
+            onDrag={() => {}}
+            onReset={() => props.onLanes({ ...live.current.lanes, [edge]: DEFAULT_LANES[edge] })}
+            onKeyStep={(delta) => {
+              const { lanes } = live.current;
+              props.onLanes(dragLane(lanes, edge, lanes[edge], delta));
+            }}
+            style={{ bottom: handleBottoms[edge] }}
+          />
+        ))}
+      </div>
       <div className="timeline-zoom">
         <button className="icon-btn" onClick={() => zoomTo(scale / 1.5)} aria-label="Zoom out" title="Zoom out (Ctrl+wheel)">
           <Icon name="zoomOut" />
@@ -739,7 +814,7 @@ export function Timeline(props: Props) {
         </button>
       </div>
       {props.view === "spectrogram" && spectrogram && !spectrogram.image && (
-        <div className="timeline-note">{spectrogram.error ?? "Computing spectrogram…"}</div>
+        <div className="timeline-note" role="status">{spectrogram.error ?? "Computing spectrogram…"}</div>
       )}
     </div>
   );
