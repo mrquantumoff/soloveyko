@@ -15,24 +15,34 @@ jobs:
       - run: bun run test
       - run: bun run lint
 
+  # Lists the backends to build. A matrix can't drop an entry of its own include list, so macOS is added
+  # here, only when the BUILD_MACOS repository variable is "true".
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      builds: ${{ steps.plan.outputs.builds }}
+    steps:
+      - id: plan
+        env:
+          MACOS: ${{ vars.BUILD_MACOS == 'true' }}
+        run: |
+          builds='[
+            {"os": "ubuntu-24.04", "features": "webgpu"},
+            {"os": "ubuntu-24.04", "features": "cuda"},
+            {"os": "windows-latest", "features": "directml"},
+            {"os": "windows-latest", "features": "cuda,directml"}
+          ]'
+          if [ "$MACOS" = true ]; then
+            builds=$(jq '. + [{"os": "macos-latest", "features": "coreml"}]' <<< "$builds")
+          fi
+          echo "builds=$(jq -c . <<< "$builds")" >> "$GITHUB_OUTPUT"
+
   app:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            features: webgpu
-          - os: ubuntu-24.04
-            features: cuda
-          - os: windows-latest
-            features: directml
-          - os: windows-latest
-            features: cuda,directml
-          - os: macos-latest
-            features: coreml
-        # macOS runs only when the BUILD_MACOS repository variable is "true".
-        exclude:
-          - os: ${{ vars.BUILD_MACOS == 'true' && 'none' || 'macos-latest' }}
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
     name: ${{ matrix.os }} (${{ matrix.features }})
     runs-on: ${{ matrix.os }}
     steps:

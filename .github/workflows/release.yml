@@ -18,6 +18,27 @@ permissions:
   contents: write
 
 jobs:
+  # Lists the installers to build. A matrix can't drop an entry of its own include list, so macOS is added here.
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      builds: ${{ steps.plan.outputs.builds }}
+    steps:
+      - id: plan
+        env:
+          MACOS: ${{ inputs.macos || vars.BUILD_MACOS == 'true' }}
+        run: |
+          builds='[
+            {"os": "ubuntu-24.04", "flavor": "webgpu", "args": ""},
+            {"os": "ubuntu-24.04", "flavor": "cuda", "args": "--config src-tauri/tauri.cuda.conf.json"},
+            {"os": "windows-latest", "flavor": "directml", "args": ""},
+            {"os": "windows-latest", "flavor": "cuda", "args": "--config src-tauri/tauri.cuda-windows.conf.json"}
+          ]'
+          if [ "$MACOS" = true ]; then
+            builds=$(jq '. + [{"os": "macos-latest", "flavor": "coreml", "args": ""}]' <<< "$builds")
+          fi
+          echo "builds=$(jq -c . <<< "$builds")" >> "$GITHUB_OUTPUT"
+
   draft:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
@@ -38,29 +59,12 @@ jobs:
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
   build:
-    needs: draft
-    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
+    needs: [plan, draft]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            flavor: webgpu
-            args: ""
-          - os: ubuntu-24.04
-            flavor: cuda
-            args: "--config src-tauri/tauri.cuda.conf.json"
-          - os: windows-latest
-            flavor: directml
-            args: ""
-          - os: windows-latest
-            flavor: cuda
-            args: "--config src-tauri/tauri.cuda-windows.conf.json"
-          - os: macos-latest
-            flavor: coreml
-            args: ""
-        exclude:
-          - os: ${{ (inputs.macos || vars.BUILD_MACOS == 'true') && 'none' || 'macos-latest' }}
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
     name: ${{ matrix.os }} (${{ matrix.flavor }})
     runs-on: ${{ matrix.os }}
     steps:
