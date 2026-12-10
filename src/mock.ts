@@ -1,4 +1,4 @@
-import type { AlignedLine, AlignRequest, AlignStage, AudioInfo, Commands, Events, Fit, ModelEntry, SystemInfo, WordTime } from "./api";
+import type { AlignedLine, AlignRequest, AlignStage, AudioInfo, Commands, Events, Fit, ModelEntry, SystemInfo, Track, WordTime } from "./api";
 
 type Handler = { [K in keyof Commands]: (args: Commands[K]["args"]) => Promise<Commands[K]["result"]> };
 type Listener<K extends keyof Events> = (payload: Events[K]) => void;
@@ -176,6 +176,14 @@ function fakeAlign(request: AlignRequest, duration: number): AlignedLine[] {
   });
 }
 
+let cancelFetch: (() => void) | null = null;
+
+function mockTrack(source: string): Track {
+  if (!/^(https?:\/\/|spotify:track:)/.test(source.trim())) throw new Error("Paste a Spotify track link or a link yt-dlp can download, starting with https://");
+  const title = `Demo song ${hash(source) % 100}`;
+  return { title, artists: ["Demo Artist"], duration: DEMO_SECONDS, name: `Demo Artist - ${title}` };
+}
+
 const round = (t: number) => Math.round(t * 1000) / 1000;
 
 async function runStages(stages: AlignStage[], cancelled: () => boolean) {
@@ -242,6 +250,31 @@ const handlers: Handler = {
   },
   cancel_align: async () => cancelAlign?.(),
   take_launch_paths: async () => [],
+  resolve_link: async ({ source }) => mockTrack(source),
+  fetch_audio: async ({ source }) => {
+    const track = mockTrack(source);
+    let cancelled = false;
+    cancelFetch = () => (cancelled = true);
+    try {
+      for (const stage of ["finding", "downloading"] as const) {
+        for (let p = 0; p <= 1.0001; p += 0.2) {
+          if (cancelled) throw new Error("Download cancelled");
+          emit("fetch-progress", { stage, progress: Math.min(1, p) });
+          await sleep(80);
+        }
+      }
+    } finally {
+      cancelFetch = null;
+    }
+    const spotify = source.includes("spotify");
+    return {
+      path: DEMO_AUDIO,
+      track,
+      matched: spotify ? { url: "https://www.youtube.com/watch?v=demo", title: `${track.name} (Official Audio)`, channel: `${track.artists[0]} - Topic`, duration: DEMO_SECONDS } : null,
+    };
+  },
+  cancel_fetch: async () => cancelFetch?.(),
+  release_audio: async () => {},
   check_update: async () => null,
   install_update: async () => {},
 };

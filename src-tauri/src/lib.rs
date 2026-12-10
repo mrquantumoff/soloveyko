@@ -1,4 +1,5 @@
 mod commands;
+mod remote;
 mod updates;
 
 use std::collections::HashMap;
@@ -7,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use soloveyko_core::pipeline::Pipeline;
 use soloveyko_core::system;
+use tauri::Manager;
 
 pub struct AppState {
     system: system::SystemInfo,
@@ -14,6 +16,7 @@ pub struct AppState {
     downloads: Mutex<HashMap<String, Arc<AtomicBool>>>,
     align_cancel: Arc<AtomicBool>,
     launch_paths: Mutex<Vec<String>>,
+    fetch_cancel: Arc<AtomicBool>,
 }
 
 pub fn run(launch_paths: Vec<String>) {
@@ -30,6 +33,7 @@ pub fn run(launch_paths: Vec<String>) {
             downloads: Mutex::default(),
             align_cancel: Arc::default(),
             launch_paths: Mutex::new(launch_paths),
+            fetch_cancel: Arc::default(),
         })
         .invoke_handler(tauri::generate_handler![
             commands::system_info,
@@ -42,9 +46,22 @@ pub fn run(launch_paths: Vec<String>) {
             commands::align,
             commands::cancel_align,
             commands::take_launch_paths,
+            remote::resolve_link,
+            remote::fetch_audio,
+            remote::cancel_fetch,
+            remote::release_audio,
             updates::check_update,
             updates::install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Soloveyko");
+        .setup(|app| {
+            app.manage(remote::Downloads::open(app.handle())?);
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while running Soloveyko")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<remote::Downloads>().clear(app);
+            }
+        });
 }

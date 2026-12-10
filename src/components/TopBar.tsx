@@ -39,6 +39,7 @@ interface Props {
   aligning: boolean;
   onNew: () => void;
   onOpenAudio: () => void;
+  onOpenLink: () => void;
   onImport: () => void;
   onOpenTtml: () => void;
   onSave: () => void;
@@ -66,6 +67,10 @@ export function TopBar(p: Props) {
         <button onClick={p.onOpenAudio} title="Open audio (mp3, flac, m4a, ogg, opus, wav)">
           <Icon name="audio" />
           Open audio
+        </button>
+        <button onClick={p.onOpenLink} title="Download a song from a Spotify track link or any link yt-dlp reads">
+          <Icon name="download" />
+          Open link…
         </button>
         <button onClick={p.onImport} title="Paste or open plain lyrics, LRC or TTML">
           <Icon name="lyrics" />

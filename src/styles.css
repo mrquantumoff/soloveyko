@@ -1663,3 +1663,23 @@ button.link:disabled {
 .song-info .muted {
   margin: 0;
 }
+
+.link-input {
+  width: 100%;
+}
+
+.batch-links {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.batch-links .import-text {
+  height: 120px;
+}
+
+.batch-links-actions {
+  display: flex;
+  gap: 8px;
+}

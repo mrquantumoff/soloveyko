@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import type { AlignProgress, AudioInfo } from "./api";
+import type { AlignProgress, AudioInfo, RemoteAudio, Track } from "./api";
 import { DEMO_AUDIO_PATH, audioSrc, baseName, call, fileNameOf, guardClose, inTauri, on, onFilesDropped, openTextFile, pickAudioPath, readText, saveTextFile, TTML_FILTER } from "./backend";
 import { kindOf } from "./batch";
+import { isLink, matchNote, withTrackInfo } from "./links";
 import { alignLines, allLines, realignRange } from "./editor/doc";
 import { editorReducer, initEditor, isDirty, LOW_CONFIDENCE } from "./editor/state";
 import type { LyricsDoc } from "./lyrics/model";
@@ -13,6 +14,7 @@ import { hasStoredChoice, useModels } from "./models";
 import { Player } from "./player";
 import { BatchDialog, type DroppedPaths } from "./components/BatchDialog";
 import { ImportDialog } from "./components/ImportDialog";
+import { LinkDialog } from "./components/LinkDialog";
 import { SongInfoDialog } from "./components/SongInfoDialog";
 import { Karaoke } from "./components/Karaoke";
 import { LyricsList } from "./components/LyricsList";
@@ -34,10 +36,14 @@ export function App() {
   const [state, dispatch] = useReducer(editorReducer, newDoc(DEFAULT_LANGUAGE, []), initEditor);
   const [player] = useState(() => new Player());
   const [audio, setAudio] = useState<AudioInfo | null>(null);
+  /** The song behind the audio when it came from a link; its title and artists fill empty song info. */
+  const [audioTrack, setAudioTrack] = useState<Track | null>(null);
   const [filePath, setFilePath] = useState<string | null>(null);
   const [align, setAlign] = useState<AlignProgress | "starting" | null>(null);
   const [drawer, setDrawer] = useState(() => !hasStoredChoice());
   const [importing, setImporting] = useState(false);
+  /** The link dialog, with a link to fetch straight away or null to ask for one. */
+  const [linking, setLinking] = useState<{ initial: string | null } | null>(null);
   const [editingInfo, setEditingInfo] = useState(false);
   const [batch, setBatch] = useState(false);
   const [dropped, setDropped] = useState<DroppedPaths | null>(null);
@@ -53,8 +59,8 @@ export function App() {
   const dirty = isDirty(state);
   const language = doc.language || DEFAULT_LANGUAGE;
   const fileName = filePath ? fileNameOf(filePath) : "Untitled.ttml";
-  const latest = useRef({ state, dirty });
-  latest.current = { state, dirty };
+  const latest = useRef({ state, dirty, audio, audioTrack });
+  latest.current = { state, dirty, audio, audioTrack };
 
   const aligner = models.models.find((m) => m.id === models.active.aligner);
   const separator = models.models.find((m) => m.id === models.active.separator);
@@ -91,21 +97,50 @@ export function App() {
     [confirm],
   );
 
-  const loadDoc = (next: LyricsDoc, path: string | null) => {
+  const loadDoc = (loaded: LyricsDoc, path: string | null) => {
+    const track = latest.current.audioTrack;
+    const next = track ? withTrackInfo(loaded, track) : loaded;
     dispatch({ type: "load", doc: next.language ? next : { ...next, language } });
     setFilePath(path);
   };
 
-  const openAudio = async (path: string | null) => {
-    const picked = path ?? (await pickAudioPath());
-    if (!picked) return;
+  /** Opens a file, or a link through the link dialog. Audio downloaded from a link is deleted once replaced. */
+  const openAudio = async (source: string | null, track: Track | null = null): Promise<boolean> => {
+    if (source && isLink(source)) {
+      setLinking({ initial: source });
+      return true;
+    }
+    const picked = source ?? (await pickAudioPath());
+    if (!picked) return false;
     try {
       const info = await call("load_audio", { path: picked });
+      const previous = latest.current.audio?.path;
       setAudio(info);
+      setAudioTrack(track);
+      latest.current.audioTrack = track;
       player.load(audioSrc(info));
+      if (previous && previous !== info.path) void call("release_audio", { path: previous });
+      return true;
     } catch (e) {
       notify(`Could not open audio: ${String(e)}`);
+      return false;
     }
+  };
+
+  const openRemote = async (remote: RemoteAudio) => {
+    if (!(await openAudio(remote.path, remote.track))) {
+      void call("release_audio", { path: remote.path });
+      return;
+    }
+    const { state, dirty } = latest.current;
+    const next = withTrackInfo(state.doc, remote.track);
+    if (next !== state.doc) {
+      // A blank, untouched document takes the info without becoming an unsaved change.
+      const blank = !dirty && !allLines(state.doc).some((l) => l.words.length + l.background.length > 0);
+      dispatch(blank ? { type: "load", doc: next } : { type: "setSongInfo", info: next.info, songwriters: next.songwriters, agents: next.agents });
+    }
+    const note = matchNote(remote);
+    if (note) notify(note);
   };
 
   const openTtml = async () => {
@@ -276,6 +311,7 @@ export function App() {
         aligning={align !== null}
         onNew={async () => (await discardOk()) && loadDoc(newDoc(language, []), null)}
         onOpenAudio={() => void openAudio(null)}
+        onOpenLink={() => setLinking({ initial: null })}
         onImport={() => setImporting(true)}
         onOpenTtml={() => void openTtml()}
         onSave={() => void save(false)}
@@ -353,6 +389,10 @@ export function App() {
               <Icon name="audio" />
               Open the song's audio
             </button>
+            <button onClick={() => setLinking({ initial: null })}>
+              <Icon name="download" />
+              Open a Spotify or YouTube link
+            </button>
             {DEMO_AUDIO_PATH && (
               <button className="ghost" onClick={() => void openAudio(DEMO_AUDIO_PATH)}>
                 Load demo audio (mock)
@@ -378,6 +418,9 @@ export function App() {
           onClose={() => setEditingInfo(false)}
           onSave={(info, songwriters, agents) => dispatch({ type: "setSongInfo", info, songwriters, agents })}
         />
+      )}
+      {linking && (
+        <LinkDialog initial={linking.initial} onFetched={openRemote} onClose={() => setLinking(null)} onError={notify} />
       )}
       {importing && (
         <ImportDialog
@@ -405,8 +448,8 @@ export function App() {
         onOpen={async (audioPath, ttml, next) => {
           if (!(await discardOk())) return;
           setBatch(false);
-          await openAudio(audioPath);
           loadDoc(next, ttml);
+          await openAudio(audioPath);
         }}
       />
       {dragging && !batch && <div className="drop-hint">Drop one audio or lyrics file to open it, or several to sync them in a batch</div>}
