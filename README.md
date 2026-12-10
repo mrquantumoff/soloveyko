@@ -18,7 +18,7 @@ Words the model was unsure of are flagged on the timeline.
 - **Neighbours give way.** A word you drag, stretch or nudge keeps the time you give it. A word it runs into shrinks, then gets pushed along, and comes back if you drag away again within the same drag. Words never overlap or pass each other.
 - **Snapping.** Words snap to their neighbours and the playhead, not to where the drag started. Hold Shift to turn snapping off.
 - **Overlaps.** Lines that overlap, such as a second singer starting before the first finishes, split their rows in two and light up together in the preview.
-- **Playback.** Click the ruler or empty timeline to seek. For fast passages, pick a slower speed or a lower volume next to the clock. **Spectrogram** swaps the waveform for a spectrogram, which shows where each syllable starts.
+- **Playback.** Click the ruler or empty timeline to seek. Clicking empty timeline also clears the selection, unless you hold Shift or Ctrl. For fast passages, pick a slower speed or a lower volume next to the clock. **Spectrogram** swaps the waveform for a spectrogram, which shows where each syllable starts.
 - **Layout.** Drag the borders between panels to resize them. In the timeline, the line under the waveform sizes the main lane, the line under the main lane sizes the gap, and the line above the adlib lane sizes that lane. Double-click a border or line to reset it.
 - **Song info** sets the title, artists, album, ISRC, songwriters and singer names written into the TTML.
 

@@ -746,6 +746,7 @@ export function Timeline(props: Props) {
     if (d?.kind !== "box") return;
     if (!d.moved) {
       player.seek(d.from);
+      if (!d.additive) props.dispatch({ type: "selectWords", words: [], lines: [] });
       return;
     }
     const picked = boxSelection(d);
