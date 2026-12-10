@@ -75,3 +75,22 @@ describe("LinkDialog", () => {
     expect(host.querySelector('[role="progressbar"][aria-label="Download progress"]')).not.toBeNull();
   });
 });
+
+describe("Modal focus", () => {
+  it("returns focus to the control that opened the dialog", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const opener = document.createElement("button");
+    const host = document.createElement("div");
+    document.body.append(opener, host);
+    opener.focus();
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<LinkDialog initial={null} onFetched={async () => {}} onClose={() => {}} onError={vi.fn()} />);
+    });
+    host.querySelector<HTMLInputElement>("input")!.focus();
+    await act(async () => root.unmount());
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+    host.remove();
+  });
+});

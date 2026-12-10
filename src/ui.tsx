@@ -56,10 +56,13 @@ export function Progress({ value, label, small, children }: { value: number; lab
 
 export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Read while rendering, before showModal moves focus. Dialogs close by unmounting, which skips the browser's focus return.
+  const [opener] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
   useEffect(() => {
     const dialog = ref.current;
     if (dialog && !dialog.open) dialog.showModal();
-  }, []);
+    return () => opener?.focus();
+  }, [opener]);
   return (
     <dialog
       ref={ref}
