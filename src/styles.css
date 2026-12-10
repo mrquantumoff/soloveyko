@@ -61,9 +61,7 @@
   --pill: 999px;
   --shadow: 0 24px 60px -12px rgba(2, 6, 23, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
 
-  /* Motion: a long ease-out for things arriving, and a damped spring for things that pop. */
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --spring: linear(0, 0.085, 0.279, 0.509, 0.725, 0.899, 1.02, 1.09, 1.118, 1.117, 1.098, 1.071, 1.044, 1.021, 1.003, 0.992, 0.987, 0.985, 0.987, 0.99, 0.993, 0.996, 0.999, 1);
   --fast: 160ms;
 }
 
@@ -209,7 +207,7 @@ code {
 @keyframes pop {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.97);
+    transform: scale(0.98);
   }
 }
 
@@ -229,12 +227,6 @@ code {
 @keyframes spin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@keyframes breathe {
-  50% {
-    box-shadow: 0 0 0 4px var(--accent-soft);
   }
 }
 
@@ -313,11 +305,6 @@ button.primary:hover:not(:disabled) {
   border-color: var(--primary);
   background: var(--primary);
   filter: brightness(0.92);
-  transform: translateY(-1px);
-}
-
-button.primary:active:not(:disabled) {
-  transform: translateY(0) scale(0.96);
 }
 
 button.primary.busy .icon {
@@ -449,25 +436,12 @@ input[type="radio"] {
   height: 100%;
 }
 
-.app > * {
-  animation: rise 600ms var(--ease) backwards;
-}
-
-.app > :nth-child(2) {
-  animation-delay: 60ms;
-}
-
-.app > :nth-child(n + 3) {
-  animation-delay: 120ms;
-}
-
 .topbar {
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 10px 14px;
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
-  backdrop-filter: blur(18px);
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
 }
@@ -478,18 +452,13 @@ input[type="radio"] {
   gap: 8px;
   padding-right: 6px;
   font-size: 16px;
-  font-weight: 900;
-  letter-spacing: -0.035em;
+  font-weight: 800;
+  letter-spacing: -0.02em;
 }
 
 .brand img {
   width: 24px;
   height: 24px;
-  transition: transform 500ms var(--spring);
-}
-
-.brand:hover img {
-  transform: rotate(-8deg) scale(1.1);
 }
 
 .group {
@@ -508,11 +477,6 @@ input[type="radio"] {
 .topbar .group > button:not(.primary):hover:not(:disabled) {
   background: var(--bg-active);
   color: var(--text);
-  transform: translateY(-1px);
-}
-
-.topbar .group > button:not(.primary):active:not(:disabled) {
-  transform: translateY(0) scale(0.96);
 }
 
 .topbar select {
@@ -607,8 +571,7 @@ input[type="radio"] {
   display: flex;
   gap: 6px;
   padding: 8px 12px;
-  background: color-mix(in srgb, var(--bg) 85%, transparent);
-  backdrop-filter: blur(12px);
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
 
@@ -632,7 +595,6 @@ input[type="radio"] {
 }
 
 .line-row {
-  position: relative;
   display: grid;
   grid-template-columns: 74px minmax(0, 1fr) auto;
   align-items: center;
@@ -643,29 +605,12 @@ input[type="radio"] {
   transition: background-color var(--fast) ease;
 }
 
-.line-row::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 8px;
-  bottom: 8px;
-  width: 3px;
-  border-radius: var(--pill);
-  background: var(--accent);
-  transform: scaleY(0);
-  transition: transform 300ms var(--spring);
-}
-
 .line-row:hover {
   background: var(--bg-hover);
 }
 
 .line-row.selected {
   background-color: var(--accent-soft);
-}
-
-.line-row.selected::before {
-  transform: scaleY(1);
 }
 
 .line-gutter {
@@ -729,7 +674,6 @@ input[type="radio"] {
 .chip:hover:not(:disabled) {
   border-color: var(--border-strong);
   background: var(--bg-card);
-  transform: translateY(-1px);
 }
 
 .chip.untimed {
@@ -753,13 +697,11 @@ input[type="radio"] {
   background-color: var(--accent);
   border-color: var(--accent);
   color: var(--accent-contrast);
-  animation: pop 260ms var(--spring);
 }
 
 .chip.tap-next {
   outline: 2px solid var(--info);
   outline-offset: 2px;
-  animation: breathe 1.4s ease-in-out infinite;
 }
 
 .bg-group {
@@ -808,7 +750,6 @@ input[type="radio"] {
   padding: 0 10px;
   font-size: 14px;
   user-select: text;
-  animation: pop 200ms var(--ease);
 }
 
 /* ---- karaoke ---- */
@@ -979,11 +920,6 @@ input[type="radio"] {
   background: var(--primary);
   color: var(--primary-text);
   filter: brightness(0.92);
-  transform: scale(1.08);
-}
-
-.transport .play:active:not(:disabled) {
-  transform: scale(0.92);
 }
 
 .transport .play .icon {
@@ -1070,10 +1006,8 @@ input[type="radio"] {
   gap: 2px;
   padding: 3px;
   border-radius: var(--pill);
-  background: color-mix(in srgb, var(--bg-card) 78%, transparent);
-  backdrop-filter: blur(12px);
+  background: var(--bg-card);
   border: 1px solid var(--border);
-  box-shadow: 0 8px 24px -10px rgba(2, 6, 23, 0.6);
 }
 
 .timeline-zoom button {
@@ -1105,11 +1039,9 @@ input[type="radio"] {
   left: 12px;
   padding: 3px 10px;
   border-radius: var(--pill);
-  background: color-mix(in srgb, var(--bg-card) 85%, transparent);
-  backdrop-filter: blur(12px);
+  background: var(--bg-card);
   color: var(--text-muted);
   font-size: 12px;
-  animation: pop 260ms var(--ease);
 }
 
 .transport .volume {
@@ -1154,7 +1086,6 @@ input[type="radio"] {
   height: 7px;
   border-radius: 50%;
   background: var(--accent);
-  animation: pop 300ms var(--spring);
 }
 
 .align-status {
@@ -1163,7 +1094,6 @@ input[type="radio"] {
   gap: 8px;
   color: var(--accent-text);
   font-weight: 600;
-  animation: rise 300ms var(--ease);
 }
 
 .progress {
@@ -1213,13 +1143,12 @@ input[type="radio"] {
   display: flex;
   flex-direction: column;
   width: min(560px, calc(100vw - 20px));
-  background: color-mix(in srgb, var(--bg-raised) 94%, transparent);
-  backdrop-filter: blur(20px);
+  background: var(--bg-raised);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
   overflow: hidden;
-  animation: slide-in 420ms var(--ease);
+  animation: slide-in 240ms var(--ease);
 }
 
 .drawer-head {
@@ -1237,18 +1166,6 @@ input[type="radio"] {
 .drawer-body {
   overflow-y: auto;
   padding: 18px;
-}
-
-.drawer-body > * {
-  animation: rise 500ms var(--ease) backwards;
-}
-
-.drawer-body > :nth-child(2) {
-  animation-delay: 60ms;
-}
-
-.drawer-body > :nth-child(n + 3) {
-  animation-delay: 120ms;
 }
 
 .system {
@@ -1300,16 +1217,12 @@ input[type="radio"] {
   background: var(--bg-card);
   cursor: pointer;
   transition:
-    transform 240ms var(--ease),
     border-color var(--fast) ease,
-    background-color var(--fast) ease,
-    box-shadow 240ms ease;
+    background-color var(--fast) ease;
 }
 
 .model-card:hover {
   border-color: var(--border-strong);
-  transform: translateY(-2px);
-  box-shadow: 0 12px 28px -14px rgba(2, 6, 23, 0.6);
 }
 
 .model-card.active {
@@ -1401,7 +1314,7 @@ input[type="radio"] {
 }
 
 .modal[open] {
-  animation: pop 360ms var(--spring);
+  animation: pop 200ms var(--ease);
 }
 
 .modal.wide {
@@ -1410,7 +1323,6 @@ input[type="radio"] {
 
 .modal::backdrop {
   background: rgba(2, 6, 23, 0.55);
-  backdrop-filter: blur(6px);
   animation: fade 240ms ease;
 }
 
@@ -1485,14 +1397,9 @@ input[type="radio"] {
   padding: 10px 10px 10px 14px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--bg-card) 94%, transparent);
-  backdrop-filter: blur(16px);
+  background: var(--bg-card);
   box-shadow: var(--shadow);
-  animation: pop 420ms var(--spring);
-}
-
-.toast {
-  box-shadow: inset 3px 0 0 var(--danger), var(--shadow);
+  animation: rise 240ms var(--ease);
 }
 
 .toast .icon {
@@ -1509,7 +1416,6 @@ input[type="radio"] {
   bottom: 44px;
   z-index: 20;
   max-width: 520px;
-  box-shadow: inset 3px 0 0 var(--accent), var(--shadow);
 }
 
 .update-notice > .icon {
@@ -1548,15 +1454,13 @@ button.link:disabled {
   color: var(--text-muted);
   transition:
     border-color var(--fast) ease,
-    background-color var(--fast) ease,
-    transform 240ms var(--spring);
+    background-color var(--fast) ease;
 }
 
 .batch-drop.over {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--text);
-  transform: scale(1.01);
 }
 
 .batch-empty,
@@ -1667,7 +1571,6 @@ button.link:disabled {
   display: inline-flex;
   gap: 10px;
   color: var(--ok);
-  animation: pop 300ms var(--spring);
 }
 
 .batch-failed {
@@ -1708,13 +1611,10 @@ button.link:disabled {
   border: 2px dashed var(--accent);
   border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(8px);
   color: var(--text);
   font-size: 18px;
   font-weight: 700;
-  letter-spacing: -0.01em;
   pointer-events: none;
-  animation: pop 300ms var(--spring);
 }
 
 /* ---- song info ---- */
