@@ -63,6 +63,8 @@ describe("SettingsDialog", () => {
     // Disabling a detected client turns auto-enable OFF so startup won't re-enable it.
     const disableClaude = cards[0]!.querySelector("button")!;
     expect(disableClaude.textContent).toBe("Disable");
+    expect(disableClaude.getAttribute("aria-label")).toBe("Disable Claude Code");
+    expect(cards[0]!.getAttribute("role")).toBe("group");
     await act(async () => {
       disableClaude.click();
     });
@@ -70,6 +72,8 @@ describe("SettingsDialog", () => {
 
     expect(readMcpAutoEnable()).toBe(false);
     expect(checkbox.checked).toBe(false);
+    expect(host.querySelector('[role="status"]')!.textContent).toBe("Claude Code disabled");
+    expect(disableClaude.disabled).toBe(false);
     expect(cards[0]!.textContent).toContain("Detected");
 
     // Re-enabling a single client works independently of auto-enable.

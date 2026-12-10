@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import type { McpClientId, McpClientStatus, McpIntegrationsStatus } from "../api";
 import { call } from "../backend";
 import { readMcpAutoEnable, writeMcpAutoEnable } from "../mcpSettings";
@@ -22,6 +22,8 @@ export function SettingsDialog({ onClose, onError }: Props) {
   const [autoEnable, setAutoEnable] = useState(() => readMcpAutoEnable());
   const [busy, setBusy] = useState<McpClientId | "auto" | null>(null);
   const [copied, setCopied] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+  const autoId = useId();
 
   const load = useCallback(async () => {
     try {
@@ -36,6 +38,7 @@ export function SettingsDialog({ onClose, onError }: Props) {
   }, [load]);
 
   const toggleAutoEnable = async (next: boolean) => {
+    if (busy) return;
     setAutoEnable(next);
     writeMcpAutoEnable(next);
     if (!next) return;
@@ -43,6 +46,8 @@ export function SettingsDialog({ onClose, onError }: Props) {
     try {
       const res = await call("auto_enable_mcp");
       setStatus(res.status);
+      const names = res.status.clients.filter((c) => res.updated.includes(c.id)).map((c) => c.name);
+      setAnnouncement(names.length ? `Enabled for ${names.join(", ")}` : "No agents needed changes");
       for (const err of res.errors) {
         onError(`Could not configure ${err.client}: ${err.message}`);
       }
@@ -54,6 +59,7 @@ export function SettingsDialog({ onClose, onError }: Props) {
   };
 
   const setClientEnabled = async (client: McpClientStatus, enabled: boolean) => {
+    if (busy) return;
     if (!enabled && autoEnable && client.detected) {
       setAutoEnable(false);
       writeMcpAutoEnable(false);
@@ -61,6 +67,7 @@ export function SettingsDialog({ onClose, onError }: Props) {
     setBusy(client.id);
     try {
       setStatus(await call("set_mcp_integration", { client: client.id, enabled }));
+      setAnnouncement(`${client.name} ${enabled ? "enabled" : "disabled"}`);
     } catch (e) {
       onError(`Could not update ${client.name}: ${String(e)}`);
     } finally {
@@ -88,6 +95,7 @@ export function SettingsDialog({ onClose, onError }: Props) {
     try {
       await navigator.clipboard.writeText(manualJson);
       setCopied(true);
+      setAnnouncement("Config copied");
       setTimeout(() => setCopied(false), 1600);
     } catch {
       onError("Could not copy config to clipboard");
@@ -109,31 +117,37 @@ export function SettingsDialog({ onClose, onError }: Props) {
     >
       <div className="settings-section">
         <h3>AI agents (MCP)</h3>
-        <label className="settings-auto">
+        <div className="settings-auto">
           <input
+            id={`${autoId}-input`}
             type="checkbox"
             checked={autoEnable}
-            disabled={busy !== null}
+            aria-disabled={busy !== null}
+            aria-describedby={`${autoId}-desc`}
             onChange={(e) => void toggleAutoEnable(e.target.checked)}
           />
           <div>
-            <div className="settings-auto-title">Auto-enable MCP for Claude &amp; Codex</div>
-            <div className="muted">
+            <label className="settings-auto-title" htmlFor={`${autoId}-input`}>
+              Auto-enable MCP for Claude &amp; Codex
+            </label>
+            <p className="muted" id={`${autoId}-desc`}>
               Automatically registers Soloveyko&apos;s MCP server in detected Claude Code, Claude Desktop, and Codex configs and refreshes the path on startup.
-            </div>
+            </p>
           </div>
-        </label>
+        </div>
 
         {status ? (
-          <div className="mcp-clients">
+          <div className="mcp-clients" aria-busy={busy !== null}>
             {status.clients.map((client) => {
               const badge = statusBadge(client);
               const isBusy = busy !== null;
               return (
-                <div key={client.id} className={`mcp-card${client.enabled ? " active" : ""}`}>
+                <div key={client.id} className={`mcp-card${client.enabled ? " active" : ""}`} role="group" aria-labelledby={`${autoId}-${client.id}`}>
                   <div className="mcp-main">
                     <div className="mcp-head">
-                      <span className="mcp-name">{client.name}</span>
+                      <span className="mcp-name" id={`${autoId}-${client.id}`}>
+                        {client.name}
+                      </span>
                       <span className={`mcp-badge mcp-badge-${badge.tone}`}>{badge.label}</span>
                     </div>
                     <div className="muted">{client.description}</div>
@@ -142,18 +156,19 @@ export function SettingsDialog({ onClose, onError }: Props) {
                   </div>
                   <div className="mcp-actions">
                     {client.outdated && (
-                      <button className="primary" disabled={isBusy} onClick={() => void setClientEnabled(client, true)}>
+                      <button className="primary" aria-disabled={isBusy} aria-label={`Update ${client.name}`} onClick={() => void setClientEnabled(client, true)}>
                         Update
                       </button>
                     )}
                     {client.enabled ? (
-                      <button className="ghost" disabled={isBusy} onClick={() => void setClientEnabled(client, false)}>
+                      <button className="ghost" aria-disabled={isBusy} aria-label={`Disable ${client.name}`} onClick={() => void setClientEnabled(client, false)}>
                         Disable
                       </button>
                     ) : (
                       <button
                         className={client.detected ? "primary" : undefined}
-                        disabled={isBusy}
+                        aria-disabled={isBusy}
+                        aria-label={`Enable ${client.name}`}
                         onClick={() => void setClientEnabled(client, true)}
                       >
                         Enable
@@ -180,6 +195,9 @@ export function SettingsDialog({ onClose, onError }: Props) {
             </div>
           </details>
         )}
+        <p className="sr-only" role="status">
+          {busy ? "Updating…" : announcement}
+        </p>
       </div>
     </Modal>
   );

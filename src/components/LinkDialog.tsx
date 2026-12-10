@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FetchProgress, RemoteAudio, Video } from "../api";
 import { call, on } from "../backend";
 import { FETCH_LABEL, isLink } from "../links";
-import { Icon, Modal } from "../ui";
+import { Icon, Modal, Progress } from "../ui";
 
 interface Props {
   /** A link to fetch straight away, e.g. reopening a song a batch synced from a link. */
@@ -30,6 +30,7 @@ export function LinkDialog({ initial, onFetched, onClose, onError }: Props) {
   }, []);
 
   const fetch = async (source: string) => {
+    if (busy) return;
     setBusy({ kind: "fetching", source, progress: null });
     try {
       await onFetched(await call("fetch_audio", { source }));
@@ -69,25 +70,32 @@ export function LinkDialog({ initial, onFetched, onClose, onError }: Props) {
   };
 
   const progress = busy?.kind === "fetching" ? busy.progress : null;
+  const announcement = busy
+    ? busy.kind === "searching"
+      ? "Searching YouTube…"
+      : progress
+        ? FETCH_LABEL[progress.stage]
+        : "Starting…"
+    : results === null
+      ? ""
+      : results.length === 0
+        ? "YouTube found nothing for that."
+        : `${results.length} YouTube result${results.length === 1 ? "" : "s"}`;
   return (
     <Modal
       title="Open a song from a link"
       onClose={cancel}
       footer={
         <>
-          {busy && (
-            <span className="align-status">
-              <span>{busy.kind === "searching" ? "Searching YouTube…" : progress ? FETCH_LABEL[progress.stage] : "Starting…"}</span>
-              {busy.kind === "fetching" && (
-                <span className="progress small">
-                  <span className="progress-bar" style={{ width: `${(progress?.progress ?? 0) * 100}%` }} />
-                </span>
-              )}
+          <span className="align-status">
+            <span className={busy ? undefined : "sr-only"} role="status">
+              {announcement}
             </span>
-          )}
+            {busy?.kind === "fetching" && <Progress small label="Download progress" value={progress?.progress ?? 0} />}
+          </span>
           <span className="spacer" />
           <button onClick={cancel}>Cancel</button>
-          <button className="primary" disabled={!query || busy !== null} onClick={submit}>
+          <button className="primary" disabled={!query} aria-disabled={busy !== null} onClick={submit}>
             <Icon name={link || !query ? "download" : "search"} />
             {link || !query ? "Open" : "Search"}
           </button>
@@ -105,7 +113,8 @@ export function LinkDialog({ initial, onFetched, onClose, onError }: Props) {
         onKeyDown={(e) => e.key === "Enter" && submit()}
         placeholder="Spotify or YouTube link, or artist and title"
         aria-label="Song link or search"
-        disabled={busy !== null}
+        readOnly={busy !== null}
+        aria-busy={busy !== null}
         autoFocus
         spellCheck={false}
       />
@@ -118,7 +127,7 @@ export function LinkDialog({ initial, onFetched, onClose, onError }: Props) {
               <li key={v.url}>
                 <button
                   className={busy?.kind === "fetching" && busy.source === v.url ? "search-result chosen" : "search-result"}
-                  disabled={busy !== null}
+                  aria-disabled={busy !== null}
                   onClick={() => void fetch(v.url)}
                   title={v.url}
                 >

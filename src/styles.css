@@ -288,12 +288,15 @@ button:active:not(:disabled) {
   transform: scale(0.96);
 }
 
-button:disabled {
+button:disabled,
+button[aria-disabled="true"],
+input[aria-disabled="true"] {
   opacity: 0.4;
   cursor: default;
 }
 
 button:focus-visible,
+summary:focus-visible,
 select:focus-visible,
 input:focus-visible,
 textarea:focus-visible {
@@ -455,16 +458,26 @@ input[type="radio"] {
   container-type: inline-size;
 }
 
-/* Labels give way to icons as the window narrows: minor actions first, then the rest. Titles keep the names. */
+/* Labels give way to icons as the window narrows: minor actions first, then the rest. Hidden labels stay the buttons' accessible names. */
 @container (max-width: 1360px) {
   .topbar .label.t1 {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 
 @container (max-width: 1010px) {
   .topbar .label.t2 {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 
@@ -985,19 +998,6 @@ input[type="radio"] {
   overflow-x: auto;
   scrollbar-width: none;
   container-type: inline-size;
-}
-
-/* Labels give way to icons as the window narrows: minor actions first, then the rest. Titles keep the names. */
-@container (max-width: 1360px) {
-  .topbar .label.t1 {
-    display: none;
-  }
-}
-
-@container (max-width: 1010px) {
-  .topbar .label.t2 {
-    display: none;
-  }
 }
 
 .transport > :not(.spacer) {
@@ -1805,7 +1805,10 @@ button.link:disabled {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg-card);
-  cursor: pointer;
+}
+
+.settings-auto p {
+  margin: 0;
 }
 
 .settings-auto input[type="checkbox"] {
@@ -1813,6 +1816,8 @@ button.link:disabled {
 }
 
 .settings-auto-title {
+  display: block;
+  cursor: pointer;
   font-weight: 700;
   margin-bottom: 2px;
 }
@@ -1835,7 +1840,6 @@ button.link:disabled {
 
 .mcp-card.active {
   border-color: var(--accent-strong);
-  background: var(--accent-soft);
 }
 
 .mcp-main {
@@ -1860,32 +1864,35 @@ button.link:disabled {
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  padding: 2px 8px;
+  padding: 1px 7px;
+  border: 1px solid;
   border-radius: var(--pill);
+  color: var(--text);
 }
 
+/* Tone lives in the border and tint; the label stays body ink so small caps keep 4.5:1. */
 .mcp-badge-ok {
+  border-color: var(--ok);
   background: var(--ok-soft);
-  color: var(--ok);
 }
 
 .mcp-badge-warn {
+  border-color: var(--warn);
   background: var(--warn-soft);
-  color: var(--warn);
 }
 
 .mcp-badge-error {
+  border-color: var(--danger);
   background: var(--danger-soft);
-  color: var(--danger);
 }
 
 .mcp-badge-info {
+  border-color: var(--info);
   background: var(--info-soft);
-  color: var(--info);
 }
 
 .mcp-badge-muted {
-  background: var(--bg-active);
+  border-color: var(--border-strong);
   color: var(--text-muted);
 }
 
@@ -1899,7 +1906,7 @@ button.link:disabled {
 }
 
 .mcp-error {
-  color: var(--danger);
+  color: var(--danger-text);
   font-size: 12px;
 }
 

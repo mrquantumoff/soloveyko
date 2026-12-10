@@ -54,6 +54,13 @@ export function BatchDialog(p: Props) {
   const [audio, setAudio] = useState<string[]>([]);
   const [links, setLinks] = useState<Record<string, Track>>({});
   const [pasting, setPasting] = useState<string | null>(null);
+  const linksButton = useRef<HTMLButtonElement>(null);
+  const wasPasting = useRef(false);
+  useEffect(() => {
+    // The paste box held focus; hand it back to the button that opened it.
+    if (wasPasting.current && pasting === null) linksButton.current?.focus();
+    wasPasting.current = pasting !== null;
+  }, [pasting]);
   const [resolving, setResolving] = useState(false);
   const [lyrics, setLyrics] = useState<string[]>([]);
   const [manual, setManual] = useState<Record<string, string | null>>({});
@@ -228,7 +235,7 @@ export function BatchDialog(p: Props) {
           <Icon name="plus" />
           Add files…
         </button>
-        <button onClick={() => setPasting("")} disabled={running || pasting !== null} title="Spotify track links or any links yt-dlp reads">
+        <button ref={linksButton} onClick={() => setPasting("")} disabled={running || pasting !== null} title="Spotify track links or any links yt-dlp reads">
           <Icon name="download" />
           Add links…
         </button>
@@ -247,18 +254,27 @@ export function BatchDialog(p: Props) {
             onChange={(e) => setPasting(e.target.value)}
             placeholder={"https://open.spotify.com/track/…\nhttps://www.youtube.com/watch?v=…"}
             aria-label="Song links, one per line"
-            disabled={resolving}
+            aria-describedby="batch-links-help"
+            readOnly={resolving}
+            aria-busy={resolving}
             autoFocus
             spellCheck={false}
           />
-          <p className="muted">
+          <p className="muted" id="batch-links-help">
             One link per line. Each song is paired with lyrics by its artist and title, downloaded with yt-dlp when its turn comes, and deleted once
             it's synced. Spotify songs come from the YouTube upload with the same length.
           </p>
           <div className="batch-links-actions">
             <span className="spacer" />
             <button onClick={() => (resolving ? void call("cancel_fetch") : setPasting(null))}>Cancel</button>
-            <button className={resolving ? "primary busy" : "primary"} disabled={resolving || splitLinks(pasting).length === 0} onClick={() => void addLinks(pasting)}>
+            <button
+              className={resolving ? "primary busy" : "primary"}
+              disabled={splitLinks(pasting).length === 0}
+              aria-disabled={resolving}
+              onClick={() => {
+                if (!resolving) void addLinks(pasting);
+              }}
+            >
               Add {splitLinks(pasting).length || ""} link{splitLinks(pasting).length === 1 ? "" : "s"}
             </button>
           </div>

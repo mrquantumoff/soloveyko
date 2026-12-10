@@ -118,7 +118,7 @@ export function TopBar(p: Props) {
         </button>
         <button onClick={p.onSettings} title="Settings and AI agent (MCP) integrations">
           <Icon name="settings" />
-          Settings
+          <span className="label t2">Settings</span>
         </button>
         <button className={p.aligning ? "primary busy" : "primary"} onClick={p.onSync} disabled={p.aligning} title={p.syncHint}>
           <Icon name="sync" />
