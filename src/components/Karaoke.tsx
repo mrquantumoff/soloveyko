@@ -154,8 +154,15 @@ const LyricRow = memo(function LyricRow({
     <div
       data-row={row.key}
       className={`k-line k-${row.kind} k-${state} k-${row.side}`}
+      role={row.begin === null ? undefined : "button"}
+      tabIndex={row.begin === null ? undefined : 0}
       onClick={() => {
         if (row.begin !== null) onSeek(row.begin);
+      }}
+      onKeyDown={(e) => {
+        if (row.begin === null || (e.key !== "Enter" && e.key !== " ")) return;
+        e.preventDefault();
+        onSeek(row.begin);
       }}
     >
       {groups.map((group, i) => (

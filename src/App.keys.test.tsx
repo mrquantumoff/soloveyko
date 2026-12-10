@@ -85,3 +85,20 @@ test("arrow keys on a splitter leave the selected word's timing alone", async ()
   press(document.body, "ArrowRight");
   expect(undo().disabled).toBe(false);
 });
+
+test("a gap below zero is reverted and reported", async () => {
+  const gap = host.querySelector<HTMLInputElement>('input[aria-label="Largest gap to fill in milliseconds"]')!;
+  gap.value = "-5";
+  await act(async () => void gap.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  expect(gap.value).toBe("300");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("The gap must be a number of milliseconds");
+});
+
+test("karaoke rows are focusable and answer Enter", async () => {
+  await loadFixture();
+  const row = [...host.querySelectorAll<HTMLElement>('.karaoke [role="button"]')].find((r) => r.textContent?.includes("Zorp"))!;
+  expect(row.tabIndex).toBe(0);
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  act(() => void row.dispatchEvent(enter));
+  expect(enter.defaultPrevented).toBe(true);
+});

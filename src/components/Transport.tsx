@@ -30,28 +30,47 @@ function Clock({ player, duration }: { player: Player; duration: number }) {
   );
 }
 
+interface NumberFieldProps {
+  value: number | null;
+  step: number;
+  min?: number;
+  /** Shown when the typed text isn't a number at or above `min`; the field then goes back to `value`. */
+  invalid: string;
+  label?: string;
+  onChange: (n: number) => void;
+  onError: (message: string) => void;
+}
+
+/** A number input that commits on blur or Enter, and says why when it can't. */
+function NumberField({ value, step, min, invalid, label, onChange, onError }: NumberFieldProps) {
+  return (
+    <input
+      key={value ?? "none"}
+      type="number"
+      step={step}
+      min={min}
+      defaultValue={value ?? ""}
+      disabled={value === null}
+      aria-label={label}
+      onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      onBlur={(e) => {
+        const n = e.target.valueAsNumber;
+        if (Number.isFinite(n) && (min === undefined || n >= min)) {
+          if (n !== value) onChange(n);
+          return;
+        }
+        e.target.value = value === null ? "" : String(value);
+        onError(invalid);
+      }}
+    />
+  );
+}
+
 function TimeField({ label, value, onChange, onError }: { label: string; value: number | null; onChange: (t: number) => void; onError: (message: string) => void }) {
   return (
     <label className="time-field">
       <span>{label}</span>
-      <input
-        key={value ?? "none"}
-        type="number"
-        step={0.01}
-        min={0}
-        defaultValue={value ?? ""}
-        disabled={value === null}
-        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-        onBlur={(e) => {
-          const t = e.target.valueAsNumber;
-          if (Number.isFinite(t) && t >= 0) {
-            if (t !== value) onChange(t);
-            return;
-          }
-          e.target.value = value === null ? "" : String(value);
-          onError(`${label} must be a time in seconds, 0 or more.`);
-        }}
-      />
+      <NumberField value={value} step={0.01} min={0} invalid={`${label} must be a time in seconds, 0 or more.`} onChange={onChange} onError={onError} />
     </label>
   );
 }
@@ -114,7 +133,7 @@ export function Transport(p: Props) {
       </div>
       <span className="spacer" />
       <div className="tool">
-        <input type="number" value={offsetMs} step={10} onChange={(e) => setOffsetMs(Number(e.target.value))} aria-label="Offset in milliseconds" />
+        <NumberField value={offsetMs} step={10} label="Offset in milliseconds" invalid="The offset must be a number of milliseconds." onChange={setOffsetMs} onError={p.onError} />
         <span className="unit">ms</span>
         <button onClick={() => p.dispatch({ type: "offset", delta: offsetMs / 1000, lines: null })} disabled={offsetMs === 0} title="Shift every timing in the song">
           Offset all
@@ -126,7 +145,7 @@ export function Transport(p: Props) {
         )}
       </div>
       <div className="tool">
-        <input type="number" value={gapMs} step={50} min={0} onChange={(e) => setGapMs(Number(e.target.value))} aria-label="Largest gap to fill in milliseconds" />
+        <NumberField value={gapMs} step={50} min={0} label="Largest gap to fill in milliseconds" invalid="The gap must be a number of milliseconds, 0 or more." onChange={setGapMs} onError={p.onError} />
         <span className="unit">ms</span>
         <button onClick={() => p.dispatch({ type: "fillGaps", maxGap: gapMs / 1000 })} title="Extend each word to the next word's start when the gap is shorter than this">
           Fill gaps

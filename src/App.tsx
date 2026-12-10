@@ -37,7 +37,7 @@ const OWNS_ARROWS = "[role=separator], [role=slider]";
  * webview, and Space after a click should still play rather than repeat that button. Word chips stay out so
  * Space plays from the word just picked.
  */
-const OWNS_SPACE = "button:not(.chip), a";
+const OWNS_SPACE = "button:not(.chip), a, [role=button]";
 
 export function App() {
   const [state, dispatch] = useReducer(editorReducer, newDoc(DEFAULT_LANGUAGE, []), initEditor);
