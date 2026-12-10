@@ -9,8 +9,8 @@ Soloveyko is a Tauri 2 desktop app that turns plain lyrics into word-synced Appl
   - `editor/`: editor document and state (`doc.ts`, `state.ts`).
   - `components/`: UI panels, including `Timeline.tsx` (waveform editor), `Karaoke.tsx` (preview), `BatchDialog.tsx` and `ModelsPanel.tsx`.
   - `backend.ts` / `api.ts`: calls into Tauri commands. `mock.ts` stands in when running outside Tauri.
-- `src-tauri/`: Tauri shell. `commands.rs` exposes the core to the frontend, `updates.rs` runs the updater. `tauri.<platform>.conf.json` picks each platform's GPU backend features.
-- `crates/core/` (`soloveyko-core`): the alignment engine. Vocal separation (`separate.rs`), CTC alignment (`ctc.rs`, `aligner.rs`), the pipeline (`pipeline.rs`, `sync.rs`), model catalogue and downloads (`models.rs`), hardware detection (`system.rs`), lyrics parsers/ops (`lyrics/`), and batch orchestration (`batch.rs`). Binaries live in `src/bin`.
+- `src-tauri/`: Tauri shell. `commands.rs` exposes the core to the frontend, `remote.rs` downloads songs from links and deletes them afterwards, `updates.rs` runs the updater. `tauri.<platform>.conf.json` picks each platform's GPU backend features.
+- `crates/core/` (`soloveyko-core`): the alignment engine. Vocal separation (`separate.rs`), CTC alignment (`ctc.rs`, `aligner.rs`), the pipeline (`pipeline.rs`, `sync.rs`), model catalogue and downloads (`models.rs`), hardware detection (`system.rs`), Spotify lookups and yt-dlp downloads (`remote.rs`), lyrics parsers/ops (`lyrics/`), and batch orchestration (`batch.rs`). Binaries live in `src/bin`.
 - `crates/cli/` (`soloveyko-cli`): headless CLI (`cli.rs`) and stdio MCP server (`mcp.rs`), also embedded into the `soloveyko` desktop binary.
 - `tools/eval/`: alignment scoring against LRCLIB timestamps. `tools/release/`: updater manifest scripts.
 

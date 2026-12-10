@@ -9,6 +9,7 @@ pub mod models;
 pub mod onnx_inline;
 pub mod pipeline;
 pub mod refine;
+pub mod remote;
 pub mod separate;
 pub mod spectrogram;
 pub mod spm;

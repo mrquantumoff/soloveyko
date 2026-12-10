@@ -444,6 +444,21 @@ input[type="radio"] {
   background: var(--bg);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
+  scrollbar-width: none;
+  container-type: inline-size;
+}
+
+/* Labels give way to icons as the window narrows: minor actions first, then the rest. Titles keep the names. */
+@container (max-width: 1360px) {
+  .topbar .label.t1 {
+    display: none;
+  }
+}
+
+@container (max-width: 1010px) {
+  .topbar .label.t2 {
+    display: none;
+  }
 }
 
 .brand {
@@ -881,6 +896,21 @@ input[type="radio"] {
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
+  scrollbar-width: none;
+  container-type: inline-size;
+}
+
+/* Labels give way to icons as the window narrows: minor actions first, then the rest. Titles keep the names. */
+@container (max-width: 1360px) {
+  .topbar .label.t1 {
+    display: none;
+  }
+}
+
+@container (max-width: 1010px) {
+  .topbar .label.t2 {
+    display: none;
+  }
 }
 
 .transport > :not(.spacer) {
@@ -1821,4 +1851,74 @@ button.link:disabled {
   font: 12px/1.45 var(--font-mono);
   overflow-x: auto;
   user-select: text;
+}
+
+.link-input {
+  width: 100%;
+}
+
+.batch-links {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.batch-links .import-text {
+  height: 120px;
+}
+
+.batch-links-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 340px;
+  margin: 12px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.search-result {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 6px;
+  border-color: transparent;
+  background: transparent;
+  text-align: left;
+}
+
+.search-result:hover:not(:disabled),
+.search-result.chosen {
+  background: var(--bg-sunken);
+}
+
+.search-result img,
+.search-result .thumb-blank {
+  flex: none;
+  width: 96px;
+  aspect-ratio: 16 / 9;
+  border-radius: 6px;
+  background: var(--bg-sunken);
+  object-fit: cover;
+}
+
+.search-result-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.search-result-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

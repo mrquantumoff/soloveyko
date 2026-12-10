@@ -117,6 +117,40 @@ export interface AlignProgress {
   progress: number;
 }
 
+/** What a song link points to. */
+export interface Track {
+  title: string;
+  artists: string[];
+  duration: Seconds | null;
+  /** "Artist - Title", safe as a file name. */
+  name: string;
+}
+
+/** A YouTube upload: a search result, or the one picked for a Spotify track. */
+export interface Video {
+  url: string;
+  title: string;
+  channel: string;
+  duration: Seconds;
+  thumbnail: string | null;
+}
+
+export interface RemoteAudio {
+  /** The downloaded file. Pass it to `load_audio` and `align`, then to `release_audio` once done. */
+  path: string;
+  track: Track;
+  /** Set for Spotify links, whose audio comes from the YouTube upload with the same length. */
+  matched: Video | null;
+}
+
+export type FetchStage = "finding" | "downloading";
+
+export interface FetchProgress {
+  stage: FetchStage;
+  /** 0..1 within the stage. */
+  progress: number;
+}
+
 export interface Commands {
   system_info: { args: Record<string, never>; result: SystemInfo };
   list_models: { args: Record<string, never>; result: ModelEntry[] };
@@ -134,6 +168,15 @@ export interface Commands {
   mcp_integrations: { args: Record<string, never>; result: McpIntegrationsStatus };
   set_mcp_integration: { args: { client: McpClientId; enabled: boolean }; result: McpIntegrationsStatus };
   auto_enable_mcp: { args: Record<string, never>; result: AutoEnableMcpResult };
+  /** Title, artists and length behind a Spotify track link or any link yt-dlp reads. */
+  resolve_link: { args: { source: string }; result: Track };
+  /** Up to ten YouTube results, live streams left out. */
+  search_youtube: { args: { query: string }; result: Video[] };
+  /** Downloads a link's audio with yt-dlp (a Spotify link's from the matching YouTube upload). Progress arrives as `fetch-progress` events. */
+  fetch_audio: { args: { source: string }; result: RemoteAudio };
+  cancel_fetch: { args: Record<string, never>; result: void };
+  /** Deletes a song `fetch_audio` downloaded, with its playback copy and spectrogram. Does nothing for the user's own files. */
+  release_audio: { args: { path: string }; result: void };
   /** Null when there is no newer public release, or in builds that can't update themselves. */
   check_update: { args: Record<string, never>; result: UpdateInfo | null };
   /** Downloads and installs the update found by `check_update`, then restarts the app. */
@@ -192,5 +235,6 @@ export interface Events {
   "model-download-done": DownloadDone;
   "align-progress": AlignProgress;
   "align-notice": AlignNotice;
+  "fetch-progress": FetchProgress;
   "update-progress": UpdateProgress;
 }

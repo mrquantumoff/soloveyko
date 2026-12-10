@@ -18,13 +18,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::AppState;
 
-type CmdResult<T> = Result<T, String>;
+pub(crate) type CmdResult<T> = Result<T, String>;
 
-fn err(e: impl std::fmt::Display) -> String {
+pub(crate) fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> CmdResult<T> {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> CmdResult<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(err)?.map_err(|e| format!("{e:#}"))
 }
 
@@ -175,7 +175,7 @@ fn playback_cache_path(app: &AppHandle, source: &Path) -> anyhow::Result<PathBuf
 }
 
 /// A per-source file in the playback cache, keyed by the source's path, size and mtime.
-fn cache_path(app: &AppHandle, source: &Path, extension: &str) -> anyhow::Result<PathBuf> {
+pub(crate) fn cache_path(app: &AppHandle, source: &Path, extension: &str) -> anyhow::Result<PathBuf> {
     use std::hash::{Hash, Hasher};
     let meta = std::fs::metadata(source)?;
     let mut h = std::collections::hash_map::DefaultHasher::new();

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AlignStage } from "../api";
+import type { AlignStage, FetchStage, Track } from "../api";
 import { baseName, call, expandPaths, on, pathExists, pickPaths, readText, writeText } from "../backend";
 import { type BatchPair, kindOf, matchFiles, outputPath } from "../batch";
+import { FETCH_LABEL, splitLinks, withTrackInfo } from "../links";
 import { alignLines, allLines } from "../editor/doc";
 import { editorReducer, initEditor } from "../editor/state";
 import type { LyricsDoc } from "../lyrics/model";
@@ -12,8 +13,9 @@ import { STAGE_LABEL } from "./StatusBar";
 
 type Status =
   | { kind: "waiting" }
-  | { kind: "running"; stage: AlignStage | null; progress: number }
-  | { kind: "done"; output: string; doc: LyricsDoc; timed: number; total: number }
+  | { kind: "running"; stage: AlignStage | FetchStage | null; progress: number }
+  /** `audio` is what Open loads: the file, or for a link the exact upload the TTML was timed against. */
+  | { kind: "done"; output: string; audio: string; doc: LyricsDoc; timed: number; total: number }
   | { kind: "skipped"; reason: string }
   | { kind: "failed"; error: string };
 
@@ -44,8 +46,15 @@ const wordCount = (doc: LyricsDoc, timed: boolean) =>
     .flatMap((l) => [...l.words, ...l.background])
     .filter((w) => !timed || (w.begin !== null && w.end !== null)).length;
 
+/** Songs from links take part in pairing under this made-up file name. */
+const linkFile = (track: Track) => `${track.name}.link`;
+
 export function BatchDialog(p: Props) {
+  /** Audio files and song links. */
   const [audio, setAudio] = useState<string[]>([]);
+  const [links, setLinks] = useState<Record<string, Track>>({});
+  const [pasting, setPasting] = useState<string | null>(null);
+  const [resolving, setResolving] = useState(false);
   const [lyrics, setLyrics] = useState<string[]>([]);
   const [manual, setManual] = useState<Record<string, string | null>>({});
   const [status, setStatus] = useState<Record<string, Status>>({});
@@ -57,20 +66,42 @@ export function BatchDialog(p: Props) {
 
   const rows: BatchPair[] = useMemo(() => {
     const taken = new Set(Object.values(manual));
+    const free = audio.filter((a) => !(a in manual));
     const auto = matchFiles(
-      audio.filter((a) => !(a in manual)),
+      free.map((a) => (links[a] ? linkFile(links[a]) : a)),
       lyrics.filter((l) => !taken.has(l)),
-    );
+    ).map((r, i) => ({ ...r, audio: free[i]! }));
     return audio.map((a) => (a in manual ? { audio: a, lyrics: manual[a] ?? null, guessed: false } : auto.find((r) => r.audio === a)!));
-  }, [audio, lyrics, manual]);
+  }, [audio, lyrics, manual, links]);
   const paired = new Set(rows.map((r) => r.lyrics));
   const unpaired = lyrics.filter((l) => !paired.has(l));
   const todo = rows.filter((r) => r.lyrics && status[r.audio]?.kind !== "done");
+  const blocker = p.blocker ?? (outDir === null && todo.some((r) => links[r.audio]) ? "Choose a folder for the TTML of songs from links" : null);
+  const label = (row: string) => links[row]?.name ?? baseName(row);
+
+  const addLinks = async (text: string) => {
+    setResolving(true);
+    const failed: string[] = [];
+    for (const source of splitLinks(text)) {
+      if (audio.includes(source) || links[source]) continue;
+      try {
+        const track = await call("resolve_link", { source });
+        setLinks((l) => ({ ...l, [source]: track }));
+        setAudio((a) => [...a, source]);
+      } catch (e) {
+        if (/cancel/i.test(String(e))) break;
+        failed.push(`${source}: ${String(e)}`);
+      }
+    }
+    setResolving(false);
+    setPasting(null);
+    if (failed.length) p.onError(`Couldn't add ${failed.join("; ")}`);
+  };
 
   const add = async (paths: string[]) => {
     const { files, failed } = await expandPaths(paths);
     if (failed.length) p.onError(`Couldn't read ${failed.map(baseName).join(", ")}. The app can only open files in your home folder and on mounted drives.`);
-    const merge = (prev: string[], kind: "audio" | "lyrics") => [...new Set([...prev, ...files.filter((f) => kindOf(f) === kind)])].sort((a, b) => baseName(a).localeCompare(baseName(b)));
+    const merge = (prev: string[], kind: "audio" | "lyrics") => [...new Set([...prev, ...files.filter((f) => kindOf(f) === kind)])].sort((a, b) => label(a).localeCompare(label(b)));
     setAudio((prev) => merge(prev, "audio"));
     setLyrics((prev) => merge(prev, "lyrics"));
   };
@@ -83,28 +114,39 @@ export function BatchDialog(p: Props) {
   });
 
   useEffect(() => {
-    const sub = on("align-progress", ({ stage, progress }) => {
+    const show = ({ stage, progress }: { stage: AlignStage | FetchStage; progress: number }) => {
       const row = current.current;
       if (row) setStatus((s) => ({ ...s, [row]: { kind: "running", stage, progress } }));
-    });
-    return () => void sub.then((off) => off());
+    };
+    const subs = [on("align-progress", show), on("fetch-progress", show)];
+    return () => subs.forEach((sub) => void sub.then((off) => off()));
   }, []);
 
+  /** Syncs one song. A song from a link is downloaded first and deleted as soon as it's aligned. */
   const syncOne = async (row: BatchPair & { lyrics: string }): Promise<Status> => {
-    const output = outputPath(row.audio, outDir);
+    const track = links[row.audio];
+    const output = outputPath(track ? linkFile(track) : row.audio, outDir);
     if (!overwrite && (await pathExists(output))) return { kind: "skipped", reason: `${baseName(output)} already exists` };
     const editor = initEditor(parseLyrics(await readText(row.lyrics), p.language, baseName(row.lyrics)));
     const total = wordCount(editor.doc, false);
     if (total === 0) return { kind: "failed", error: "The lyrics file has no words" };
-    const result = await call("align", {
-      request: { audio: row.audio, lines: alignLines(editor.doc, null), alignerId: p.alignerId!, separatorId: p.separatorId, range: null },
-    });
-    if (cancelled.current) throw new Error(CANCELLED);
-    const doc = editorReducer(editor, { type: "applyAligned", result }).doc;
-    const timed = wordCount(doc, true);
-    if (timed === 0) return { kind: "failed", error: "No words could be aligned" };
-    await writeText(output, serializeTtml(doc));
-    return { kind: "done", output, doc, timed, total };
+    const fetched = track ? await call("fetch_audio", { source: row.audio }) : null;
+    const audioPath = fetched?.path ?? row.audio;
+    try {
+      if (cancelled.current) throw new Error(CANCELLED);
+      const result = await call("align", {
+        request: { audio: audioPath, lines: alignLines(editor.doc, null), alignerId: p.alignerId!, separatorId: p.separatorId, range: null },
+      });
+      if (cancelled.current) throw new Error(CANCELLED);
+      const aligned = editorReducer(editor, { type: "applyAligned", result }).doc;
+      const doc = track ? withTrackInfo(aligned, track) : aligned;
+      const timed = wordCount(doc, true);
+      if (timed === 0) return { kind: "failed", error: "No words could be aligned" };
+      await writeText(output, serializeTtml(doc));
+      return { kind: "done", output, audio: fetched?.matched?.url ?? row.audio, doc, timed, total };
+    } finally {
+      if (track) void call("release_audio", { path: audioPath });
+    }
   };
 
   const start = async () => {
@@ -130,6 +172,7 @@ export function BatchDialog(p: Props) {
   const stop = () => {
     cancelled.current = true;
     void call("cancel_align");
+    void call("cancel_fetch");
   };
 
   const close = () => {
@@ -139,6 +182,7 @@ export function BatchDialog(p: Props) {
 
   const clear = () => {
     setAudio([]);
+    setLinks({});
     setLyrics([]);
     setManual({});
     setStatus({});
@@ -160,12 +204,12 @@ export function BatchDialog(p: Props) {
       onClose={close}
       footer={
         <>
-          <span className="batch-summary">{p.blocker ?? (summary.length ? summary.join(" · ") : p.modelsLabel)}</span>
+          <span className="batch-summary">{blocker ?? (summary.length ? summary.join(" · ") : p.modelsLabel)}</span>
           <span className="spacer" />
           {running ? (
             <button onClick={stop}>Stop</button>
           ) : (
-            <button className="primary" onClick={() => void start()} disabled={!!p.blocker || todo.length === 0} title={p.blocker ?? undefined}>
+            <button className="primary" onClick={() => void start()} disabled={!!blocker || todo.length === 0} title={blocker ?? undefined}>
               <Icon name="sync" />
               {todo.length ? `Sync ${todo.length} song${todo.length === 1 ? "" : "s"}` : "Sync"}
             </button>
@@ -174,7 +218,7 @@ export function BatchDialog(p: Props) {
       }
     >
       <div className={`batch-drop${p.dragging ? " over" : ""}`}>
-        <span>Drop audio and lyrics files or folders here. Files are paired by name.</span>
+        <span>Drop audio and lyrics files or folders here, or add song links. Files are paired by name.</span>
         <span className="spacer" />
         <button onClick={() => void pickPaths("folder").then(add)} disabled={running}>
           <Icon name="open" />
@@ -184,12 +228,42 @@ export function BatchDialog(p: Props) {
           <Icon name="plus" />
           Add files…
         </button>
+        <button onClick={() => setPasting("")} disabled={running || pasting !== null} title="Spotify track links or any links yt-dlp reads">
+          <Icon name="download" />
+          Add links…
+        </button>
         {audio.length + lyrics.length > 0 && (
           <button className="ghost" onClick={clear} disabled={running}>
             Clear
           </button>
         )}
       </div>
+
+      {pasting !== null && (
+        <div className="batch-links">
+          <textarea
+            className="import-text"
+            value={pasting}
+            onChange={(e) => setPasting(e.target.value)}
+            placeholder={"https://open.spotify.com/track/…\nhttps://www.youtube.com/watch?v=…"}
+            aria-label="Song links, one per line"
+            disabled={resolving}
+            autoFocus
+            spellCheck={false}
+          />
+          <p className="muted">
+            One link per line. Each song is paired with lyrics by its artist and title, downloaded with yt-dlp when its turn comes, and deleted once
+            it's synced. Spotify songs come from the YouTube upload with the same length.
+          </p>
+          <div className="batch-links-actions">
+            <span className="spacer" />
+            <button onClick={() => (resolving ? void call("cancel_fetch") : setPasting(null))}>Cancel</button>
+            <button className={resolving ? "primary busy" : "primary"} disabled={resolving || splitLinks(pasting).length === 0} onClick={() => void addLinks(pasting)}>
+              Add {splitLinks(pasting).length || ""} link{splitLinks(pasting).length === 1 ? "" : "s"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {rows.length === 0 ? (
         <p className="batch-empty">{lyrics.length ? `${lyrics.length} lyrics files added. Now add the songs' audio.` : "No songs yet."}</p>
@@ -208,12 +282,13 @@ export function BatchDialog(p: Props) {
                 <BatchRow
                   key={row.audio}
                   row={row}
+                  name={label(row.audio)}
                   status={status[row.audio] ?? { kind: "waiting" }}
                   options={lyrics}
                   disabled={running}
                   onLyrics={(l) => setManual((m) => ({ ...m, [row.audio]: l }))}
                   onRemove={() => setAudio((a) => a.filter((x) => x !== row.audio))}
-                  onOpen={(s) => p.onOpen(row.audio, s.output, s.doc)}
+                  onOpen={(s) => p.onOpen(s.audio, s.output, s.doc)}
                 />
               ))}
             </tbody>
@@ -258,6 +333,8 @@ export function BatchDialog(p: Props) {
 
 interface RowProps {
   row: BatchPair;
+  /** The file name, or "Artist - Title" for a link. */
+  name: string;
   status: Status;
   options: string[];
   disabled: boolean;
@@ -266,11 +343,11 @@ interface RowProps {
   onOpen: (status: Extract<Status, { kind: "done" }>) => void;
 }
 
-function BatchRow({ row, status, options, disabled, onLyrics, onRemove, onOpen }: RowProps) {
+function BatchRow({ row, name, status, options, disabled, onLyrics, onRemove, onOpen }: RowProps) {
   return (
     <tr className={`batch-row ${status.kind}`}>
       <td className="batch-file" title={row.audio}>
-        {baseName(row.audio)}
+        {name}
       </td>
       <td>
         <select
@@ -279,7 +356,7 @@ function BatchRow({ row, status, options, disabled, onLyrics, onRemove, onOpen }
           disabled={disabled}
           className={row.guessed ? "guessed" : row.lyrics ? "" : "missing"}
           title={row.guessed ? "Paired by a similar name. Check it's the right song." : (row.lyrics ?? "No lyrics paired")}
-          aria-label={`Lyrics for ${baseName(row.audio)}`}
+          aria-label={`Lyrics for ${name}`}
         >
           <option value="">No lyrics</option>
           {options.map((l) => (
@@ -293,7 +370,7 @@ function BatchRow({ row, status, options, disabled, onLyrics, onRemove, onOpen }
       <td className="batch-status">
         <StatusCell status={status} hasLyrics={row.lyrics !== null} disabled={disabled} onOpen={onOpen} />
         {status.kind !== "running" && (
-          <button className="icon-btn" onClick={onRemove} disabled={disabled} aria-label={`Remove ${baseName(row.audio)}`} title="Remove from the batch">
+          <button className="icon-btn" onClick={onRemove} disabled={disabled} aria-label={`Remove ${name}`} title="Remove from the batch">
             <Icon name="close" />
           </button>
         )}
@@ -309,7 +386,7 @@ function StatusCell({ status, hasLyrics, disabled, onOpen }: { status: Status; h
     case "running":
       return (
         <span className="batch-running">
-          {status.stage ? STAGE_LABEL[status.stage] : "Starting…"}
+          {status.stage === null ? "Starting…" : status.stage in FETCH_LABEL ? FETCH_LABEL[status.stage as FetchStage] : STAGE_LABEL[status.stage as AlignStage]}
           <span className="progress small">
             <span className="progress-bar" style={{ width: `${Math.round(status.progress * 100)}%` }} />
           </span>
