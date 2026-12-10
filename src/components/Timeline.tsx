@@ -40,7 +40,7 @@ interface LineHit extends Box {
 type Drag =
   | ({ kind: "word"; ref: WordRef; mode: WordPart; begin: Seconds; end: Seconds } & Grab)
   /** Moves several words or lines together; `move` turns a time delta into the edit. */
-  | ({ kind: "group"; move: (delta: Seconds, gesture: string) => Action; anchor: Seconds; minBegin: Seconds; applied: Seconds } & Grab)
+  | ({ kind: "group"; move: (total: Seconds, step: Seconds, gesture: string) => Action; anchor: Seconds; minBegin: Seconds; applied: Seconds } & Grab)
   /** A selection box: times across, canvas pixels down. */
   | { kind: "box"; from: Seconds; to: Seconds; top: number; bottom: number; additive: boolean; moved: boolean }
   | { kind: "scrub" }
@@ -53,6 +53,8 @@ type Drag =
  */
 interface Grab {
   gesture: string;
+  /** The document when the drag started; neighbours that give way are drawn from here, and so are snap targets. */
+  doc: LyricsDoc;
   startX: number;
   startT: Seconds;
   moved: boolean;
@@ -527,17 +529,16 @@ export function Timeline(props: Props) {
     return lineHits.current.find((hb) => px >= hb.x && px <= hb.x + hb.w && py >= hb.y && py <= hb.y + hb.h) ?? null;
   };
 
-  const snapCandidates = (ref: WordRef): Seconds[] => {
-    const { doc } = live.current;
+  const snapCandidates = (ref: WordRef, doc: LyricsDoc): Seconds[] => {
     const line = allLines(doc).find((l) => l.id === ref.lineId);
     const own = line ? laneWords(line, ref.lane) : [];
     const neighbours = [own[ref.index - 1], own[ref.index + 1]].flatMap((wd) => (wd ? [wd.begin, wd.end] : []));
     return [...neighbours.filter((t) => t !== null), player.time];
   };
 
-  const grab = (e: React.PointerEvent): Grab => ({ gesture: dragGesture(++gestureCount), startX: e.clientX, startT: timeAt(e.clientX), moved: false, unstuck: false });
+  const grab = (e: React.PointerEvent): Grab => ({ gesture: dragGesture(++gestureCount), doc: live.current.doc, startX: e.clientX, startT: timeAt(e.clientX), moved: false, unstuck: false });
 
-  const startGroup = (e: React.PointerEvent, anchor: Seconds, times: Seconds[], move: (delta: Seconds, gesture: string) => Action) => {
+  const startGroup = (e: React.PointerEvent, anchor: Seconds, times: Seconds[], move: (total: Seconds, step: Seconds, gesture: string) => Action) => {
     drag.current = { kind: "group", move, ...grab(e), anchor, minBegin: Math.min(...times), applied: 0 };
   };
 
@@ -545,7 +546,7 @@ export function Timeline(props: Props) {
     const times = allLines(live.current.doc)
       .filter((l) => lines.includes(l.id))
       .flatMap(wordTimes);
-    startGroup(e, anchor, times, (delta, gesture) => ({ type: "offset", delta, lines, gesture }));
+    startGroup(e, anchor, times, (_, step, gesture) => ({ type: "offset", delta: step, lines, gesture }));
   };
 
   const onWordDown = (e: React.PointerEvent, hit: Hit, mode: WordPart) => {
@@ -566,7 +567,7 @@ export function Timeline(props: Props) {
       if (inWords) {
         const refs = selection.words;
         const times = refs.flatMap((r) => wordAt(doc, r)?.begin ?? []);
-        startGroup(e, word.begin!, times, (delta, gesture) => ({ type: "moveWords", refs, delta, gesture }));
+        startGroup(e, word.begin!, times, (total, _, gesture) => ({ type: "moveWords", refs, delta: total, gesture }));
       } else {
         linesDrag(e, inLines ? selection.lines : [ref.lineId], word.begin!);
       }
@@ -677,14 +678,14 @@ export function Timeline(props: Props) {
       const targets = snapTargets(d, e.shiftKey ? [] : [player.time], [d.anchor], delta);
       const snapped = snapTime(d.anchor + delta, targets, SNAP_PX / ppsRef.current);
       if (snapped !== null) delta = Math.max(-d.minBegin, snapped - d.anchor);
-      if (delta !== d.applied) props.dispatch(d.move(delta - d.applied, d.gesture));
+      if (delta !== d.applied) props.dispatch(d.move(delta, delta - d.applied, d.gesture));
       d.applied = delta;
       return;
     }
     const delta = timeAt(e.clientX) - d.startT;
     const tolerance = SNAP_PX / ppsRef.current;
     const resting = d.mode === "body" ? [d.begin, d.end] : [d[d.mode]];
-    const candidates = snapTargets(d, e.shiftKey ? [] : snapCandidates(d.ref), resting, delta);
+    const candidates = snapTargets(d, e.shiftKey ? [] : snapCandidates(d.ref, d.doc), resting, delta);
     if (d.mode === "body") {
       let begin = d.begin + delta;
       const len = d.end - d.begin;
@@ -742,7 +743,6 @@ export function Timeline(props: Props) {
     drag.current = null;
     hover(e);
     if (d?.kind === "resize") draw();
-    if ((d?.kind === "word" || d?.kind === "group") && d.moved) props.dispatch({ type: "settle", gesture: d.gesture });
     if (d?.kind !== "box") return;
     if (!d.moved) {
       player.seek(d.from);

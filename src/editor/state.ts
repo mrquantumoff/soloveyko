@@ -2,6 +2,7 @@ import type { AlignedLine, WordTime } from "../api";
 import type { Agent, Line, LyricsDoc, Seconds, SongInfo, Word } from "../lyrics/model";
 import { cloneDoc, docTiming, lineBegin, lineEnd, snapOverlaps } from "../lyrics/ops";
 import { lineToText, parseLine } from "../lyrics/plain";
+import { earliestBegin, giveWay, type Span } from "./giveWay";
 import {
   LANES,
   allLines,
@@ -67,6 +68,7 @@ export type Action =
   | { type: "selectStep"; delta: 1 | -1 }
   | { type: "setTime"; ref: WordRef; edge: Edge; time: Seconds; gesture?: string }
   | { type: "moveWord"; ref: WordRef; begin: Seconds; gesture?: string }
+  /** Within a gesture, `delta` is measured from where the gesture started. */
   | { type: "moveWords"; refs: WordRef[]; delta: Seconds; gesture?: string }
   | { type: "nudge"; edge: Edge; delta: Seconds }
   | { type: "tapStart"; from: WordRef | null }
@@ -76,8 +78,6 @@ export type Action =
   | { type: "fillGaps"; maxGap: Seconds }
   | { type: "offset"; delta: Seconds; lines: string[] | null; gesture?: string }
   | { type: "applyAligned"; result: AlignedLine[] }
-  /** Ends a drag: words it left overlapping snap together, folded into the drag's undo step. */
-  | { type: "settle"; gesture: string }
   | { type: "editLine"; lineId: string; text: string }
   | { type: "splitLine"; lineId: string; at: number }
   | { type: "mergeNext"; lineId: string }
@@ -141,9 +141,7 @@ function settled(doc: LyricsDoc): LyricsDoc {
   return syncLineTimes(next) || snapped ? next : doc;
 }
 
-/** Drags snap words together only when they end, so a word passing over its neighbour keeps its length. */
 export const dragGesture = (n: number): string => `drag:${n}`;
-const isDrag = (gesture: string | null): boolean => gesture?.startsWith("drag:") ?? false;
 
 function dedupeLineIds(doc: LyricsDoc): LyricsDoc {
   const ids = allLines(doc).map((l) => l.id);
@@ -182,11 +180,18 @@ const sameConfidence = (a: Confidence, b: Confidence): boolean =>
   Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v);
 
 /** Applies a mutation to copies of doc and confidence; returns the state unchanged when it reports no change. */
-function edit(state: EditorState, mutate: Mutation, gesture: string | null = null): EditorState {
-  const draft = cloneDoc(state.doc);
+/**
+ * The document a gesture started from. Each step of a drag is applied to it afresh, so neighbours a word
+ * pushed come back when it moves away again.
+ */
+const gestureStart = (state: EditorState, gesture: string | null | undefined): LyricsDoc =>
+  gesture && gesture === state.gesture && state.past.length > 0 ? state.past[state.past.length - 1]!.doc : state.doc;
+
+function edit(state: EditorState, mutate: Mutation, gesture: string | null = null, from: LyricsDoc = state.doc): EditorState {
+  const draft = cloneDoc(from);
   const draftConfidence = { ...state.confidence };
   if (mutate(draft, draftConfidence) === false) return state;
-  if (!isDrag(gesture)) snapAll(draft);
+  snapAll(draft);
   syncLineTimes(draft);
   draft.timing = docTiming(draft);
   const doc = shareUnchanged(state.doc, draft);
@@ -213,6 +218,50 @@ function setEdge(word: Word, edge: Edge, time: Seconds): boolean {
   if (word[edge] === next) return false;
   word[edge] = next;
   return true;
+}
+
+/**
+ * Moves one edge of a word; timed neighbours it runs into give way. An untimed word, or one whose
+ * other edge is still unset, just takes the time.
+ */
+function retimeEdge(doc: LyricsDoc, confidence: Confidence, ref: WordRef, edge: Edge, time: Seconds): boolean {
+  const line = findLine(doc, ref.lineId);
+  const words = line ? laneWords(line, ref.lane) : [];
+  const word = words[ref.index];
+  if (!word) return false;
+  delete confidence[refKey(ref)];
+  if (word.begin === null || word.end === null) return setEdge(word, edge, time);
+  const span: Span = { begin: word.begin, end: word.end };
+  const t = edge === "begin" ? Math.max(clampTime(time), earliestBegin(words, ref.index, new Set([ref.index]))) : clampTime(time);
+  if (edge === "begin") span.begin = Math.min(t, span.end);
+  else span.end = Math.max(t, span.begin);
+  return giveWay(words, new Map([[ref.index, span]]));
+}
+
+/** Shifts words by `delta`, each lane's untouched neighbours giving way. */
+function moveWords(doc: LyricsDoc, confidence: Confidence, refs: WordRef[], delta: Seconds): boolean {
+  const lanes = new Map<string, { words: Word[]; moving: Set<number> }>();
+  for (const ref of refs) {
+    const line = findLine(doc, ref.lineId);
+    const word = line ? laneWords(line, ref.lane)[ref.index] : undefined;
+    if (!line || !word || word.begin === null || word.end === null) continue;
+    const key = `${ref.lineId}/${ref.lane}`;
+    const lane = lanes.get(key) ?? { words: laneWords(line, ref.lane), moving: new Set<number>() };
+    lane.moving.add(ref.index);
+    lanes.set(key, lane);
+    delete confidence[refKey(ref)];
+  }
+  let by = delta;
+  for (const { words, moving } of lanes.values()) {
+    for (const i of moving) by = Math.max(by, earliestBegin(words, i, moving) - words[i]!.begin!);
+  }
+  if (by === 0) return false;
+  let changed = false;
+  for (const { words, moving } of lanes.values()) {
+    const moved = new Map([...moving].map((i): [number, Span] => [i, { begin: words[i]!.begin! + by, end: words[i]!.end! + by }]));
+    changed = giveWay(words, moved) || changed;
+  }
+  return changed;
 }
 
 /** Pulls a line's confidences out of the map as per-lane arrays aligned with its words. */
@@ -371,45 +420,27 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
     case "setTime":
       return edit(
         state,
-        (doc, confidence) => {
-          const word = wordAt(doc, action.ref);
-          delete confidence[refKey(action.ref)];
-          return word ? setEdge(word, action.edge, action.time) : false;
-        },
+        (doc, confidence) => retimeEdge(doc, confidence, action.ref, action.edge, action.time),
         action.gesture ?? null,
+        gestureStart(state, action.gesture),
       );
-    case "moveWord":
+    case "moveWord": {
+      const from = gestureStart(state, action.gesture);
+      const word = wordAt(from, action.ref);
+      if (!word || word.begin === null) return state;
       return edit(
         state,
-        (doc, confidence) => {
-          const word = wordAt(doc, action.ref);
-          if (!word || word.begin === null || word.end === null) return false;
-          delete confidence[refKey(action.ref)];
-          const begin = clampTime(action.begin);
-          if (begin === word.begin) return false;
-          word.end = clampTime(begin + (word.end - word.begin));
-          word.begin = begin;
-        },
+        (doc, confidence) => moveWords(doc, confidence, [action.ref], action.begin - word.begin!),
         action.gesture ?? null,
+        from,
       );
+    }
     case "moveWords":
       return edit(
         state,
-        (doc, confidence) => {
-          const words = action.refs.flatMap((ref) => {
-            const word = wordAt(doc, ref);
-            return word && word.begin !== null && word.end !== null ? [{ ref, word }] : [];
-          });
-          if (words.length === 0) return false;
-          const delta = Math.max(action.delta, -Math.min(...words.map((w) => w.word.begin!)));
-          if (delta === 0) return false;
-          for (const { ref, word } of words) {
-            word.begin = shift(word.begin, delta);
-            word.end = shift(word.end, delta);
-            delete confidence[refKey(ref)];
-          }
-        },
+        (doc, confidence) => moveWords(doc, confidence, action.refs, action.delta),
         action.gesture ?? null,
+        gestureStart(state, action.gesture),
       );
     case "nudge": {
       const ref = state.selection.word;
@@ -417,11 +448,9 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
       return edit(
         state,
         (doc, confidence) => {
-          const word = wordAt(doc, ref);
-          const value = word?.[action.edge];
-          if (!word || value === null || value === undefined) return false;
-          delete confidence[refKey(ref)];
-          return setEdge(word, action.edge, value + action.delta);
+          const value = wordAt(doc, ref)?.[action.edge];
+          if (value === null || value === undefined) return false;
+          return retimeEdge(doc, confidence, ref, action.edge, value + action.delta);
         },
         `nudge:${action.edge}:${refKey(ref)}`,
       );
@@ -484,8 +513,6 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
         }
         return changed;
       });
-    case "settle":
-      return edit(state, snapAll, action.gesture);
     case "editLine":
       return edit(state, (doc, confidence) => {
         const line = findLine(doc, action.lineId);

@@ -15,6 +15,7 @@ Words the model was unsure of are flagged on the timeline.
 - **Words.** Drag a word to move it. A drag starts once the pointer moves a few pixels, so clicking a word never retimes it. Drag a word's end, or just past the end of a narrow word, to stretch it. Nudge the selected word with `[` and `]`.
 - **Selections.** Drag across empty timeline to box-select words. Shift or Ctrl adds to the selection, and Ctrl-click toggles one word. Drag any selected word to move them all.
 - **Lines.** A bar above each line spans its first word's start to its last word's end. Drag it to move the line, or Ctrl/Shift-click bars to select several lines and drag them together. Alt-drag a word to move its whole line. Lines can also be tap-synced or re-aligned on their own.
+- **Neighbours give way.** A word you drag, stretch or nudge keeps the time you give it. A word it runs into shrinks, then gets pushed along, and comes back if you drag away again within the same drag. Words never overlap or pass each other.
 - **Snapping.** Words snap to their neighbours and the playhead, not to where the drag started. Hold Shift to turn snapping off.
 - **Overlaps.** Lines that overlap, such as a second singer starting before the first finishes, split their rows in two and light up together in the preview.
 - **Playback.** Click the ruler or empty timeline to seek. For fast passages, pick a slower speed or a lower volume next to the clock. **Spectrogram** swaps the waveform for a spectrogram, which shows where each syllable starts.

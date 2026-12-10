@@ -98,9 +98,13 @@ describe("timing edits", () => {
       [12, 12],
       [12, 12],
     ]);
-    const neg = run(base(), { type: "setTime", ref: main("L1", 0), edge: "begin", time: -5 }, { type: "moveWord", ref: main("L1", 2), begin: -3 });
+    const neg = run(base(), { type: "setTime", ref: main("L1", 0), edge: "begin", time: -5 });
     expect(times(neg, "L1")[0]).toEqual([0, 11]);
-    expect(times(neg, "L1")[2]).toEqual([0, 1]);
+    expect(times(run(neg, { type: "moveWord", ref: main("L1", 2), begin: -3 }), "L1")).toEqual([
+      [0, 0.05],
+      [0.05, 0.1],
+      [0.1, 1.1],
+    ]);
   });
 
   it("folds one drag gesture into a single undo step", () => {
@@ -343,20 +347,23 @@ describe("selected words and line spans", () => {
     const refs = [main("L1", 1), main("L2", 0)];
     let s = run(initEditor(timed("a b c\nd e", [1, 5])), { type: "selectWords", words: refs, lines: ["L1", "L2"] });
     expect(s.selection.words).toEqual(refs);
-    s = run(s, { type: "moveWords", refs, delta: 0.5, gesture: dragGesture(1) }, { type: "moveWords", refs, delta: 0.25, gesture: dragGesture(1) });
+    s = run(s, { type: "moveWords", refs, delta: 0.5, gesture: dragGesture(1) }, { type: "moveWords", refs, delta: 0.75, gesture: dragGesture(1) });
     expect(times(s, "L1")).toEqual([
       [1, 2],
       [2.75, 3.75],
-      [3, 4],
+      [3.75, 4],
     ]);
     expect(times(s, "L2")).toEqual([
       [5.75, 6.75],
-      [6, 7],
+      [6.75, 7],
     ]);
     expect(lineSpan(s, "L2")).toEqual([5.75, 7]);
     expect(times(run(s, { type: "undo" }), "L2")[0]).toEqual([5, 6]);
     s = run(s, { type: "moveWords", refs, delta: -100 });
-    expect(times(s, "L1")[1]).toEqual([0, 1]);
+    expect(times(s, "L1").slice(0, 2)).toEqual([
+      [0, 0.05],
+      [0.05, 1.05],
+    ]);
   });
 
   it("keeps the word selection when a selected word is grabbed", () => {
@@ -391,12 +398,46 @@ describe("overlapping words", () => {
     expect(times(s, "L1", "background")).toEqual([[0.2, 0.9], [0.9, 1.2]]);
   });
 
-  it("pass over each other during a drag and snap when it ends, in one undo step", () => {
+});
+
+describe("neighbours give way", () => {
+  const abc = () => initEditor(timed("a b c", [0]));
+
+  it("to a dragged word, which keeps its length, in one undo step", () => {
     const gesture = dragGesture(1);
-    let s = run(initEditor(timed("a b c", [0])), { type: "moveWord", ref: main("L1", 2), begin: 1.4, gesture });
-    expect(times(s, "L1")[2]).toEqual([1.4, 2.4]);
-    s = run(s, { type: "moveWord", ref: main("L1", 2), begin: 1.5, gesture }, { type: "settle", gesture });
-    expect(times(s, "L1")).toEqual([[0, 1], [1, 2], [2, 2.5]]);
+    let s = run(abc(), { type: "moveWord", ref: main("L1", 2), begin: 1.4, gesture });
+    expect(times(s, "L1")).toEqual([[0, 1], [1, 1.4], [1.4, 2.4]]);
+    s = run(s, { type: "moveWord", ref: main("L1", 2), begin: 1.5, gesture });
+    expect(times(s, "L1")).toEqual([[0, 1], [1, 1.5], [1.5, 2.5]]);
+    expect(s.past).toHaveLength(1);
     expect(times(run(s, { type: "undo" }), "L1")).toEqual([[0, 1], [1, 2], [2, 3]]);
+  });
+
+  it("and come back when the drag moves away again", () => {
+    const gesture = dragGesture(2);
+    const s = run(abc(), { type: "moveWord", ref: main("L1", 2), begin: 1.2, gesture }, { type: "moveWord", ref: main("L1", 2), begin: 2.3, gesture });
+    expect(times(s, "L1")).toEqual([[0, 1], [1, 2], [2.3, 3.3]]);
+  });
+
+  it("by shrinking to the floor, then being pushed along, never passed", () => {
+    const right = run(abc(), { type: "moveWord", ref: main("L1", 0), begin: 2.5, gesture: dragGesture(3) });
+    expect(times(right, "L1")).toEqual([[2.5, 3.5], [3.5, 3.55], [3.55, 3.6]]);
+  });
+
+  it("when a word's start is stretched back into the previous word", () => {
+    const dragged = run(abc(), { type: "setTime", ref: main("L1", 1), edge: "begin", time: 0.6, gesture: dragGesture(4) });
+    expect(times(dragged, "L1")).toEqual([[0, 0.6], [0.6, 2], [2, 3]]);
+    const typed = run(abc(), { type: "setTime", ref: main("L1", 1), edge: "begin", time: 0.6 });
+    expect(times(typed, "L1")).toEqual([[0, 0.6], [0.6, 2], [2, 3]]);
+  });
+
+  it("when the keyboard nudges a start earlier", () => {
+    const s = run(abc(), { type: "select", word: main("L1", 1) }, { type: "nudge", edge: "begin", delta: -0.1 }, { type: "nudge", edge: "begin", delta: -0.1 });
+    expect(times(s, "L1")).toEqual([[0, 0.8], [0.8, 2], [2, 3]]);
+  });
+
+  it("to selected words dragged together", () => {
+    const s = run(abc(), { type: "moveWords", refs: [main("L1", 0), main("L1", 1)], delta: 0.5, gesture: dragGesture(5) });
+    expect(times(s, "L1")).toEqual([[0.5, 1.5], [1.5, 2.5], [2.5, 3]]);
   });
 });
