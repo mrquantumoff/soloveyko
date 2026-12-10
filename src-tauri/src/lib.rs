@@ -47,6 +47,7 @@ pub fn run(launch_paths: Vec<String>) {
             commands::cancel_align,
             commands::take_launch_paths,
             remote::resolve_link,
+            remote::search_youtube,
             remote::fetch_audio,
             remote::cancel_fetch,
             remote::release_audio,

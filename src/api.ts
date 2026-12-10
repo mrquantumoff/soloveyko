@@ -126,20 +126,21 @@ export interface Track {
   name: string;
 }
 
-/** The YouTube upload picked for a Spotify track: the same length within a few seconds, not a live or other version. */
-export interface TrackMatch {
+/** A YouTube upload: a search result, or the one picked for a Spotify track. */
+export interface Video {
   url: string;
   title: string;
   channel: string;
   duration: Seconds;
+  thumbnail: string | null;
 }
 
 export interface RemoteAudio {
   /** The downloaded file. Pass it to `load_audio` and `align`, then to `release_audio` once done. */
   path: string;
   track: Track;
-  /** Set for Spotify links, whose audio comes from YouTube. */
-  matched: TrackMatch | null;
+  /** Set for Spotify links, whose audio comes from the YouTube upload with the same length. */
+  matched: Video | null;
 }
 
 export type FetchStage = "finding" | "downloading";
@@ -166,6 +167,8 @@ export interface Commands {
   take_launch_paths: { args: Record<string, never>; result: string[] };
   /** Title, artists and length behind a Spotify track link or any link yt-dlp reads. */
   resolve_link: { args: { source: string }; result: Track };
+  /** Up to ten YouTube results, live streams left out. */
+  search_youtube: { args: { query: string }; result: Video[] };
   /** Downloads a link's audio with yt-dlp (a Spotify link's from the matching YouTube upload). Progress arrives as `fetch-progress` events. */
   fetch_audio: { args: { source: string }; result: RemoteAudio };
   cancel_fetch: { args: Record<string, never>; result: void };

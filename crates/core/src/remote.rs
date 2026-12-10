@@ -67,14 +67,15 @@ impl Track {
     }
 }
 
-/// The YouTube upload picked for a Spotify track.
+/// A YouTube upload: a search result, or the one picked for a Spotify track.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Match {
+pub struct Video {
     pub url: String,
     pub title: String,
     pub channel: String,
     pub duration: f64,
+    pub thumbnail: Option<String>,
 }
 
 /// Looks up the title, artists and length a link points to.
@@ -164,25 +165,35 @@ const OTHER_VERSIONS: &[&str] = &["live", "cover", "remix", "instrumental", "kar
 
 /// Finds the YouTube upload of `track`: the same length within a few seconds, not a live or other version,
 /// preferring YouTube's auto-generated "Topic" uploads of the album audio, then the artist's own channel.
-pub fn find_match(track: &Track, cancel: &AtomicBool) -> Result<Match> {
+pub fn find_match(track: &Track, cancel: &AtomicBool) -> Result<Video> {
     let duration = track.duration.context("The track's length is unknown, so its upload can't be checked")?;
-    let query = format!("ytsearch{SEARCH_RESULTS}:{} - {}", track.artists.join(" "), track.title);
-    let out = ytdlp(&["-J", "--flat-playlist", "--", &query], cancel, &mut |_| {})?;
-    let results: Value = serde_json::from_str(out.trim()).context("yt-dlp printed something other than JSON")?;
-    let candidates = results["entries"].as_array().into_iter().flatten().filter_map(|e| {
-        Some(Match {
-            url: e["url"].as_str().or(e["webpage_url"].as_str())?.to_string(),
-            title: e["title"].as_str()?.to_string(),
-            channel: e["channel"].as_str().or(e["uploader"].as_str()).unwrap_or("").to_string(),
-            duration: e["duration"].as_f64()?,
-        })
-    });
-    pick_match(track, duration, candidates).ok_or_else(|| {
+    let candidates = search(&format!("{} - {}", track.artists.join(" "), track.title), cancel)?;
+    pick_match(track, duration, candidates.into_iter()).ok_or_else(|| {
         anyhow!("No YouTube upload of {} is {} long. Paste a YouTube link to the right version instead.", track.name, clock(duration))
     })
 }
 
-fn pick_match(track: &Track, duration: f64, candidates: impl Iterator<Item = Match>) -> Option<Match> {
+/// Searches YouTube, skipping live streams and other results without a length.
+pub fn search(query: &str, cancel: &AtomicBool) -> Result<Vec<Video>> {
+    let query = format!("ytsearch{SEARCH_RESULTS}:{}", query.trim());
+    let out = ytdlp(&["-J", "--flat-playlist", "--", &query], cancel, &mut |_| {})?;
+    let results: Value = serde_json::from_str(out.trim()).context("yt-dlp printed something other than JSON")?;
+    Ok(results["entries"].as_array().into_iter().flatten().filter_map(video).collect())
+}
+
+fn video(e: &Value) -> Option<Video> {
+    let thumbnails = e["thumbnails"].as_array().into_iter().flatten();
+    let thumbnail = thumbnails.filter_map(|t| Some((t["width"].as_u64().unwrap_or(0), t["url"].as_str()?))).min_by_key(|(w, _)| if *w >= 240 { *w } else { u64::MAX - 1 - w });
+    Some(Video {
+        url: e["url"].as_str().or(e["webpage_url"].as_str())?.to_string(),
+        title: e["title"].as_str()?.to_string(),
+        channel: e["channel"].as_str().or(e["uploader"].as_str()).unwrap_or("").to_string(),
+        duration: e["duration"].as_f64()?,
+        thumbnail: thumbnail.map(|(_, url)| url.to_string()),
+    })
+}
+
+fn pick_match(track: &Track, duration: f64, candidates: impl Iterator<Item = Video>) -> Option<Video> {
     let wanted = track.title.to_lowercase();
     let artists: Vec<String> = track.artists.iter().map(|a| a.to_lowercase()).collect();
     candidates
@@ -194,7 +205,7 @@ fn pick_match(track: &Track, duration: f64, candidates: impl Iterator<Item = Mat
         .min_by(|a, b| rank(a, &artists).cmp(&rank(b, &artists)).then((a.duration - duration).abs().total_cmp(&(b.duration - duration).abs())))
 }
 
-fn rank(c: &Match, artists: &[String]) -> u8 {
+fn rank(c: &Video, artists: &[String]) -> u8 {
     let channel = c.channel.to_lowercase();
     if channel.ends_with(" - topic") {
         0
@@ -366,14 +377,14 @@ mod tests {
         assert_eq!(t.name, "Rick Astley - Never Gonna Give You Up");
     }
 
-    fn candidate(title: &str, channel: &str, duration: f64) -> Match {
-        Match { url: format!("https://youtu.be/{title}"), title: title.into(), channel: channel.into(), duration }
+    fn candidate(title: &str, channel: &str, duration: f64) -> Video {
+        Video { url: format!("https://youtu.be/{title}"), title: title.into(), channel: channel.into(), duration, thumbnail: None }
     }
 
     #[test]
     fn picks_the_album_upload() {
         let track = Track::new("Song".into(), vec!["Artist".into()], Some(200.0));
-        let pick = |cands: Vec<Match>| pick_match(&track, 200.0, cands.into_iter()).map(|m| m.title);
+        let pick = |cands: Vec<Video>| pick_match(&track, 200.0, cands.into_iter()).map(|m| m.title);
         assert_eq!(
             pick(vec![candidate("Song (Official Video)", "Artist", 230.0), candidate("Song", "Fan", 200.5), candidate("Song", "Artist - Topic", 201.0)]),
             Some("Song".into())
@@ -387,6 +398,18 @@ mod tests {
     fn strips_upload_tags() {
         assert_eq!(strip_tags("Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)"), "Rick Astley - Never Gonna Give You Up");
         assert_eq!(strip_tags("Song (feat. Someone) [Official Lyric Video]"), "Song (feat. Someone)");
+    }
+
+    #[test]
+    fn reads_search_results() {
+        let entry: Value = serde_json::from_str(
+            r#"{"url":"https://www.youtube.com/watch?v=a","title":"Song","channel":"Artist","duration":200,
+                "thumbnails":[{"url":"small","width":168},{"url":"medium","width":360},{"url":"large","width":720}]}"#,
+        )
+        .unwrap();
+        let v = video(&entry).unwrap();
+        assert_eq!((v.channel.as_str(), v.duration, v.thumbnail.as_deref()), ("Artist", 200.0, Some("medium")));
+        assert!(video(&serde_json::json!({"url": "u", "title": "Live now"})).is_none());
     }
 
     #[test]

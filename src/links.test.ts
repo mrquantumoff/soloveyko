@@ -14,7 +14,7 @@ describe("links", () => {
   });
 
   it("describes the YouTube stand-in for a Spotify track", () => {
-    const matched = { url: "u", title: "Song (Official Audio)", channel: "Artist - Topic", duration: 201.2 };
+    const matched = { url: "u", title: "Song (Official Audio)", channel: "Artist - Topic", duration: 201.2, thumbnail: null };
     expect(matchNote({ path: "p", track, matched })).toBe("Using “Song (Official Audio)” from Artist - Topic, 1.2 s longer than on Spotify.");
     expect(matchNote({ path: "p", track, matched: null })).toBeNull();
   });

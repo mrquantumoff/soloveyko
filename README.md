@@ -52,7 +52,7 @@ Run `soloveyko mcp` (or `soloveyko-cli mcp`) over stdio to expose tools (`system
 
 ## Songs from links
 
-**Open link…** downloads a song instead of opening a file. It takes a Spotify track link or any link [yt-dlp](https://github.com/yt-dlp/yt-dlp) can download. You need yt-dlp installed; ffmpeg isn't needed.
+**Open link…** downloads a song instead of opening a file. It takes a Spotify track link or any link [yt-dlp](https://github.com/yt-dlp/yt-dlp) can download. Type an artist and title instead to search YouTube and pick a result. You need yt-dlp installed; ffmpeg isn't needed.
 
 Spotify doesn't let apps download its audio. For a Spotify link, the app reads the track's title, artists and length from Spotify, then picks a YouTube upload of the same length (within 3 seconds) that isn't a live, remix or other version. Among those it prefers YouTube's "Topic" uploads of the album audio, then the artist's own channel, then the closest length. YouTube search rarely returns Topic uploads, so the pick is often a lyric video or the artist's audio upload. The TTML is timed against that upload, so a different edit, such as a music video with an intro, would be wrong for the released song. The app shows which upload it picked. If nothing matches, it says so, and you can paste the right YouTube link instead. The title and artists fill in the song info when it's empty.
 

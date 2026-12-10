@@ -57,40 +57,42 @@ export function TopBar(p: Props) {
     <header className="topbar">
       <div className="brand">
         <img src="/favicon.svg" alt="" />
-        Soloveyko
+        <span className="label t1">Soloveyko</span>
       </div>
       <div className="group">
         <button onClick={p.onNew} title="New document">
           <Icon name="file" />
-          New
+          <span className="label t1">New</span>
         </button>
         <button onClick={p.onOpenAudio} title="Open audio (mp3, flac, m4a, ogg, opus, wav)">
           <Icon name="audio" />
-          Open audio
+          <span className="label t2">Open audio</span>
         </button>
         <button onClick={p.onOpenLink} title="Download a song from a Spotify track link or any link yt-dlp reads">
           <Icon name="download" />
-          Open link…
+          <span className="label t2">Open link…</span>
         </button>
         <button onClick={p.onImport} title="Paste or open plain lyrics, LRC or TTML">
           <Icon name="lyrics" />
-          Import lyrics
+          <span className="label t2">Import lyrics</span>
         </button>
         <button onClick={p.onOpenTtml} title="Open a TTML file">
           <Icon name="open" />
-          Open TTML
+          <span className="label t1">Open TTML</span>
         </button>
         <span className="divider" />
         <button onClick={p.onSave} title="Save (Ctrl+S)">
           <Icon name="save" />
-          Save
+          <span className="label t1">Save</span>
         </button>
         <button onClick={p.onExport} title="Save as a new TTML file">
-          Export…
+          <Icon name="export" />
+          <span className="label t1">Export…</span>
         </button>
         <span className="divider" />
         <button onClick={p.onSongInfo} title="Title, artists, album, ISRC, songwriters and singer names">
-          Song info…
+          <Icon name="info" />
+          <span className="label t1">Song info…</span>
         </button>
       </div>
       <span className="spacer" />
@@ -106,12 +108,12 @@ export function TopBar(p: Props) {
         {p.onBatch && (
           <button onClick={p.onBatch} title="Sync many songs at once: pick or drop folders of audio and lyrics">
             <Icon name="sync" />
-            Batch…
+            <span className="label t2">Batch…</span>
           </button>
         )}
         <button onClick={p.onModels} title="Choose and download models">
           <Icon name="chip" />
-          Models
+          <span className="label t2">Models</span>
         </button>
         <button className={p.aligning ? "primary busy" : "primary"} onClick={p.onSync} disabled={p.aligning} title={p.syncHint}>
           <Icon name="sync" />

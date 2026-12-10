@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use soloveyko_core::remote::{self, Link, Match, Track};
+use soloveyko_core::remote::{self, Link, Track, Video};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::AppState;
@@ -83,7 +83,7 @@ pub struct RemoteAudio {
     path: String,
     track: Track,
     /// The YouTube upload picked for a Spotify link; null for other links.
-    matched: Option<Match>,
+    matched: Option<Video>,
 }
 
 fn parse(source: &str) -> CmdResult<Link> {
@@ -96,6 +96,13 @@ pub async fn resolve_link(state: State<'_, AppState>, source: String) -> CmdResu
     state.fetch_cancel.store(false, Ordering::Relaxed);
     let cancel = state.fetch_cancel.clone();
     blocking(move || remote::resolve(&link, &cancel)).await
+}
+
+#[tauri::command]
+pub async fn search_youtube(state: State<'_, AppState>, query: String) -> CmdResult<Vec<Video>> {
+    state.fetch_cancel.store(false, Ordering::Relaxed);
+    let cancel = state.fetch_cancel.clone();
+    blocking(move || remote::search(&query, &cancel)).await
 }
 
 /// Downloads the song behind a link. Progress arrives as `fetch-progress` events.

@@ -251,6 +251,16 @@ const handlers: Handler = {
   cancel_align: async () => cancelAlign?.(),
   take_launch_paths: async () => [],
   resolve_link: async ({ source }) => mockTrack(source),
+  search_youtube: async ({ query }) => {
+    await sleep(300);
+    return ["Official Audio", "Lyrics", "Live"].map((tag, i) => ({
+      url: `https://www.youtube.com/watch?v=mock${i}`,
+      title: `${query} (${tag})`,
+      channel: i === 0 ? "Demo Artist - Topic" : "Somebody",
+      duration: DEMO_SECONDS + i * 7,
+      thumbnail: null,
+    }));
+  },
   fetch_audio: async ({ source }) => {
     const track = mockTrack(source);
     let cancelled = false;
@@ -270,7 +280,7 @@ const handlers: Handler = {
     return {
       path: DEMO_AUDIO,
       track,
-      matched: spotify ? { url: "https://www.youtube.com/watch?v=demo", title: `${track.name} (Official Audio)`, channel: `${track.artists[0]} - Topic`, duration: DEMO_SECONDS } : null,
+      matched: spotify ? { url: "https://www.youtube.com/watch?v=demo", title: `${track.name} (Official Audio)`, channel: `${track.artists[0]} - Topic`, duration: DEMO_SECONDS, thumbnail: null } : null,
     };
   },
   cancel_fetch: async () => cancelFetch?.(),

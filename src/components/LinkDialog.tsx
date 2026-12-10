@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FetchProgress, RemoteAudio } from "../api";
+import type { FetchProgress, RemoteAudio, Video } from "../api";
 import { call, on } from "../backend";
 import { FETCH_LABEL, isLink } from "../links";
 import { Icon, Modal } from "../ui";
@@ -12,25 +12,48 @@ interface Props {
   onError: (message: string) => void;
 }
 
+const minutes = (t: number) => `${Math.floor(t / 60)}:${String(Math.round(t % 60)).padStart(2, "0")}`;
+
+type Busy = { kind: "searching" } | { kind: "fetching"; source: string; progress: FetchProgress | null } | null;
+
 export function LinkDialog({ initial, onFetched, onClose, onError }: Props) {
-  const [link, setLink] = useState(initial ?? "");
-  const [progress, setProgress] = useState<FetchProgress | "starting" | null>(null);
+  const [text, setText] = useState(initial ?? "");
+  const [results, setResults] = useState<Video[] | null>(null);
+  const [busy, setBusy] = useState<Busy>(null);
   const started = useRef(false);
+  const query = text.trim();
+  const link = isLink(query);
 
   useEffect(() => {
-    const sub = on("fetch-progress", (p) => setProgress((running) => (running === null ? null : p)));
+    const sub = on("fetch-progress", (progress) => setBusy((b) => (b?.kind === "fetching" ? { ...b, progress } : b)));
     return () => void sub.then((off) => off());
   }, []);
 
   const fetch = async (source: string) => {
-    setProgress("starting");
+    setBusy({ kind: "fetching", source, progress: null });
     try {
       await onFetched(await call("fetch_audio", { source }));
       onClose();
     } catch (e) {
       if (!/cancel/i.test(String(e))) onError(String(e));
-      setProgress(null);
+      setBusy(null);
     }
+  };
+
+  const search = async () => {
+    setBusy({ kind: "searching" });
+    try {
+      setResults(await call("search_youtube", { query }));
+    } catch (e) {
+      if (!/cancel/i.test(String(e))) onError(String(e));
+    }
+    setBusy(null);
+  };
+
+  const submit = () => {
+    if (!query || busy) return;
+    if (link) void fetch(query);
+    else void search();
   };
 
   useEffect(() => {
@@ -41,48 +64,76 @@ export function LinkDialog({ initial, onFetched, onClose, onError }: Props) {
   });
 
   const cancel = () => {
-    if (progress) void call("cancel_fetch");
+    if (busy) void call("cancel_fetch");
     onClose();
   };
 
+  const progress = busy?.kind === "fetching" ? busy.progress : null;
   return (
     <Modal
       title="Open a song from a link"
       onClose={cancel}
       footer={
         <>
-          {progress && (
+          {busy && (
             <span className="align-status">
-              <span>{progress === "starting" ? "Starting…" : FETCH_LABEL[progress.stage]}</span>
-              <span className="progress small">
-                <span className="progress-bar" style={{ width: `${progress === "starting" ? 0 : progress.progress * 100}%` }} />
-              </span>
+              <span>{busy.kind === "searching" ? "Searching YouTube…" : progress ? FETCH_LABEL[progress.stage] : "Starting…"}</span>
+              {busy.kind === "fetching" && (
+                <span className="progress small">
+                  <span className="progress-bar" style={{ width: `${(progress?.progress ?? 0) * 100}%` }} />
+                </span>
+              )}
             </span>
           )}
           <span className="spacer" />
           <button onClick={cancel}>Cancel</button>
-          <button className="primary" disabled={!isLink(link) || progress !== null} onClick={() => void fetch(link.trim())}>
-            <Icon name="download" />
-            Open
+          <button className="primary" disabled={!query || busy !== null} onClick={submit}>
+            <Icon name={link || !query ? "download" : "search"} />
+            {link || !query ? "Open" : "Search"}
           </button>
         </>
       }
     >
       <p className="muted">
-        Paste a Spotify track link, or a YouTube or other link that yt-dlp can download. For Spotify, the app finds the YouTube upload with the same
-        length. The download is deleted when you open other audio or close the app.
+        Paste a Spotify track link or any link yt-dlp can download, or type a song to search YouTube. For Spotify, the app finds the YouTube upload with
+        the same length. The download is deleted when you open other audio or close the app.
       </p>
       <input
         className="link-input"
-        value={link}
-        onChange={(e) => setLink(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && isLink(link) && progress === null && void fetch(link.trim())}
-        placeholder="https://open.spotify.com/track/…"
-        aria-label="Song link"
-        disabled={progress !== null}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && submit()}
+        placeholder="Spotify or YouTube link, or artist and title"
+        aria-label="Song link or search"
+        disabled={busy !== null}
         autoFocus
         spellCheck={false}
       />
+      {results !== null &&
+        (results.length === 0 ? (
+          <p className="muted">YouTube found nothing for that.</p>
+        ) : (
+          <ul className="search-results" aria-label="YouTube results">
+            {results.map((v) => (
+              <li key={v.url}>
+                <button
+                  className={busy?.kind === "fetching" && busy.source === v.url ? "search-result chosen" : "search-result"}
+                  disabled={busy !== null}
+                  onClick={() => void fetch(v.url)}
+                  title={v.url}
+                >
+                  {v.thumbnail ? <img src={v.thumbnail} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="thumb-blank" />}
+                  <span className="search-result-text">
+                    <span className="search-result-title">{v.title}</span>
+                    <span className="muted">
+                      {v.channel || "YouTube"} · {minutes(v.duration)}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ))}
     </Modal>
   );
 }
