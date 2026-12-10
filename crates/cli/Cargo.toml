@@ -12,9 +12,11 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+dirs = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 soloveyko-core = { path = "../core" }
+toml_edit = "0.25"
 
 [features]
 webgpu = ["soloveyko-core/webgpu"]

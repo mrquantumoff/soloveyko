@@ -48,6 +48,7 @@ interface Props {
   onSync: () => void;
   onBatch: (() => void) | null;
   onModels: () => void;
+  onSettings: () => void;
 }
 
 export function TopBar(p: Props) {
@@ -107,6 +108,10 @@ export function TopBar(p: Props) {
         <button onClick={p.onModels} title="Choose and download models">
           <Icon name="chip" />
           Models
+        </button>
+        <button onClick={p.onSettings} title="Settings and AI agent (MCP) integrations">
+          <Icon name="settings" />
+          Settings
         </button>
         <button className={p.aligning ? "primary busy" : "primary"} onClick={p.onSync} disabled={p.aligning} title={p.syncHint}>
           <Icon name="sync" />

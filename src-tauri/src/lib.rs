@@ -42,6 +42,9 @@ pub fn run(launch_paths: Vec<String>) {
             commands::align,
             commands::cancel_align,
             commands::take_launch_paths,
+            commands::mcp_integrations,
+            commands::set_mcp_integration,
+            commands::auto_enable_mcp,
             updates::check_update,
             updates::install_update,
         ])

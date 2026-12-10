@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+use soloveyko_cli::integrations::{self, AutoEnableMcpResult, McpClientId, McpIntegrationsStatus};
 use soloveyko_core::aligner::WordTime;
 use soloveyko_core::sync::{self, LineText};
 use soloveyko_core::audio::Audio;
@@ -333,4 +334,19 @@ pub fn cancel_align(state: State<AppState>) {
 #[tauri::command]
 pub fn take_launch_paths(state: State<AppState>) -> Vec<String> {
     std::mem::take(&mut *state.launch_paths.lock().unwrap())
+}
+
+#[tauri::command]
+pub fn mcp_integrations() -> CmdResult<McpIntegrationsStatus> {
+    integrations::status().map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn set_mcp_integration(client: McpClientId, enabled: bool) -> CmdResult<McpIntegrationsStatus> {
+    integrations::set_enabled(client, enabled).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn auto_enable_mcp() -> CmdResult<AutoEnableMcpResult> {
+    integrations::auto_enable_detected().map_err(|e| format!("{e:#}"))
 }

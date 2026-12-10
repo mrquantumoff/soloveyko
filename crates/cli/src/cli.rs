@@ -22,6 +22,8 @@ use soloveyko_core::models::{self, Role};
 use soloveyko_core::pipeline::{Pipeline, Request, Stage};
 use soloveyko_core::system::{self, Fit};
 
+use crate::integrations::{self, McpClientId};
+
 #[derive(Parser, Debug)]
 #[command(
     name = "soloveyko",
@@ -89,12 +91,45 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Start the Model Context Protocol (MCP) server on stdio.
-    Mcp,
+    /// Start the MCP server on stdio, or inspect/configure Claude & Codex integrations.
+    Mcp(McpArgs),
     /// Open the desktop GUI, optionally preloading files or folders.
     #[command(visible_alias = "gui")]
     Open {
         paths: Vec<PathBuf>,
+    },
+}
+
+#[derive(Args, Debug)]
+struct McpArgs {
+    #[command(subcommand)]
+    action: Option<McpAction>,
+}
+
+#[derive(Subcommand, Debug)]
+enum McpAction {
+    /// Show MCP integration status for Claude Code, Claude Desktop and Codex.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable Soloveyko's MCP server for detected clients, named clients, or --all.
+    Install {
+        #[arg(value_enum)]
+        clients: Vec<McpClientId>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove Soloveyko's MCP server from named clients or --all.
+    Uninstall {
+        #[arg(value_enum)]
+        clients: Vec<McpClientId>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -382,10 +417,7 @@ fn dispatch(cmd: Command) -> Result<i32> {
         Command::Edit(args) => cmd_edit(args).map(|_| 0),
         Command::Convert { input, to, output, lang } => cmd_convert(&input, to, output.as_deref(), &lang).map(|_| 0),
         Command::Transcribe { audio, aligner, separator, json } => cmd_transcribe(&audio, aligner.as_deref(), separator.as_deref(), json).map(|_| 0),
-        Command::Mcp => {
-            crate::mcp::run_stdio()?;
-            Ok(0)
-        }
+        Command::Mcp(args) => cmd_mcp(args),
         Command::Open { .. } => {
             bail!("The `open` command requires the desktop GUI binary (`soloveyko open [paths...]`).");
         }
@@ -1265,6 +1297,83 @@ fn cmd_transcribe(audio: &Path, aligner: Option<&str>, separator: Option<&str>, 
         println!("{transcript}");
     }
     Ok(())
+}
+
+fn print_mcp_status(status: &integrations::McpIntegrationsStatus) {
+    println!("MCP command: {} {}", status.command, status.args.join(" "));
+    for c in &status.clients {
+        let state = if let Some(err) = &c.error {
+            format!("error ({err})")
+        } else if c.outdated {
+            "outdated path".into()
+        } else if c.enabled {
+            "enabled".into()
+        } else if c.detected {
+            "detected".into()
+        } else {
+            "not detected".into()
+        };
+        println!("{:<15} {:<14} {}", c.name, state, c.config_path);
+    }
+}
+
+fn cmd_mcp(args: McpArgs) -> Result<i32> {
+    let Some(action) = args.action else {
+        crate::mcp::run_stdio()?;
+        return Ok(0);
+    };
+    match action {
+        McpAction::Status { json } => {
+            let status = integrations::status()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+            } else {
+                print_mcp_status(&status);
+            }
+            Ok(0)
+        }
+        McpAction::Install { clients, all, json } => {
+            if clients.is_empty() && !all {
+                let res = integrations::auto_enable_detected()?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    print_mcp_status(&res.status);
+                    for err in &res.errors {
+                        eprintln!("error ({}): {}", err.client.name(), err.message);
+                    }
+                }
+                return Ok(if res.errors.is_empty() { 0 } else { 1 });
+            }
+            let targets: Vec<McpClientId> = if all { McpClientId::ALL.to_vec() } else { clients };
+            let mut status = integrations::status()?;
+            for id in targets {
+                status = integrations::set_enabled(id, true)?;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+            } else {
+                print_mcp_status(&status);
+            }
+            Ok(0)
+        }
+        McpAction::Uninstall { clients, all, json } => {
+            if clients.is_empty() && !all {
+                bail!("specify one or more client IDs (claude-code, claude-desktop, codex) or pass --all");
+            }
+            let targets: Vec<McpClientId> = if all { McpClientId::ALL.to_vec() } else { clients };
+            let mut status = integrations::status()?;
+            for id in targets {
+                status = integrations::set_enabled(id, false)?;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+            } else {
+                print_mcp_status(&status);
+            }
+            Ok(0)
+        }
+    }
 }
 
 #[cfg(test)]

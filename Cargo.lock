@@ -3731,9 +3731,11 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dirs 6.0.0",
  "serde",
  "serde_json",
  "soloveyko-core",
+ "toml_edit",
 ]
 
 [[package]]
@@ -4696,6 +4698,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

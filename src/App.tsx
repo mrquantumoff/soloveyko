@@ -9,10 +9,12 @@ import { newDoc, overlapping } from "./lyrics/ops";
 import { parseLyrics } from "./lyrics/parse";
 import { parseTtml, serializeTtml } from "./lyrics/ttml";
 import { DEFAULT_LAYOUT, Splitter, timelineHeight, useLayout, type Layout } from "./layout";
+import { readMcpAutoEnable } from "./mcpSettings";
 import { hasStoredChoice, useModels } from "./models";
 import { Player } from "./player";
 import { BatchDialog, type DroppedPaths } from "./components/BatchDialog";
 import { ImportDialog } from "./components/ImportDialog";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { SongInfoDialog } from "./components/SongInfoDialog";
 import { Karaoke } from "./components/Karaoke";
 import { LyricsList } from "./components/LyricsList";
@@ -39,6 +41,7 @@ export function App() {
   const [drawer, setDrawer] = useState(() => !hasStoredChoice());
   const [importing, setImporting] = useState(false);
   const [editingInfo, setEditingInfo] = useState(false);
+  const [settings, setSettings] = useState(false);
   const [batch, setBatch] = useState(false);
   const [dropped, setDropped] = useState<DroppedPaths | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -168,6 +171,17 @@ export function App() {
       if (paths.length > 0) void latestLaunch.current(paths);
     });
   }, []);
+  const mcpSynced = useRef(false);
+  useEffect(() => {
+    if (!inTauri || mcpSynced.current || !readMcpAutoEnable()) return;
+    mcpSynced.current = true;
+    void call("auto_enable_mcp").then(
+      (res) => {
+        for (const err of res.errors) notify(`Could not auto-enable ${err.client} MCP: ${err.message}`);
+      },
+      (e) => notify(`Could not auto-enable MCP: ${String(e)}`),
+    );
+  }, [notify]);
 
   const save = useCallback(
     async (saveAs: boolean) => {
@@ -282,9 +296,10 @@ export function App() {
         onExport={() => void save(true)}
         onSongInfo={() => setEditingInfo(true)}
         onLanguage={(code) => dispatch({ type: "setLanguage", language: code })}
-        onSync={() => void runAlign(null)}
         onBatch={inTauri ? () => setBatch(true) : null}
         onModels={() => setDrawer((d) => !d)}
+        onSettings={() => setSettings(true)}
+        onSync={() => void runAlign(null)}
       />
       <main
         className="workspace"
@@ -371,6 +386,7 @@ export function App() {
         wordStats={`${timedCount}/${words.length} words timed${lowCount ? ` · ${lowCount} to check` : ""}${overlapCount ? ` · ${overlapCount} out of order` : ""}`}
       />
       {drawer && <ModelsPanel models={models} onClose={() => setDrawer(false)} confirm={confirm} />}
+      {settings && <SettingsDialog onClose={() => setSettings(false)} onError={notify} />}
       {editingInfo && (
         <SongInfoDialog
           doc={doc}

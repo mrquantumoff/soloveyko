@@ -33,6 +33,18 @@ fn cli_system_models_and_match() {
     assert!(arr.iter().any(|m| m["id"] == "omni-1b"));
     assert!(arr.iter().any(|m| m["id"] == "mdx-voc-ft"));
 
+    let mcp_status = Command::new(bin()).args(["mcp", "status", "--json"]).output().unwrap();
+    assert!(mcp_status.status.success(), "stderr: {}", String::from_utf8_lossy(&mcp_status.stderr));
+    let mcp_json: Value = serde_json::from_slice(&mcp_status.stdout).unwrap();
+    assert_eq!(mcp_json["args"], json!(["mcp"]));
+    let client_ids: Vec<&str> = mcp_json["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(client_ids, ["claude-code", "claude-desktop", "codex"]);
+
     let dir = temp_dir("match");
     fs::write(dir.join("01 - Playboi Carti - Sky [Official Video].mp3"), b"").unwrap();
     fs::write(dir.join("playboi carti - sky.txt"), b"wake up").unwrap();

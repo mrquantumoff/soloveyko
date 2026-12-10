@@ -39,6 +39,14 @@ soloveyko open song.mp3 song.ttml                       # open synced files in t
 
 Run `soloveyko mcp` (or `soloveyko-cli mcp`) over stdio to expose tools (`system_info`, `list_models`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio`, `convert_lyrics`), resources (`soloveyko://system`, `soloveyko://models`, `soloveyko://cache`), and workflow prompts. The server keeps models loaded and caches the most recent song's acoustic emissions across calls so follow-up `transcribe_audio` and `realign_lines` calls avoid re-running the neural network.
 
+In the desktop app, open **Settings** to enable or auto-enable the MCP server for detected Claude Code, Claude Desktop, and Codex configurations (and refresh the binary path on startup), or manage them from the terminal:
+
+```sh
+soloveyko mcp status                  # inspect Claude Code, Claude Desktop and Codex configs
+soloveyko mcp install                 # enable in all detected clients (or pass --all / client IDs)
+soloveyko mcp uninstall claude-code   # remove from specific clients (or --all)
+```
+
 ```json
 {
   "mcpServers": {

@@ -1,4 +1,4 @@
-import type { AlignedLine, AlignRequest, AlignStage, AudioInfo, Commands, Events, Fit, ModelEntry, SystemInfo, WordTime } from "./api";
+import type { AlignedLine, AlignRequest, AlignStage, AudioInfo, Commands, Events, Fit, McpClientId, McpClientStatus, McpIntegrationsStatus, ModelEntry, SystemInfo, WordTime } from "./api";
 
 type Handler = { [K in keyof Commands]: (args: Commands[K]["args"]) => Promise<Commands[K]["result"]> };
 type Listener<K extends keyof Events> = (payload: Events[K]) => void;
@@ -188,6 +188,50 @@ async function runStages(stages: AlignStage[], cancelled: () => boolean) {
   }
 }
 
+const MOCK_MCP_COMMAND = "/usr/local/bin/soloveyko";
+
+const mockMcpClients: McpClientStatus[] = [
+  {
+    id: "claude-code",
+    name: "Claude Code",
+    description: "Anthropic CLI (~/.claude.json user scope)",
+    configPath: "/home/user/.claude.json",
+    detected: true,
+    enabled: false,
+    outdated: false,
+    configuredCommand: null,
+    error: null,
+  },
+  {
+    id: "claude-desktop",
+    name: "Claude Desktop",
+    description: "Claude desktop app (claude_desktop_config.json)",
+    configPath: "/home/user/.config/Claude/claude_desktop_config.json",
+    detected: false,
+    enabled: false,
+    outdated: false,
+    configuredCommand: null,
+    error: null,
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    description: "OpenAI Codex CLI & IDE extensions (~/.codex/config.toml)",
+    configPath: "/home/user/.codex/config.toml",
+    detected: true,
+    enabled: false,
+    outdated: false,
+    configuredCommand: null,
+    error: null,
+  },
+];
+
+const mockMcpStatus = (): McpIntegrationsStatus => ({
+  command: MOCK_MCP_COMMAND,
+  args: ["mcp"],
+  clients: mockMcpClients.map((c) => ({ ...c })),
+});
+
 const handlers: Handler = {
   system_info: async () => system,
   list_models: async () =>
@@ -242,6 +286,28 @@ const handlers: Handler = {
   },
   cancel_align: async () => cancelAlign?.(),
   take_launch_paths: async () => [],
+  mcp_integrations: async () => mockMcpStatus(),
+  set_mcp_integration: async ({ client, enabled }) => {
+    const entry = mockMcpClients.find((c) => c.id === client);
+    if (entry) {
+      entry.enabled = enabled;
+      entry.outdated = false;
+      entry.configuredCommand = enabled ? MOCK_MCP_COMMAND : null;
+    }
+    return mockMcpStatus();
+  },
+  auto_enable_mcp: async () => {
+    const updated: McpClientId[] = [];
+    for (const c of mockMcpClients) {
+      if ((c.detected || c.enabled) && (!c.enabled || c.outdated)) {
+        c.enabled = true;
+        c.outdated = false;
+        c.configuredCommand = MOCK_MCP_COMMAND;
+        updated.push(c.id);
+      }
+    }
+    return { status: mockMcpStatus(), updated, errors: [] };
+  },
   check_update: async () => null,
   install_update: async () => {},
 };

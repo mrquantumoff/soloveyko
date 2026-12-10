@@ -131,6 +131,9 @@ export interface Commands {
   cancel_align: { args: Record<string, never>; result: void };
   /** Files or folders passed via `soloveyko open ...`, consumed once on launch. */
   take_launch_paths: { args: Record<string, never>; result: string[] };
+  mcp_integrations: { args: Record<string, never>; result: McpIntegrationsStatus };
+  set_mcp_integration: { args: { client: McpClientId; enabled: boolean }; result: McpIntegrationsStatus };
+  auto_enable_mcp: { args: Record<string, never>; result: AutoEnableMcpResult };
   /** Null when there is no newer public release, or in builds that can't update themselves. */
   check_update: { args: Record<string, never>; result: UpdateInfo | null };
   /** Downloads and installs the update found by `check_update`, then restarts the app. */
@@ -151,6 +154,37 @@ export interface UpdateProgress {
 /** Something the user should know about a run, e.g. a model fell back from the GPU to the CPU. */
 export interface AlignNotice {
   message: string;
+}
+
+export type McpClientId = "claude-code" | "claude-desktop" | "codex";
+
+export interface McpClientStatus {
+  id: McpClientId;
+  name: string;
+  description: string;
+  configPath: string;
+  detected: boolean;
+  enabled: boolean;
+  outdated: boolean;
+  configuredCommand: string | null;
+  error: string | null;
+}
+
+export interface McpIntegrationsStatus {
+  command: string;
+  args: string[];
+  clients: McpClientStatus[];
+}
+
+export interface McpClientError {
+  client: McpClientId;
+  message: string;
+}
+
+export interface AutoEnableMcpResult {
+  status: McpIntegrationsStatus;
+  updated: McpClientId[];
+  errors: McpClientError[];
 }
 
 export interface Events {
