@@ -49,6 +49,49 @@ export function waveRange(lanes: Lanes, windowHeight: number): readonly [number,
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
+/** Where each row under the waveform sits in a `height`-tall canvas, built up from the bottom. */
+export function laneRows(height: number, lanes: Lanes): Record<"line" | "main" | "bg", { top: number; height: number }> {
+  const bg = height - BOTTOM_PAD - lanes.bg;
+  const main = bg - lanes.gap - lanes.main;
+  const line = main - LANE_GAP - LINE_ROW;
+  return { line: { top: line, height: LINE_ROW }, main: { top: main, height: lanes.main }, bg: { top: bg, height: lanes.bg } };
+}
+
+export type LaneEdge = keyof Lanes;
+/** How close to a lane handle, in CSS pixels, the pointer must be to grab it. */
+export const HANDLE_PX = 4;
+
+/**
+ * Each handle sits on the top edge of the lane it sizes. The timeline is anchored to the bottom of
+ * the window, so a lane grows upwards and its top edge, the handle, moves with the pointer.
+ */
+export function laneHandles(height: number, lanes: Lanes): [LaneEdge, number][] {
+  const rows = laneRows(height, lanes);
+  return [
+    ["main", rows.line.top - LANE_GAP / 2],
+    ["gap", rows.main.top + rows.main.height],
+    ["bg", rows.bg.top],
+  ];
+}
+
+export function laneHandleAt(y: number, height: number, lanes: Lanes): LaneEdge | null {
+  // With little or no gap the gap and adlib handles meet: the gap's takes the side above the gap, the adlib's the side below.
+  const split = lanes.gap < 2 * HANDLE_PX ? HANDLE_PX / 2 : 0;
+  const nudge: Record<LaneEdge, number> = { main: 0, gap: -split, bg: split };
+  let best: LaneEdge | null = null;
+  let dist = HANDLE_PX;
+  for (const [edge, hy] of laneHandles(height, lanes)) {
+    const d = Math.abs(y - hy - nudge[edge]);
+    if (d <= dist) [best, dist] = [edge, d];
+  }
+  return best;
+}
+
+/** `lanes` after dragging `edge`'s handle `dy` pixels down from where it was when that lane was `start` tall. */
+export function dragLane(lanes: Lanes, edge: LaneEdge, start: number, dy: number): Lanes {
+  return { ...lanes, [edge]: Math.round(clamp(start - dy, ...LANE_RANGE[edge])) };
+}
+
 export function clampLayout(layout: Layout, windowHeight: number): Layout {
   const lanes = {
     main: Math.round(clamp(layout.lanes.main, ...LANE_RANGE.main)),

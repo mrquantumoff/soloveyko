@@ -313,11 +313,9 @@ export function App() {
             selection={selection}
             confidence={state.confidence}
             lanes={layout.lanes}
-            waveHeight={layout.waveHeight}
             view={layout.view}
             dispatch={dispatch}
             onLanes={(lanes) => setLayout({ ...layout, lanes })}
-            onWaveHeight={(waveHeight) => setLayout({ ...layout, waveHeight })}
             onView={(view) => setLayout({ ...layout, view })}
           />
         ) : (

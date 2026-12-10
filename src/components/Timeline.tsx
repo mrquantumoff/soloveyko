@@ -4,7 +4,7 @@ import type { Line, LyricsDoc, Seconds } from "../lyrics/model";
 import { overlapping } from "../lyrics/ops";
 import { LANES, allLines, laneWords, refKey, sameRef, wordAt, type Lane, type WordRef } from "../editor/doc";
 import { LOW_CONFIDENCE, dragGesture, type Action, type Confidence, type Selection } from "../editor/state";
-import { BOTTOM_PAD, DEFAULT_LANES, DEFAULT_LAYOUT, LANE_GAP, LANE_RANGE, LINE_ROW, RULER, WAVE_TOP, waveRange, type Lanes, type TimelineView } from "../layout";
+import { DEFAULT_LANES, LANE_GAP, RULER, WAVE_TOP, dragLane, laneHandleAt, laneHandles, laneRows, type LaneEdge, type Lanes, type TimelineView } from "../layout";
 import type { Player } from "../player";
 import { drawSpectrogram, loadSpectrogram, type SpectrogramImage } from "../spectrogram";
 import { Icon } from "../ui";
@@ -16,11 +16,9 @@ interface Props {
   selection: Selection;
   confidence: Confidence;
   lanes: Lanes;
-  waveHeight: number;
   view: TimelineView;
   dispatch: Dispatch<Action>;
   onLanes: (lanes: Lanes) => void;
-  onWaveHeight: (height: number) => void;
   onView: (view: TimelineView) => void;
 }
 
@@ -40,44 +38,39 @@ interface LineHit extends Box {
 }
 
 type Drag =
-  | { kind: "word"; ref: WordRef; mode: "begin" | "end" | "body"; gesture: string; startT: Seconds; begin: Seconds; end: Seconds }
+  | ({ kind: "word"; ref: WordRef; mode: WordPart; begin: Seconds; end: Seconds } & Grab)
   /** Moves several words or lines together; `move` turns a time delta into the edit. */
-  | { kind: "group"; move: (delta: Seconds, gesture: string) => Action; gesture: string; startT: Seconds; anchor: Seconds; minBegin: Seconds; applied: Seconds }
+  | ({ kind: "group"; move: (delta: Seconds, gesture: string) => Action; anchor: Seconds; minBegin: Seconds; applied: Seconds } & Grab)
   /** A selection box: times across, canvas pixels down. */
   | { kind: "box"; from: Seconds; to: Seconds; top: number; bottom: number; additive: boolean; moved: boolean }
   | { kind: "scrub" }
-  /** Dragging a lane boundary: the size under it follows the pointer. */
-  | { kind: "resize"; edge: SizeEdge; startY: number; start: number };
+  /** Dragging a lane handle: the lane under it grows or shrinks so the handle follows the pointer. */
+  | { kind: "resize"; edge: LaneEdge; startY: number; start: number };
 
-/** Boundaries that resize what sits above them: the waveform, main words, the gap, and adlibs. */
-type SizeEdge = "wave" | "main" | "gap" | "bg";
-const RESIZE_PX = 4;
-
-function edgeLines(height: number, lanes: Lanes): [SizeEdge, number][] {
-  const rows = rowBoxes(height, lanes);
-  // With little or no gap the main and gap edges meet; split the boundary between them.
-  const split = lanes.gap < 2 * RESIZE_PX ? RESIZE_PX / 2 : 0;
-  return [
-    ["wave", rows.line.top - LANE_GAP / 2],
-    ["main", rows.main.top + rows.main.height - split],
-    ["gap", rows.bg.top + split],
-    ["bg", rows.bg.top + rows.bg.height],
-  ];
+/**
+ * Where a word or line drag took hold. Nothing changes until the pointer travels CLICK_PX, so a click
+ * never retimes what it selects.
+ */
+interface Grab {
+  gesture: string;
+  startX: number;
+  startT: Seconds;
+  moved: boolean;
+  /** Set once the pointer is a snap distance from where it started; see `snapTargets`. */
+  unstuck: boolean;
 }
 
-function edgeAt(py: number, height: number, lanes: Lanes): SizeEdge | null {
-  let best: SizeEdge | null = null;
-  let dist = RESIZE_PX;
-  for (const [edge, y] of edgeLines(height, lanes)) {
-    if (Math.abs(py - y) <= dist) [best, dist] = [edge, Math.abs(py - y)];
-  }
-  return best;
-}
+type WordPart = "begin" | "end" | "body";
 
 /** Rows under the waveform: line spans, then main words, then backing vocals. */
 type Row = Lane | "line";
 
 const EDGE_PX = 6;
+/** Words narrower than this are moved from inside and stretched from just outside their ends. */
+const NARROW_PX = 8;
+const HIT_MARGIN_PX = 3;
+/** The shortest a word can be stretched or squeezed to by dragging an end. */
+const MIN_WORD: Seconds = 0.02;
 const CLICK_PX = 3;
 const SNAP_PX = 8;
 const MAX_PPS = 800;
@@ -108,14 +101,6 @@ const PALETTE = [
 ] as const;
 
 let gestureCount = 0;
-
-/** Where each row sits, bottom up: backing vocals, the user's gap, main words, then line spans. */
-function rowBoxes(height: number, lanes: Lanes): Record<Row, { top: number; height: number }> {
-  const bg = height - BOTTOM_PAD - lanes.bg;
-  const main = bg - lanes.gap - lanes.main;
-  const line = main - LANE_GAP - LINE_ROW;
-  return { line: { top: line, height: LINE_ROW }, main: { top: main, height: lanes.main }, bg: { top: bg, height: lanes.bg } };
-}
 
 const overlaps = (a0: number, a1: number, b0: number, b1: number) => a0 < b1 && a1 > b0;
 
@@ -183,7 +168,7 @@ export function Timeline(props: Props) {
   const [width, setWidth] = useState(0);
   const [spectrogram, setSpectrogram] = useState<{ path: string; image: SpectrogramImage | null; error: string | null } | null>(null);
   const spectrogramRef = useRef<SpectrogramImage | null>(null);
-  const hoverEdge = useRef<SizeEdge | null>(null);
+  const hoverEdge = useRef<LaneEdge | null>(null);
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -212,7 +197,7 @@ export function Timeline(props: Props) {
     ctx.fillStyle = palette["tl-bg"];
     ctx.fillRect(0, 0, w, h);
 
-    const rows = rowBoxes(h, lanes);
+    const rows = laneRows(h, lanes);
     const waveTop = WAVE_TOP;
     const waveBottom = Math.max(waveTop, rows.line.top - LANE_GAP);
     const spec = view === "spectrogram" ? spectrogramRef.current : null;
@@ -339,7 +324,7 @@ export function Timeline(props: Props) {
     }
 
     const edge = drag.current?.kind === "resize" ? drag.current.edge : hoverEdge.current;
-    const edgeY = edgeLines(h, lanes).find(([e]) => e === edge)?.[1];
+    const edgeY = laneHandles(h, lanes).find(([e]) => e === edge)?.[1];
     if (edgeY !== undefined) {
       ctx.fillStyle = palette["accent"];
       ctx.fillRect(0, Math.round(edgeY) - 1, w, 2);
@@ -471,9 +456,14 @@ export function Timeline(props: Props) {
 
   const hitAt = (e: React.PointerEvent) => {
     const { px, py } = local(e);
-    const hit = hits.current.findLast((hb) => px >= hb.x - 2 && px <= hb.x + hb.w + 2 && py >= hb.y && py <= hb.y + hb.h);
+    const inRow = (hb: Hit) => py >= hb.y && py <= hb.y + hb.h;
+    // A word's own box beats a neighbour's margin, so where two words touch the pointer takes the one it is over.
+    const hit =
+      hits.current.findLast((hb) => inRow(hb) && px >= hb.x && px <= hb.x + hb.w) ??
+      hits.current.findLast((hb) => inRow(hb) && px >= hb.x - HIT_MARGIN_PX && px <= hb.x + hb.w + HIT_MARGIN_PX);
     if (!hit) return null;
-    const mode: "begin" | "end" | "body" = hit.w < 14 ? "body" : px - hit.x < EDGE_PX ? "begin" : hit.x + hit.w - px < EDGE_PX ? "end" : "body";
+    const zone = hit.w < NARROW_PX ? 0 : Math.min(EDGE_PX, hit.w / 4);
+    const mode: WordPart = px < hit.x + zone ? "begin" : px > hit.x + hit.w - zone ? "end" : "body";
     return { hit, mode };
   };
 
@@ -490,8 +480,10 @@ export function Timeline(props: Props) {
     return [...neighbours.filter((t) => t !== null), player.time];
   };
 
+  const grab = (e: React.PointerEvent): Grab => ({ gesture: dragGesture(++gestureCount), startX: e.clientX, startT: timeAt(e.clientX), moved: false, unstuck: false });
+
   const startGroup = (e: React.PointerEvent, anchor: Seconds, times: Seconds[], move: (delta: Seconds, gesture: string) => Action) => {
-    drag.current = { kind: "group", move, gesture: dragGesture(++gestureCount), startT: timeAt(e.clientX), anchor, minBegin: Math.min(...times), applied: 0 };
+    drag.current = { kind: "group", move, ...grab(e), anchor, minBegin: Math.min(...times), applied: 0 };
   };
 
   const linesDrag = (e: React.PointerEvent, lines: string[], anchor: Seconds) => {
@@ -501,7 +493,7 @@ export function Timeline(props: Props) {
     startGroup(e, anchor, times, (delta, gesture) => ({ type: "offset", delta, lines, gesture }));
   };
 
-  const onWordDown = (e: React.PointerEvent, hit: Hit, mode: "begin" | "end" | "body") => {
+  const onWordDown = (e: React.PointerEvent, hit: Hit, mode: WordPart) => {
     const { doc, selection } = live.current;
     const ref = hit.ref;
     if (e.ctrlKey || e.metaKey || e.shiftKey) {
@@ -526,7 +518,7 @@ export function Timeline(props: Props) {
       return;
     }
     props.dispatch({ type: "select", word: ref });
-    drag.current = { kind: "word", ref, mode, gesture: dragGesture(++gestureCount), startT: timeAt(e.clientX), begin: word.begin!, end: word.end! };
+    drag.current = { kind: "word", ref, mode, ...grab(e), begin: word.begin!, end: word.end! };
   };
 
   const onLineDown = (e: React.PointerEvent, hit: LineHit) => {
@@ -551,16 +543,18 @@ export function Timeline(props: Props) {
       player.seek(timeAt(e.clientX));
       return;
     }
-    const edge = edgeAt(py, e.currentTarget.clientHeight, live.current.lanes);
+    const edge = laneHandleAt(py, e.currentTarget.clientHeight, live.current.lanes);
     if (edge) {
-      const { lanes, waveHeight } = live.current;
-      drag.current = { kind: "resize", edge, startY: e.clientY, start: edge === "wave" ? waveHeight : lanes[edge] };
+      drag.current = { kind: "resize", edge, startY: e.clientY, start: live.current.lanes[edge] };
       return;
     }
     const found = hitAt(e);
-    if (found) return onWordDown(e, found.hit, found.mode);
-    const line = lineHitAt(e);
-    if (line) return onLineDown(e, line);
+    const line = found ? null : lineHitAt(e);
+    if (found) onWordDown(e, found.hit, found.mode);
+    else if (line) onLineDown(e, line);
+    const d = drag.current;
+    if (d?.kind === "group" || (d?.kind === "word" && d.mode === "body")) e.currentTarget.style.cursor = "grabbing";
+    if (found || line) return;
     const t = timeAt(e.clientX);
     drag.current = { kind: "box", from: t, to: t, top: py, bottom: py, additive: e.shiftKey || e.ctrlKey || e.metaKey, moved: false };
   };
@@ -577,23 +571,35 @@ export function Timeline(props: Props) {
     return current.includes(lineId) ? current.filter((id) => id !== lineId) : [...current, lineId];
   };
 
+  /** Lights the lane handle and sets the cursor for what a press here would grab. */
+  const hover = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const style = e.currentTarget.style;
+    const edge = laneHandleAt(local(e).py, e.currentTarget.clientHeight, live.current.lanes);
+    if (edge !== hoverEdge.current) {
+      hoverEdge.current = edge;
+      draw();
+    }
+    const found = edge ? null : hitAt(e);
+    if (edge) style.cursor = "row-resize";
+    else if (found) style.cursor = found.mode === "body" ? "grab" : "ew-resize";
+    else style.cursor = lineHitAt(e) ? "grab" : local(e).py < RULER ? "text" : "crosshair";
+  };
+
+  /**
+   * Snap targets for a drag. Targets the dragged edges rest on, such as a touching neighbour, stay
+   * off until the pointer has moved a snap distance away, so a drag starts moving at once.
+   */
+  const snapTargets = (d: Grab, candidates: Seconds[], resting: Seconds[], delta: Seconds): Seconds[] => {
+    d.unstuck ||= Math.abs(delta) * ppsRef.current >= SNAP_PX;
+    return d.unstuck ? candidates : candidates.filter((c) => !resting.some((r) => Math.abs(r - c) < 1e-6));
+  };
+
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const d = drag.current;
-    if (!d) {
-      const style = e.currentTarget.style;
-      const edge = edgeAt(local(e).py, e.currentTarget.clientHeight, live.current.lanes);
-      if (edge !== hoverEdge.current) {
-        hoverEdge.current = edge;
-        draw();
-      }
-      const found = edge ? null : hitAt(e);
-      if (edge) style.cursor = "row-resize";
-      else if (found) style.cursor = found.mode === "body" ? "grab" : "ew-resize";
-      else style.cursor = lineHitAt(e) ? "grab" : local(e).py < RULER ? "text" : "crosshair";
-      return;
-    }
+    if (!d) return hover(e);
     if (d.kind === "resize") {
-      setSize(d.edge, d.start + e.clientY - d.startY);
+      const { lanes, onLanes } = live.current;
+      onLanes(dragLane(lanes, d.edge, d.start, e.clientY - d.startY));
       return;
     }
     if (d.kind === "scrub") {
@@ -607,9 +613,14 @@ export function Timeline(props: Props) {
       draw();
       return;
     }
+    if (!d.moved) {
+      if (Math.abs(e.clientX - d.startX) <= CLICK_PX) return;
+      d.moved = true;
+    }
     if (d.kind === "group") {
       let delta = Math.max(-d.minBegin, timeAt(e.clientX) - d.startT);
-      const snapped = e.shiftKey ? null : snapTime(d.anchor + delta, [player.time], SNAP_PX / ppsRef.current);
+      const targets = snapTargets(d, e.shiftKey ? [] : [player.time], [d.anchor], delta);
+      const snapped = snapTime(d.anchor + delta, targets, SNAP_PX / ppsRef.current);
       if (snapped !== null) delta = Math.max(-d.minBegin, snapped - d.anchor);
       if (delta !== d.applied) props.dispatch(d.move(delta - d.applied, d.gesture));
       d.applied = delta;
@@ -617,7 +628,8 @@ export function Timeline(props: Props) {
     }
     const delta = timeAt(e.clientX) - d.startT;
     const tolerance = SNAP_PX / ppsRef.current;
-    const candidates = e.shiftKey ? [] : snapCandidates(d.ref);
+    const resting = d.mode === "body" ? [d.begin, d.end] : [d[d.mode]];
+    const candidates = snapTargets(d, e.shiftKey ? [] : snapCandidates(d.ref), resting, delta);
     if (d.mode === "body") {
       let begin = d.begin + delta;
       const len = d.end - d.begin;
@@ -628,14 +640,15 @@ export function Timeline(props: Props) {
       props.dispatch({ type: "moveWord", ref: d.ref, begin, gesture: d.gesture });
     } else {
       const raw = (d.mode === "begin" ? d.begin : d.end) + delta;
-      const time = snapTime(raw, candidates, tolerance) ?? raw;
+      const snapped = snapTime(raw, candidates, tolerance) ?? raw;
+      const time = d.mode === "begin" ? Math.min(snapped, Math.max(d.begin, d.end - MIN_WORD)) : Math.max(snapped, Math.min(d.end, d.begin + MIN_WORD));
       props.dispatch({ type: "setTime", ref: d.ref, edge: d.mode, time, gesture: d.gesture });
     }
   };
 
   /** Words and line spans the box touches. A box drawn only over the waveform takes every row in its time range. */
   const boxSelection = (d: Extract<Drag, { kind: "box" }>): { words: WordRef[]; lines: string[] } => {
-    const rows = rowBoxes(canvasRef.current!.clientHeight, live.current.lanes);
+    const rows = laneRows(canvasRef.current!.clientHeight, live.current.lanes);
     const [from, to] = [Math.min(d.from, d.to), Math.max(d.from, d.to)];
     const [top, bottom] = [Math.min(d.top, d.bottom), Math.max(d.top, d.bottom)];
     const touches = (row: Row) => bottom < rows.line.top || overlaps(top, bottom, rows[row].top, rows[row].top + rows[row].height);
@@ -656,17 +669,11 @@ export function Timeline(props: Props) {
     return { words, lines: [...lines] };
   };
 
-  const setSize = (edge: SizeEdge, value: number) => {
-    const { lanes, onLanes, onWaveHeight } = live.current;
-    const clamp = ([lo, hi]: readonly [number, number]) => Math.round(Math.min(hi, Math.max(lo, value)));
-    if (edge === "wave") onWaveHeight(clamp(waveRange(lanes, window.innerHeight)));
-    else onLanes({ ...lanes, [edge]: clamp(LANE_RANGE[edge]) });
-  };
-
-  /** Double-clicking a boundary puts its size back to the default. */
+  /** Double-clicking a lane handle puts the lane back to its default size. */
   const onDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const edge = edgeAt(local(e).py, e.currentTarget.clientHeight, live.current.lanes);
-    if (edge) setSize(edge, edge === "wave" ? DEFAULT_LAYOUT.waveHeight : DEFAULT_LANES[edge]);
+    const { lanes, onLanes } = live.current;
+    const edge = laneHandleAt(local(e).py, e.currentTarget.clientHeight, lanes);
+    if (edge) onLanes({ ...lanes, [edge]: DEFAULT_LANES[edge] });
   };
 
   const onPointerLeave = () => {
@@ -675,11 +682,12 @@ export function Timeline(props: Props) {
     draw();
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const d = drag.current;
     drag.current = null;
+    hover(e);
     if (d?.kind === "resize") draw();
-    if (d?.kind === "word" || d?.kind === "group") props.dispatch({ type: "settle", gesture: d.gesture });
+    if ((d?.kind === "word" || d?.kind === "group") && d.moved) props.dispatch({ type: "settle", gesture: d.gesture });
     if (d?.kind !== "box") return;
     if (!d.moved) {
       player.seek(d.from);
