@@ -1,8 +1,10 @@
 pub mod aligner;
 pub mod audio;
+pub mod batch;
 pub mod ctc;
 pub mod dsp;
 pub mod engine;
+pub mod lyrics;
 pub mod models;
 pub mod onnx_inline;
 pub mod pipeline;

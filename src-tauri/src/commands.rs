@@ -329,3 +329,8 @@ pub async fn align(app: AppHandle, state: State<'_, AppState>, request: AlignReq
 pub fn cancel_align(state: State<AppState>) {
     state.align_cancel.store(true, Ordering::Relaxed);
 }
+
+#[tauri::command]
+pub fn take_launch_paths(state: State<AppState>) -> Vec<String> {
+    std::mem::take(&mut *state.launch_paths.lock().unwrap())
+}

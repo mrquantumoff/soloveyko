@@ -241,6 +241,7 @@ const handlers: Handler = {
     }
   },
   cancel_align: async () => cancelAlign?.(),
+  take_launch_paths: async () => [],
   check_update: async () => null,
   install_update: async () => {},
 };

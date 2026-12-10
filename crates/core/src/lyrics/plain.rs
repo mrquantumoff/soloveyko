@@ -1,0 +1,214 @@
+use std::sync::OnceLock;
+
+use regex::Regex;
+
+use super::model::{Line, LyricsDoc, Section, Word};
+use super::ops::new_doc;
+
+fn re_cjk() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}ー]$").unwrap())
+}
+
+fn re_mark() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^\p{M}$").unwrap())
+}
+
+fn re_punct_sym() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[\p{P}\p{S}]$").unwrap())
+}
+
+fn re_open_punct() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[\p{Ps}\p{Pi}]$").unwrap())
+}
+
+fn re_punct_only() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[\p{P}\p{S}]+$").unwrap())
+}
+
+fn is_cjk(ch: char) -> bool {
+    let mut buf = [0u8; 4];
+    re_cjk().is_match(ch.encode_utf8(&mut buf))
+}
+
+fn is_mark(ch: char) -> bool {
+    let mut buf = [0u8; 4];
+    re_mark().is_match(ch.encode_utf8(&mut buf))
+}
+
+fn is_trailing_punct(ch: char) -> bool {
+    let mut buf = [0u8; 4];
+    let s = ch.encode_utf8(&mut buf);
+    re_punct_sym().is_match(s) && !re_open_punct().is_match(s)
+}
+
+fn is_punct_only(s: &str) -> bool {
+    !s.is_empty() && re_punct_only().is_match(s)
+}
+
+fn word(text: String) -> Word {
+    Word { text, begin: None, end: None, space_after: false }
+}
+
+/// Splits on whitespace; CJK, kana and Thai characters become one word each
+/// (combining marks and adjacent punctuation stay with their character).
+/// Only the last word of each non-final whitespace chunk gets `space_after`.
+pub fn tokenize_words(text: &str) -> Vec<Word> {
+    let chunks: Vec<&str> = text.split_whitespace().collect();
+    let mut words: Vec<Word> = Vec::new();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let start = words.len();
+        let mut run = String::new();
+        let mut last_is_cjk = false;
+        for ch in chunk.chars() {
+            if is_mark(ch) && run.is_empty() && words.len() > start {
+                words.last_mut().unwrap().text.push(ch);
+            } else if is_cjk(ch) {
+                let prefix = if is_punct_only(&run) {
+                    std::mem::take(&mut run)
+                } else {
+                    if !run.is_empty() {
+                        words.push(word(std::mem::take(&mut run)));
+                    }
+                    String::new()
+                };
+                let mut w = prefix;
+                w.push(ch);
+                words.push(word(w));
+                last_is_cjk = true;
+            } else if last_is_cjk && run.is_empty() && is_trailing_punct(ch) {
+                words.last_mut().unwrap().text.push(ch);
+            } else {
+                run.push(ch);
+                last_is_cjk = false;
+            }
+        }
+        if !run.is_empty() {
+            words.push(word(run));
+        }
+        if words.len() > start {
+            words.last_mut().unwrap().space_after = index + 1 < chunks.len();
+        }
+    }
+    words
+}
+
+pub fn normalize_song_part(raw: &str) -> Option<String> {
+    let name = raw.split(':').next().unwrap_or("");
+    let re_sep = {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| Regex::new(r"[\s_-]+").unwrap())
+    };
+    let re_num = {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| Regex::new(r"\d+$").unwrap())
+    };
+    let lowered = name.to_lowercase();
+    let collapsed = re_sep.replace_all(&lowered, "");
+    let key = re_num.replace(&collapsed, "");
+    let mapped = match key.as_ref() {
+        "verse" => "Verse",
+        "chorus" => "Chorus",
+        "prechorus" => "PreChorus",
+        "bridge" => "Bridge",
+        "intro" => "Intro",
+        "outro" => "Outro",
+        "hook" => "Hook",
+        _ => return None,
+    };
+    Some(mapped.to_string())
+}
+
+pub fn parse_line(text: &str) -> Line {
+    static RE_PARENS: OnceLock<Regex> = OnceLock::new();
+    let re = RE_PARENS.get_or_init(|| Regex::new(r"\(([^()]*)\)").unwrap());
+    let mut bg = Vec::new();
+    let main = re.replace_all(text, |caps: &regex::Captures<'_>| {
+        if !caps[1].trim().is_empty() {
+            bg.push(caps[0].to_string());
+        }
+        " "
+    });
+    Line {
+        id: String::new(),
+        agent: "v1".to_string(),
+        words: tokenize_words(&main),
+        background: tokenize_words(&bg.join(" ")),
+        begin: None,
+        end: None,
+    }
+}
+
+pub fn parse_plain_lyrics(text: &str, language: &str) -> LyricsDoc {
+    static RE_HEADER: OnceLock<Regex> = OnceLock::new();
+    let re_header = RE_HEADER.get_or_init(|| Regex::new(r"^\[([^\]]*)\]$").unwrap());
+    let mut sections: Vec<Section> = Vec::new();
+    let mut current = Section { song_part: None, lines: Vec::new() };
+    let flush = |sections: &mut Vec<Section>, current: &mut Section| {
+        if !current.lines.is_empty() {
+            sections.push(std::mem::replace(current, Section { song_part: None, lines: Vec::new() }));
+        }
+    };
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            flush(&mut sections, &mut current);
+            continue;
+        }
+        if let Some(caps) = re_header.captures(line) {
+            flush(&mut sections, &mut current);
+            current.song_part = normalize_song_part(&caps[1]);
+            continue;
+        }
+        current.lines.push(parse_line(line));
+    }
+    flush(&mut sections, &mut current);
+    new_doc(language, sections)
+}
+
+pub fn words_to_text(words: &[Word]) -> String {
+    let mut out = String::new();
+    for w in words {
+        out.push_str(&w.text);
+        if w.space_after {
+            out.push(' ');
+        }
+    }
+    out.trim_end().to_string()
+}
+
+pub fn line_to_text(line: &Line) -> String {
+    let main = words_to_text(&line.words);
+    let mut bg = words_to_text(&line.background);
+    if !bg.is_empty() && !(bg.starts_with('(') && bg.ends_with(')')) {
+        bg = format!("({bg})");
+    }
+    match (main.is_empty(), bg.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => main,
+        (true, false) => bg,
+        (false, false) => format!("{main} {bg}"),
+    }
+}
+
+/// Inverse of [`parse_plain_lyrics`]. Backing vocals always come out as a trailing `(...)`.
+pub fn to_plain_text(doc: &LyricsDoc) -> String {
+    doc.sections
+        .iter()
+        .map(|section| {
+            let mut parts = Vec::new();
+            if let Some(part) = &section.song_part {
+                parts.push(format!("[{part}]"));
+            }
+            for line in &section.lines {
+                parts.push(line_to_text(line));
+            }
+            parts.join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}

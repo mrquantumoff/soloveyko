@@ -10,3 +10,5 @@ rustflags = ["-C", "link-args=-Wl,-rpath,$ORIGIN:$ORIGIN/../lib/soloveyko"]
 [alias]
 eval-build = "build --release -p soloveyko-core --features webgpu"
 eval-build-cuda = "build --release -p soloveyko-core --features cuda"
+cli-build = "build --release -p soloveyko-cli --features webgpu"
+cli-build-cuda = "build --release -p soloveyko-cli --features cuda"

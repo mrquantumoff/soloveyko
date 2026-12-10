@@ -1,0 +1,23 @@
+[package]
+name = "soloveyko-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless CLI and MCP server for Soloveyko"
+
+[[bin]]
+name = "soloveyko-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+soloveyko-core = { path = "../core" }
+
+[features]
+webgpu = ["soloveyko-core/webgpu"]
+directml = ["soloveyko-core/directml"]
+coreml = ["soloveyko-core/coreml"]
+cuda = ["soloveyko-core/cuda"]

@@ -16,6 +16,7 @@ tauri-build = { version = "2.8", features = [] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+soloveyko-cli = { path = "../crates/cli" }
 soloveyko-core = { path = "../crates/core" }
 tauri = { version = "2.13", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2.9"
@@ -23,7 +24,7 @@ tauri-plugin-fs = "2.8"
 tauri-plugin-updater = "2.14.1"
 
 [features]
-webgpu = ["soloveyko-core/webgpu"]
-directml = ["soloveyko-core/directml"]
-coreml = ["soloveyko-core/coreml"]
-cuda = ["soloveyko-core/cuda"]
+webgpu = ["soloveyko-core/webgpu", "soloveyko-cli/webgpu"]
+directml = ["soloveyko-core/directml", "soloveyko-cli/directml"]
+coreml = ["soloveyko-core/coreml", "soloveyko-cli/coreml"]
+cuda = ["soloveyko-core/cuda", "soloveyko-cli/cuda"]

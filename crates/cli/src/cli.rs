@@ -1,0 +1,1297 @@
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
+use soloveyko_core::batch::{
+    self, BatchEvent, BatchJob, BatchOptions, BatchSongStatus, DEFAULT_MAX_DEPTH, RealignOptions, SongInfoPatch,
+    SyncOptions, SyncOutputFormat, SyncSource, atomic_write_text, base_name, discover_pairs, find_adjacent_lyrics,
+    output_path, resolve_models_with,
+};
+use soloveyko_core::lyrics::lrc::to_lrc;
+use soloveyko_core::lyrics::ops::{self, EditOp};
+use soloveyko_core::lyrics::plain::to_plain_text;
+use soloveyko_core::lyrics::ttml::serialize_ttml;
+use soloveyko_core::lyrics::{self, LyricsDoc, Timing};
+use soloveyko_core::models::{self, Role};
+use soloveyko_core::pipeline::{Pipeline, Request, Stage};
+use soloveyko_core::system::{self, Fit};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "soloveyko",
+    version,
+    about = "Word-sync lyrics into Apple Music TTML with local AI alignment"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Show detected hardware, GPU backend, model recommendations and storage path.
+    System {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect, download or delete local AI models.
+    Models(ModelsArgs),
+    /// Preview how audio and lyrics files in paths/folders pair up for batch sync.
+    Match {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        #[arg(long, default_value_t = DEFAULT_MAX_DEPTH)]
+        max_depth: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Align a single audio file against lyrics and write TTML (or LRC/JSON).
+    Sync(SyncArgs),
+    /// Batch-align folders, file lists, explicit pairs, or a JSON manifest.
+    Batch(BatchArgs),
+    /// Re-align specific lines in an existing lyrics/TTML file.
+    Realign(RealignArgs),
+    /// Inspect timing, metadata, word counts and overlaps in a lyrics file (use - for stdin).
+    Inspect {
+        lyrics: String,
+        #[arg(long, default_value = "")]
+        lang: String,
+        #[arg(long)]
+        words: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Edit metadata, shift timestamps, fill short gaps, or apply structured edits to a lyrics file.
+    Edit(EditArgs),
+    /// Convert between plain text, LRC, enhanced LRC, TTML and JSON (use - for stdin).
+    Convert {
+        input: String,
+        #[arg(long, value_enum)]
+        to: ConvertFormat,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        lang: String,
+    },
+    /// Print what the CTC aligner hears in an audio file (useful for QA).
+    Transcribe {
+        audio: PathBuf,
+        #[arg(long)]
+        aligner: Option<String>,
+        #[arg(long)]
+        separator: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start the Model Context Protocol (MCP) server on stdio.
+    Mcp,
+    /// Open the desktop GUI, optionally preloading files or folders.
+    #[command(visible_alias = "gui")]
+    Open {
+        paths: Vec<PathBuf>,
+    },
+}
+
+#[derive(Args, Debug)]
+struct ModelsArgs {
+    #[command(subcommand)]
+    action: Option<ModelsAction>,
+}
+
+#[derive(Subcommand, Debug)]
+enum ModelsAction {
+    /// List catalog models, sizes, install status and hardware fit.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download models (or recommended defaults with --recommended).
+    Download {
+        ids: Vec<String>,
+        #[arg(long)]
+        recommended: bool,
+        #[arg(long, conflicts_with = "jsonl")]
+        json: bool,
+        #[arg(long)]
+        jsonl: bool,
+    },
+    /// Delete downloaded models from disk.
+    Delete {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum OutputFormatArg {
+    Ttml,
+    Lrc,
+    EnhancedLrc,
+    Json,
+}
+
+impl From<OutputFormatArg> for SyncOutputFormat {
+    fn from(v: OutputFormatArg) -> Self {
+        match v {
+            OutputFormatArg::Ttml => SyncOutputFormat::Ttml,
+            OutputFormatArg::Lrc => SyncOutputFormat::Lrc,
+            OutputFormatArg::EnhancedLrc => SyncOutputFormat::EnhancedLrc,
+            OutputFormatArg::Json => SyncOutputFormat::Json,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum ConvertFormat {
+    Ttml,
+    Plain,
+    Lrc,
+    EnhancedLrc,
+    Json,
+}
+
+#[derive(Args, Debug)]
+struct SyncArgs {
+    audio: PathBuf,
+    #[arg(short, long, conflicts_with_all = ["lyrics_text", "lyrics_stdin"])]
+    lyrics: Option<PathBuf>,
+    #[arg(long, conflicts_with_all = ["lyrics", "lyrics_stdin"])]
+    lyrics_text: Option<String>,
+    #[arg(long, conflicts_with_all = ["lyrics", "lyrics_text"])]
+    lyrics_stdin: bool,
+    #[arg(short, long, conflicts_with = "stdout")]
+    output: Option<PathBuf>,
+    #[arg(long, conflicts_with = "json")]
+    stdout: bool,
+    #[arg(long, value_enum, default_value_t = OutputFormatArg::Ttml)]
+    format: OutputFormatArg,
+    #[arg(long, default_value = "en")]
+    lang: String,
+    #[arg(long)]
+    aligner: Option<String>,
+    #[arg(long)]
+    separator: Option<String>,
+    #[arg(long)]
+    title: Option<String>,
+    #[arg(long = "artist")]
+    artists: Vec<String>,
+    #[arg(long)]
+    album: Option<String>,
+    #[arg(long)]
+    isrc: Option<String>,
+    #[arg(long = "songwriter")]
+    songwriters: Vec<String>,
+    #[arg(long)]
+    overwrite: bool,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    transcript: bool,
+    #[arg(long)]
+    include_words: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct BatchArgs {
+    paths: Vec<PathBuf>,
+    #[arg(long)]
+    out_dir: Option<PathBuf>,
+    #[arg(long)]
+    overwrite: bool,
+    #[arg(long)]
+    skip_guessed: bool,
+    #[arg(long)]
+    fail_fast: bool,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long, default_value_t = DEFAULT_MAX_DEPTH)]
+    max_depth: usize,
+    #[arg(long, default_value = "en")]
+    lang: String,
+    #[arg(long)]
+    aligner: Option<String>,
+    #[arg(long)]
+    separator: Option<String>,
+    #[arg(long = "pair", value_name = "AUDIO=LYRICS")]
+    pairs: Vec<String>,
+    #[arg(long, value_name = "PATH_OR_-")]
+    manifest: Option<String>,
+    #[arg(long)]
+    transcript: bool,
+    #[arg(long, conflicts_with = "jsonl")]
+    json: bool,
+    #[arg(long)]
+    jsonl: bool,
+}
+
+#[derive(Args, Debug)]
+struct RealignArgs {
+    audio: PathBuf,
+    lyrics: PathBuf,
+    #[arg(long, value_delimiter = ',', required = true)]
+    lines: Vec<String>,
+    #[arg(long)]
+    from: Option<f64>,
+    #[arg(long)]
+    to: Option<f64>,
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    #[arg(long)]
+    aligner: Option<String>,
+    #[arg(long)]
+    separator: Option<String>,
+    #[arg(long, default_value = "en")]
+    lang: String,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct EditArgs {
+    lyrics: String,
+    #[arg(short, long, conflicts_with = "stdout")]
+    output: Option<PathBuf>,
+    #[arg(long, conflicts_with = "json")]
+    stdout: bool,
+    #[arg(long)]
+    lang: Option<String>,
+    #[arg(long)]
+    title: Option<String>,
+    #[arg(long = "artist")]
+    artists: Vec<String>,
+    #[arg(long)]
+    clear_artists: bool,
+    #[arg(long)]
+    album: Option<String>,
+    #[arg(long)]
+    isrc: Option<String>,
+    #[arg(long = "songwriter")]
+    songwriters: Vec<String>,
+    #[arg(long)]
+    clear_songwriters: bool,
+    #[arg(long, allow_hyphen_values = true)]
+    offset: Option<f64>,
+    #[arg(long, value_delimiter = ',')]
+    offset_lines: Option<Vec<String>>,
+    #[arg(long)]
+    fill_gaps: Option<f64>,
+    #[arg(long)]
+    snap_overlaps: bool,
+    #[arg(long = "set-line", value_name = "ID=TEXT")]
+    set_lines: Vec<String>,
+    #[arg(long = "set-agent", value_name = "IDS=AGENT")]
+    set_agents: Vec<String>,
+    #[arg(long, value_name = "JSON_OR_-")]
+    patch: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+fn deserialize_optional_nullable<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestItem {
+    audio: PathBuf,
+    lyrics: Option<PathBuf>,
+    output: Option<PathBuf>,
+    language: Option<String>,
+    info: Option<SongInfoPatch>,
+    songwriters: Option<Vec<String>>,
+    #[serde(default)]
+    guessed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestObject {
+    pairs: Vec<ManifestItem>,
+    out_dir: Option<PathBuf>,
+    overwrite: Option<bool>,
+    skip_guessed: Option<bool>,
+    fail_fast: Option<bool>,
+    dry_run: Option<bool>,
+    language: Option<String>,
+    aligner_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    separator_id: Option<Option<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ManifestInput {
+    List(Vec<ManifestItem>),
+    Object(ManifestObject),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PatchInput {
+    List(Vec<EditOp>),
+    Object { ops: Vec<EditOp> },
+}
+
+pub fn run_from_args<I, T>(args: I) -> i32
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let cli = match Cli::try_parse_from(args) {
+        Ok(c) => c,
+        Err(e) => {
+            let code = e.exit_code();
+            let _ = e.print();
+            return code;
+        }
+    };
+    match dispatch(cli.command) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            1
+        }
+    }
+}
+
+fn dispatch(cmd: Command) -> Result<i32> {
+    match cmd {
+        Command::System { json } => cmd_system(json).map(|_| 0),
+        Command::Models(args) => cmd_models(args).map(|_| 0),
+        Command::Match { paths, max_depth, json } => cmd_match(&paths, max_depth, json).map(|_| 0),
+        Command::Sync(args) => cmd_sync(args).map(|_| 0),
+        Command::Batch(args) => cmd_batch(args),
+        Command::Realign(args) => cmd_realign(args).map(|_| 0),
+        Command::Inspect { lyrics, lang, words, json } => cmd_inspect(&lyrics, &lang, words, json).map(|_| 0),
+        Command::Edit(args) => cmd_edit(args).map(|_| 0),
+        Command::Convert { input, to, output, lang } => cmd_convert(&input, to, output.as_deref(), &lang).map(|_| 0),
+        Command::Transcribe { audio, aligner, separator, json } => cmd_transcribe(&audio, aligner.as_deref(), separator.as_deref(), json).map(|_| 0),
+        Command::Mcp => {
+            crate::mcp::run_stdio()?;
+            Ok(0)
+        }
+        Command::Open { .. } => {
+            bail!("The `open` command requires the desktop GUI binary (`soloveyko open [paths...]`).");
+        }
+    }
+}
+
+pub fn parse_separator_arg(raw: Option<&str>) -> Option<Option<&str>> {
+    match raw {
+        None => None,
+        Some(s) if s.eq_ignore_ascii_case("none") => Some(None),
+        Some(s) => Some(Some(s)),
+    }
+}
+
+fn read_input(path_or_dash: &str) -> Result<(String, Option<String>)> {
+    if path_or_dash == "-" {
+        let mut buf = String::new();
+        io::stdin().read_to_string(&mut buf).context("reading stdin")?;
+        Ok((buf, None))
+    } else {
+        let p = Path::new(path_or_dash);
+        let text = fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
+        Ok((text, Some(base_name(p))))
+    }
+}
+
+fn stage_label(stage: Stage) -> &'static str {
+    match stage {
+        Stage::LoadingModel => "loading model",
+        Stage::Decoding => "decoding",
+        Stage::Separating => "separating vocals",
+        Stage::Analyzing => "analyzing",
+        Stage::Aligning => "aligning",
+    }
+}
+
+fn fit_label(fit: Fit) -> &'static str {
+    match fit {
+        Fit::Recommended => "recommended",
+        Fit::Good => "good",
+        Fit::Slow => "slow",
+        Fit::TooBig => "too-big",
+    }
+}
+
+fn cmd_system(json: bool) -> Result<()> {
+    let info = system::detect();
+    let models_dir = models::models_dir();
+    let rec_aligner = info.recommended(Role::Aligner);
+    let rec_separator = info.recommended(Role::Separator);
+    let fits = system::fits(&info);
+
+    if json {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct FitEntry<'a> {
+            id: &'a str,
+            name: &'a str,
+            role: Role,
+            installed: bool,
+            fit: Fit,
+            reason: String,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Payload<'a> {
+            #[serde(flatten)]
+            system: &'a system::SystemInfo,
+            models_dir: PathBuf,
+            recommended_aligner: Option<&'a str>,
+            recommended_separator: Option<&'a str>,
+            fits: Vec<FitEntry<'a>>,
+        }
+        let payload = Payload {
+            system: &info,
+            models_dir,
+            recommended_aligner: rec_aligner,
+            recommended_separator: rec_separator,
+            fits: fits
+                .into_iter()
+                .map(|(m, fit, reason)| FitEntry {
+                    id: m.id,
+                    name: m.name,
+                    role: m.role,
+                    installed: m.installed(),
+                    fit,
+                    reason,
+                })
+                .collect(),
+        };
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+
+    println!("OS: {} · RAM: {} MB · CPU threads: {}", info.os, info.ram_mb, info.cpu_threads);
+    println!("GPU backend: {}", info.gpu_backend);
+    for gpu in &info.gpus {
+        let vram = gpu.vram_mb.map_or("unknown".to_string(), |m| format!("{m} MB"));
+        println!("GPU: {} ({}, VRAM: {vram})", gpu.name, gpu.vendor);
+    }
+    println!("Models dir: {}", models_dir.display());
+    println!("Recommendation: {}", info.recommendation);
+    println!();
+    for (m, fit, reason) in fits {
+        println!(
+            "{:<14} {:<12} installed={:<5} {reason}",
+            m.id,
+            fit_label(fit),
+            m.installed()
+        );
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelJsonEntry {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub role: Role,
+    pub description: &'static str,
+    pub download_bytes: u64,
+    pub vram_mb: u32,
+    pub ram_mb: u32,
+    pub license: &'static str,
+    pub languages: &'static str,
+    pub installed: bool,
+    pub fit: Fit,
+    pub fit_reason: String,
+}
+
+pub fn build_model_entries(info: &system::SystemInfo) -> Vec<ModelJsonEntry> {
+    system::fits(info)
+        .into_iter()
+        .map(|(m, fit, fit_reason)| ModelJsonEntry {
+            id: m.id,
+            name: m.name,
+            role: m.role,
+            description: m.description,
+            download_bytes: m.download_bytes(),
+            vram_mb: m.vram_mb,
+            ram_mb: m.ram_mb,
+            license: m.license,
+            languages: m.languages,
+            installed: m.installed(),
+            fit,
+            fit_reason,
+        })
+        .collect()
+}
+
+fn cmd_models(args: ModelsArgs) -> Result<()> {
+    let action = args.action.unwrap_or(ModelsAction::List { json: false });
+    match action {
+        ModelsAction::List { json } => {
+            let info = system::detect();
+            let entries = build_model_entries(&info);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else {
+                println!("models dir: {}", models::models_dir().display());
+                for e in entries {
+                    println!(
+                        "{:<14} {:<9} {:>6.2} GB  {:<11} installed={:<5} {}",
+                        e.id,
+                        match e.role {
+                            Role::Aligner => "aligner",
+                            Role::Separator => "separator",
+                        },
+                        e.download_bytes as f64 / 1e9,
+                        fit_label(e.fit),
+                        e.installed,
+                        e.name
+                    );
+                }
+            }
+        }
+        ModelsAction::Download { mut ids, recommended, json, jsonl } => {
+            if recommended {
+                let info = system::detect();
+                if let Some(a) = info.recommended(Role::Aligner) {
+                    ids.push(a.to_string());
+                }
+                if let Some(s) = info.recommended(Role::Separator) {
+                    ids.push(s.to_string());
+                }
+            }
+            if ids.is_empty() {
+                bail!("specify one or more model IDs or pass --recommended");
+            }
+            let cancel = AtomicBool::new(false);
+            let mut results = Vec::new();
+            for id in ids {
+                let m = models::get(&id).with_context(|| format!("unknown model '{id}'"))?;
+                let mut last_emit = Instant::now();
+                let mut last_pct = 101u64;
+                m.download(&cancel, &mut |done, total| {
+                    let pct = done * 100 / total.max(1);
+                    if jsonl {
+                        if last_emit.elapsed().as_millis() >= 250 || done == total {
+                            last_emit = Instant::now();
+                            let line = serde_json::json!({
+                                "event": "progress",
+                                "id": m.id,
+                                "downloaded": done,
+                                "total": total,
+                            });
+                            println!("{line}");
+                        }
+                    } else if !json && pct != last_pct {
+                        last_pct = pct;
+                        eprint!("\r{}: {pct}%", m.id);
+                    }
+                })?;
+                if !json && !jsonl {
+                    eprintln!("\r{}: done      ", m.id);
+                }
+                if jsonl {
+                    println!("{}", serde_json::json!({ "event": "done", "id": m.id, "installed": m.installed() }));
+                }
+                results.push(serde_json::json!({ "id": m.id, "name": m.name, "installed": m.installed() }));
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&results)?);
+            }
+        }
+        ModelsAction::Delete { ids, json } => {
+            let mut deleted = Vec::new();
+            for id in ids {
+                let m = models::get(&id).with_context(|| format!("unknown model '{id}'"))?;
+                m.delete()?;
+                if !json {
+                    println!("deleted {}", m.id);
+                }
+                deleted.push(m.id);
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "deleted": deleted }))?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_match(paths: &[PathBuf], max_depth: usize, json: bool) -> Result<()> {
+    let disc = discover_pairs(paths, max_depth);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&disc)?);
+        return Ok(());
+    }
+    if !disc.failed_paths.is_empty() {
+        for p in &disc.failed_paths {
+            eprintln!("warning: could not read {}", p.display());
+        }
+    }
+    if disc.pairs.is_empty() {
+        println!("No audio files found.");
+    } else {
+        for p in &disc.pairs {
+            let lyr = p.lyrics.as_ref().map_or("(none)".to_string(), |l| l.display().to_string());
+            let flag = if p.guessed { " [guessed]" } else { "" };
+            println!("{} -> {lyr}{flag}", p.audio.display());
+        }
+    }
+    if !disc.unpaired_lyrics.is_empty() {
+        println!("\nUnpaired lyrics ({}):", disc.unpaired_lyrics.len());
+        for l in &disc.unpaired_lyrics {
+            println!("  {}", l.display());
+        }
+    }
+    Ok(())
+}
+
+fn default_sync_output(audio: &Path, format: SyncOutputFormat) -> PathBuf {
+    let mut out = output_path(audio, None);
+    let ext = match format {
+        SyncOutputFormat::Ttml => "ttml",
+        SyncOutputFormat::Lrc | SyncOutputFormat::EnhancedLrc => "lrc",
+        SyncOutputFormat::Json => "json",
+    };
+    out.set_extension(ext);
+    out
+}
+
+fn cmd_sync(args: SyncArgs) -> Result<()> {
+    let system = system::detect();
+    let format: SyncOutputFormat = args.format.into();
+    let (aligner_id, separator_id) =
+        resolve_models_with(&system, args.aligner.as_deref(), parse_separator_arg(args.separator.as_deref()), !args.dry_run)?;
+
+    let lyrics_source = if let Some(p) = args.lyrics {
+        SyncSource::File(p)
+    } else if let Some(text) = args.lyrics_text {
+        SyncSource::Inline { text, file_name: None }
+    } else if args.lyrics_stdin {
+        let mut text = String::new();
+        io::stdin().read_to_string(&mut text).context("reading lyrics from stdin")?;
+        SyncSource::Inline { text, file_name: None }
+    } else if let Some(adj) = find_adjacent_lyrics(&args.audio) {
+        SyncSource::File(adj)
+    } else {
+        bail!(
+            "no lyrics provided and no matching lyrics file found next to {}; pass --lyrics, --lyrics-text, or --lyrics-stdin",
+            args.audio.display()
+        );
+    };
+
+    let output = if args.stdout {
+        None
+    } else {
+        Some(args.output.unwrap_or_else(|| default_sync_output(&args.audio, format)))
+    };
+
+    let info_patch = SongInfoPatch {
+        title: args.title,
+        artists: (!args.artists.is_empty()).then_some(args.artists),
+        album: args.album,
+        isrc: args.isrc,
+        songwriters: (!args.songwriters.is_empty()).then_some(args.songwriters),
+    };
+
+    let opts = SyncOptions {
+        format,
+        language: args.lang,
+        aligner_id,
+        separator_id,
+        overwrite: args.overwrite,
+        dry_run: args.dry_run,
+        include_transcript: args.transcript,
+        include_words: args.include_words,
+        info_patch: (!info_patch.is_empty()).then_some(info_patch),
+    };
+
+    let mut pipeline = Pipeline::new(system)?;
+    let cancel = AtomicBool::new(false);
+    let mut last_stage: Option<Stage> = None;
+    let mut last_emit = Instant::now();
+    let mut res = batch::sync_song(
+        &mut pipeline,
+        &args.audio,
+        &lyrics_source,
+        output.as_deref(),
+        &opts,
+        &cancel,
+        &mut |stage, progress| {
+            if Some(stage) != last_stage || last_emit.elapsed().as_millis() >= 250 || progress >= 1.0 {
+                last_stage = Some(stage);
+                last_emit = Instant::now();
+                eprintln!("{}: {} ({:.0}%)", base_name(&args.audio), stage_label(stage), progress * 100.0);
+            }
+        },
+    )?;
+
+    for notice in &res.notices {
+        eprintln!("notice: {notice}");
+    }
+
+    if args.stdout {
+        if let Some(rendered) = res.rendered.take() {
+            print!("{rendered}");
+            if !rendered.ends_with('\n') {
+                println!();
+            }
+        }
+        return Ok(());
+    }
+
+    if args.json {
+        if !args.include_words {
+            res.rendered = None;
+        }
+        println!("{}", serde_json::to_string_pretty(&res)?);
+        return Ok(());
+    }
+
+    if res.skipped {
+        println!("Skipped: {}", res.skip_reason.unwrap_or_default());
+    } else if res.dry_run {
+        println!(
+            "Dry run: {} ({} words) -> {}",
+            args.audio.display(),
+            res.report.total_words,
+            res.output.as_ref().map_or("-".to_string(), |p| p.display().to_string())
+        );
+    } else {
+        println!(
+            "Synced {}/{} words -> {}",
+            res.report.timed_words,
+            res.report.total_words,
+            res.output.as_ref().map_or("-".to_string(), |p| p.display().to_string())
+        );
+        if !res.report.low_confidence.is_empty() {
+            println!("{} word(s) flagged for review (confidence < -3.0)", res.report.low_confidence.len());
+        }
+        if let Some(tr) = &res.transcript {
+            println!("Transcript: {tr}");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_batch(args: BatchArgs) -> Result<i32> {
+    if args.paths.is_empty() && args.pairs.is_empty() && args.manifest.is_none() {
+        bail!("provide files/folders, --pair AUDIO=LYRICS, or --manifest");
+    }
+
+    let mut out_dir = args.out_dir;
+    let mut overwrite = args.overwrite;
+    let mut skip_guessed = args.skip_guessed;
+    let mut fail_fast = args.fail_fast;
+    let mut dry_run = args.dry_run;
+    let mut default_language = args.lang;
+    let mut aligner_override = args.aligner;
+    let mut separator_override = parse_separator_arg(args.separator.as_deref()).map(|inner| inner.map(str::to_string));
+
+    let mut jobs: Vec<BatchJob> = Vec::new();
+
+    if let Some(manifest_arg) = &args.manifest {
+        let (raw, _) = read_input(manifest_arg)?;
+        let parsed: ManifestInput = serde_json::from_str(&raw).context("parsing batch manifest JSON")?;
+        let items = match parsed {
+            ManifestInput::List(items) => items,
+            ManifestInput::Object(obj) => {
+                if out_dir.is_none() {
+                    out_dir = obj.out_dir;
+                }
+                if !overwrite {
+                    overwrite = obj.overwrite.unwrap_or(false);
+                }
+                if !skip_guessed {
+                    skip_guessed = obj.skip_guessed.unwrap_or(false);
+                }
+                if !fail_fast {
+                    fail_fast = obj.fail_fast.unwrap_or(false);
+                }
+                if !dry_run {
+                    dry_run = obj.dry_run.unwrap_or(false);
+                }
+                if let Some(l) = obj.language {
+                    default_language = l;
+                }
+                if aligner_override.is_none() {
+                    aligner_override = obj.aligner_id;
+                }
+                if separator_override.is_none() {
+                    separator_override = obj.separator_id.map(|inner| inner.filter(|s| !s.eq_ignore_ascii_case("none")));
+                }
+                obj.pairs
+            }
+        };
+        for item in items {
+            let output = item.output.unwrap_or_else(|| output_path(&item.audio, out_dir.as_deref()));
+            let mut info_patch = item.info.unwrap_or_default();
+            if item.songwriters.is_some() {
+                info_patch.songwriters = item.songwriters;
+            }
+            jobs.push(BatchJob {
+                audio: item.audio,
+                lyrics: item.lyrics,
+                guessed: item.guessed,
+                output,
+                language: item.language,
+                info_patch: (!info_patch.is_empty()).then_some(info_patch),
+            });
+        }
+    }
+
+    for spec in &args.pairs {
+        let (audio_str, lyrics_str) = spec
+            .split_once('=')
+            .with_context(|| format!("invalid --pair '{spec}', expected AUDIO=LYRICS"))?;
+        let audio = PathBuf::from(audio_str);
+        let output = output_path(&audio, out_dir.as_deref());
+        jobs.push(BatchJob {
+            audio,
+            lyrics: Some(PathBuf::from(lyrics_str)),
+            guessed: false,
+            output,
+            language: None,
+            info_patch: None,
+        });
+    }
+
+    if !args.paths.is_empty() {
+        let disc = discover_pairs(&args.paths, args.max_depth);
+        for p in &disc.failed_paths {
+            eprintln!("warning: could not read {}", p.display());
+        }
+        for pair in disc.pairs {
+            let output = output_path(&pair.audio, out_dir.as_deref());
+            jobs.push(BatchJob {
+                audio: pair.audio,
+                lyrics: pair.lyrics,
+                guessed: pair.guessed,
+                output,
+                language: None,
+                info_patch: None,
+            });
+        }
+    }
+
+    let system = system::detect();
+    let sep_opt: Option<Option<&str>> = separator_override.as_ref().map(|o| o.as_deref());
+    let (aligner_id, separator_id) = resolve_models_with(&system, aligner_override.as_deref(), sep_opt, !dry_run)?;
+
+    let opts = BatchOptions {
+        default_language,
+        aligner_id,
+        separator_id,
+        overwrite,
+        skip_guessed,
+        fail_fast,
+        dry_run,
+        include_transcript: args.transcript,
+    };
+
+    let mut pipeline = Pipeline::new(system)?;
+    let cancel = AtomicBool::new(false);
+    let mut last_stage: Option<(usize, Stage)> = None;
+    let mut last_emit = Instant::now();
+
+    let report = batch::batch_sync(&mut pipeline, &jobs, &opts, &cancel, &mut |ev| {
+        if args.jsonl {
+            if let BatchEvent::SongStage { progress, .. } = &ev {
+                if *progress < 1.0 && last_emit.elapsed().as_millis() < 200 {
+                    return;
+                }
+                last_emit = Instant::now();
+            }
+            if let Ok(line) = serde_json::to_string(&ev) {
+                println!("{line}");
+            }
+            return;
+        }
+        if args.json {
+            return;
+        }
+        match ev {
+            BatchEvent::Started { total } => eprintln!("Starting batch of {total} song(s)..."),
+            BatchEvent::SongStarted { index, total, audio, .. } => {
+                eprintln!("[{}/{}] {}", index + 1, total, base_name(&audio));
+            }
+            BatchEvent::SongStage { index, audio, stage, progress } => {
+                if last_stage != Some((index, stage)) || last_emit.elapsed().as_millis() >= 500 || progress >= 1.0 {
+                    last_stage = Some((index, stage));
+                    last_emit = Instant::now();
+                    eprintln!("  {}: {} ({:.0}%)", base_name(&audio), stage_label(stage), progress * 100.0);
+                }
+            }
+            BatchEvent::SongFinished { result, .. } => match result.status {
+                BatchSongStatus::Synced => {
+                    let rep = result.report.as_ref();
+                    println!(
+                        "SYNCED   {} -> {} ({}/{} words)",
+                        base_name(&result.audio),
+                        result.output.display(),
+                        rep.map_or(0, |r| r.timed_words),
+                        rep.map_or(0, |r| r.total_words)
+                    );
+                }
+                BatchSongStatus::Skipped => {
+                    println!("SKIPPED  {} ({})", base_name(&result.audio), result.reason.unwrap_or_default());
+                }
+                BatchSongStatus::Unmatched => {
+                    println!("UNPAIRED {} (no lyrics)", base_name(&result.audio));
+                }
+                BatchSongStatus::DryRun => {
+                    println!("DRY-RUN  {} -> {}", base_name(&result.audio), result.output.display());
+                }
+                BatchSongStatus::Failed => {
+                    eprintln!("FAILED   {}: {}", base_name(&result.audio), result.error.unwrap_or_default());
+                }
+                BatchSongStatus::Cancelled => {
+                    eprintln!("CANCELLED {}", base_name(&result.audio));
+                }
+            },
+            BatchEvent::Finished { report } => {
+                eprintln!(
+                    "Done: {} synced, {} skipped, {} unmatched, {} failed",
+                    report.synced, report.skipped, report.unmatched, report.failed
+                );
+            }
+        }
+    });
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    }
+
+    Ok(if report.failed > 0 { 1 } else { 0 })
+}
+
+fn cmd_realign(args: RealignArgs) -> Result<()> {
+    let system = system::detect();
+    let (aligner_id, separator_id) =
+        resolve_models_with(&system, args.aligner.as_deref(), parse_separator_arg(args.separator.as_deref()), !args.dry_run)?;
+
+    let explicit_range = match (args.from, args.to) {
+        (Some(f), Some(t)) => Some((f, t)),
+        (None, None) => None,
+        _ => bail!("provide both --from and --to, or neither to infer the range from surrounding lines"),
+    };
+
+    let output = if args.dry_run {
+        None
+    } else {
+        Some(args.output.unwrap_or_else(|| {
+            let is_ttml = args
+                .lyrics
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "ttml" | "xml"));
+            if is_ttml { args.lyrics.clone() } else { args.lyrics.with_extension("ttml") }
+        }))
+    };
+
+    let mut pipeline = Pipeline::new(system)?;
+    let cancel = AtomicBool::new(false);
+    let realign_opts = RealignOptions {
+        line_ids: args.lines,
+        language: args.lang,
+        aligner_id,
+        separator_id,
+        explicit_range,
+        dry_run: args.dry_run,
+    };
+    let mut res = batch::realign_song(
+        &mut pipeline,
+        &args.audio,
+        &args.lyrics,
+        output.as_deref(),
+        &realign_opts,
+        &cancel,
+        &mut |stage, p| eprintln!("{}: {} ({:.0}%)", base_name(&args.audio), stage_label(stage), p * 100.0),
+    )?;
+    for notice in &res.notices {
+        eprintln!("notice: {notice}");
+    }
+    res.rendered = None;
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&res)?);
+    } else if res.dry_run {
+        println!(
+            "Dry run: would re-align {} line(s) in [{:.2}s, {:.2}s]",
+            res.lines_realigned, res.range.0, res.range.1
+        );
+    } else {
+        println!(
+            "Re-aligned {} line(s) in [{:.2}s, {:.2}s] -> {}",
+            res.lines_realigned,
+            res.range.0,
+            res.range.1,
+            res.output.as_ref().map_or("-".to_string(), |p| p.display().to_string())
+        );
+    }
+    Ok(())
+}
+
+fn cmd_inspect(lyrics_arg: &str, lang: &str, words: bool, json: bool) -> Result<()> {
+    let (raw, file_name) = read_input(lyrics_arg)?;
+    let (doc, format) = lyrics::parse_lyrics(&raw, lang, file_name.as_deref())?;
+    let insp = ops::inspect_doc(&doc, Some(format));
+
+    if json {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Payload<'a> {
+            #[serde(flatten)]
+            summary: &'a ops::LyricsInspection,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            doc: Option<&'a LyricsDoc>,
+        }
+        let payload = Payload { summary: &insp, doc: words.then_some(&doc) };
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+
+    println!(
+        "Format: {:?} · Timing: {:?} · Language: {}",
+        format,
+        insp.timing,
+        if insp.language.is_empty() { "-" } else { &insp.language }
+    );
+    println!(
+        "Sections: {} · Lines: {} ({} empty) · Words: {}/{} timed · Overlaps: {}",
+        insp.section_count, insp.line_count, insp.empty_line_count, insp.timed_words, insp.total_words, insp.overlap_count
+    );
+    if let Some(dur) = insp.duration {
+        println!("Duration: {dur:.3}s");
+    }
+    if !insp.info.is_empty() {
+        println!(
+            "Info: title={:?} artists={:?} album={:?} isrc={:?}",
+            insp.info.title, insp.info.artists, insp.info.album, insp.info.isrc
+        );
+    }
+    if !insp.overlaps.is_empty() {
+        println!("Overlaps:");
+        for o in &insp.overlaps {
+            println!("  {} {:?}[{}] {:?}: begin {:.3} < prev end {:.3}", o.line_id, o.lane, o.index, o.text, o.begin, o.prev_end);
+        }
+    }
+    if words {
+        for (s_idx, sec) in doc.sections.iter().enumerate() {
+            println!("\nSection {s_idx}: {}", sec.song_part.as_deref().unwrap_or("(none)"));
+            for line in &sec.lines {
+                let b = ops::line_begin(line).map_or("-".to_string(), |t| format!("{t:.3}s"));
+                let e = ops::line_end(line).map_or("-".to_string(), |t| format!("{t:.3}s"));
+                println!("  {} [{}] {b}..{e}: {}", line.id, line.agent, lyrics::plain::line_to_text(line));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn serialize_for_path(doc: &LyricsDoc, path: &Path) -> Result<String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "lrc" => Ok(to_lrc(doc, doc.timing == Timing::Word)),
+        "txt" => Ok(to_plain_text(doc)),
+        "json" => Ok(serde_json::to_string_pretty(doc)?),
+        _ => Ok(serialize_ttml(doc)),
+    }
+}
+
+fn cmd_edit(args: EditArgs) -> Result<()> {
+    if args.lyrics == "-" && args.output.is_none() && !args.stdout {
+        bail!("use -o <path> or --stdout when editing lyrics from stdin");
+    }
+    let (raw, file_name) = read_input(&args.lyrics)?;
+    let (mut doc, format) = lyrics::parse_lyrics(&raw, "", file_name.as_deref())?;
+
+    let mut edit_ops: Vec<EditOp> = Vec::new();
+    if let Some(patch_arg) = &args.patch {
+        let (patch_raw, _) = read_input(patch_arg)?;
+        let parsed: PatchInput = serde_json::from_str(&patch_raw).context("parsing --patch JSON")?;
+        match parsed {
+            PatchInput::List(list) => edit_ops.extend(list),
+            PatchInput::Object { ops } => edit_ops.extend(ops),
+        }
+    }
+    if let Some(language) = args.lang {
+        edit_ops.push(EditOp::SetLanguage { language });
+    }
+    let artists = (args.clear_artists || !args.artists.is_empty()).then_some(args.artists);
+    let songwriters = (args.clear_songwriters || !args.songwriters.is_empty()).then_some(args.songwriters);
+    if args.title.is_some() || artists.is_some() || args.album.is_some() || args.isrc.is_some() || songwriters.is_some() {
+        edit_ops.push(EditOp::SetSongInfo {
+            title: args.title,
+            artists,
+            album: args.album,
+            isrc: args.isrc,
+            songwriters,
+            agents: None,
+        });
+    }
+    for spec in args.set_lines {
+        let (id, text) = spec
+            .split_once('=')
+            .with_context(|| format!("invalid --set-line '{spec}', expected ID=TEXT"))?;
+        edit_ops.push(EditOp::EditLine { line_id: id.trim().to_string(), text: text.to_string() });
+    }
+    for spec in args.set_agents {
+        let (ids_str, agent) = spec
+            .split_once('=')
+            .with_context(|| format!("invalid --set-agent '{spec}', expected IDS=AGENT"))?;
+        let line_ids: Vec<String> = ids_str.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        edit_ops.push(EditOp::SetAgent { line_ids, agent: agent.trim().to_string() });
+    }
+    if let Some(delta) = args.offset {
+        edit_ops.push(EditOp::Offset { delta, line_ids: args.offset_lines });
+    }
+    if let Some(max_gap) = args.fill_gaps {
+        edit_ops.push(EditOp::FillGaps { max_gap });
+    }
+    if args.snap_overlaps {
+        edit_ops.push(EditOp::SnapOverlaps);
+    }
+
+    let applied = ops::apply_edits(&mut doc, &edit_ops)?;
+    let insp = ops::inspect_doc(&doc, Some(format));
+
+    if args.stdout {
+        let rendered = serialize_ttml(&doc);
+        print!("{rendered}");
+        if !rendered.ends_with('\n') {
+            println!();
+        }
+        return Ok(());
+    }
+
+    let out_path = args.output.unwrap_or_else(|| PathBuf::from(&args.lyrics));
+    let rendered = serialize_for_path(&doc, &out_path)?;
+    atomic_write_text(&out_path, &rendered)?;
+
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "output": out_path,
+                "applied": applied,
+                "inspection": insp,
+            }))?
+        );
+    } else {
+        println!("Applied {applied} edit(s) -> {}", out_path.display());
+    }
+    Ok(())
+}
+
+fn cmd_convert(input: &str, to: ConvertFormat, output: Option<&Path>, lang: &str) -> Result<()> {
+    let (raw, file_name) = read_input(input)?;
+    let (doc, _) = lyrics::parse_lyrics(&raw, lang, file_name.as_deref())?;
+    let rendered = match to {
+        ConvertFormat::Ttml => serialize_ttml(&doc),
+        ConvertFormat::Plain => to_plain_text(&doc),
+        ConvertFormat::Lrc => to_lrc(&doc, false),
+        ConvertFormat::EnhancedLrc => to_lrc(&doc, true),
+        ConvertFormat::Json => serde_json::to_string_pretty(&doc)?,
+    };
+    if let Some(out) = output {
+        atomic_write_text(out, &rendered)?;
+    } else {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(rendered.as_bytes())?;
+        if !rendered.ends_with('\n') {
+            stdout.write_all(b"\n")?;
+        }
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
+fn cmd_transcribe(audio: &Path, aligner: Option<&str>, separator: Option<&str>, json: bool) -> Result<()> {
+    if !audio.exists() {
+        bail!("audio file does not exist: {}", audio.display());
+    }
+    let system = system::detect();
+    let (aligner_id, separator_id) = resolve_models_with(&system, aligner, parse_separator_arg(separator), true)?;
+    let mut pipeline = Pipeline::new(system)?;
+    let req = Request {
+        audio: audio.to_path_buf(),
+        aligner: aligner_id.clone(),
+        separator: separator_id.clone(),
+    };
+    let cancel = AtomicBool::new(false);
+    let em_res = pipeline
+        .emissions(&req, &cancel, &mut |stage, p| {
+            eprintln!("{}: {} ({:.0}%)", base_name(audio), stage_label(stage), p * 100.0);
+        })
+        .map(|e| e.duration());
+    let notices = pipeline.take_notices();
+    let duration = em_res?;
+    for n in &notices {
+        eprintln!("notice: {n}");
+    }
+    let transcript = pipeline.transcript().unwrap_or_default();
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "audio": audio,
+                "alignerId": aligner_id,
+                "separatorId": separator_id,
+                "duration": duration,
+                "notices": notices,
+                "transcript": transcript,
+            }))?
+        );
+    } else {
+        println!("{transcript}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_negative_offset_and_separator_none() {
+        let cli = Cli::try_parse_from(["soloveyko", "edit", "song.ttml", "--offset", "-0.25", "-o", "out.ttml"]).unwrap();
+        let Command::Edit(e) = cli.command else { panic!("expected edit") };
+        assert_eq!(e.offset, Some(-0.25));
+
+        assert_eq!(parse_separator_arg(None), None);
+        assert_eq!(parse_separator_arg(Some("none")), Some(None));
+        assert_eq!(parse_separator_arg(Some("NONE")), Some(None));
+        assert_eq!(parse_separator_arg(Some("mdx-voc-ft")), Some(Some("mdx-voc-ft")));
+    }
+
+    #[test]
+    fn manifest_distinguishes_omitted_vs_null_separator() {
+        let omitted: ManifestObject = serde_json::from_str(r#"{"pairs": []}"#).unwrap();
+        assert_eq!(omitted.separator_id, None);
+
+        let nulled: ManifestObject = serde_json::from_str(r#"{"pairs": [], "separatorId": null}"#).unwrap();
+        assert_eq!(nulled.separator_id, Some(None));
+
+        let set: ManifestObject = serde_json::from_str(r#"{"pairs": [], "separatorId": "mdx-voc-ft"}"#).unwrap();
+        assert_eq!(set.separator_id, Some(Some("mdx-voc-ft".to_string())));
+    }
+}

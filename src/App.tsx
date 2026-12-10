@@ -136,9 +136,38 @@ export function App() {
       }
     }
   };
+  const openLaunchPaths = async (paths: string[]) => {
+    if (paths.length === 2) {
+      const k0 = kindOf(paths[0]!);
+      const k1 = kindOf(paths[1]!);
+      if ((k0 === "audio" && k1 === "lyrics") || (k0 === "lyrics" && k1 === "audio")) {
+        const audioPath = k0 === "audio" ? paths[0]! : paths[1]!;
+        const lyricsPath = k0 === "lyrics" ? paths[0]! : paths[1]!;
+        await openAudio(audioPath);
+        try {
+          const next = parseLyrics(await readText(lyricsPath), language, baseName(lyricsPath));
+          loadDoc(next, /\.(ttml|xml)$/i.test(lyricsPath) ? lyricsPath : null);
+        } catch (e) {
+          notify(`Couldn't read the file: ${String(e)}`);
+        }
+        return;
+      }
+    }
+    await openDropped(paths);
+  };
   const latestDrop = useRef(openDropped);
   latestDrop.current = openDropped;
+  const latestLaunch = useRef(openLaunchPaths);
+  latestLaunch.current = openLaunchPaths;
   useEffect(() => onFilesDropped((paths) => void latestDrop.current(paths), setDragging), []);
+  const launchLoaded = useRef(false);
+  useEffect(() => {
+    if (!inTauri || launchLoaded.current) return;
+    launchLoaded.current = true;
+    void call("take_launch_paths").then((paths) => {
+      if (paths.length > 0) void latestLaunch.current(paths);
+    });
+  }, []);
 
   const save = useCallback(
     async (saveAs: boolean) => {

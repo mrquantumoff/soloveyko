@@ -3,7 +3,50 @@
 fn main() {
     #[cfg(target_os = "linux")]
     appimage_env();
-    soloveyko_lib::run()
+
+    let args: Vec<std::ffi::OsString> = std::env::args_os()
+        .skip(1)
+        .filter(|a| !a.to_string_lossy().starts_with("-psn_"))
+        .collect();
+
+    if args.is_empty() {
+        soloveyko_lib::run(Vec::new());
+        return;
+    }
+
+    let first = args[0].to_string_lossy();
+    let wants_help = args.get(1).is_some_and(|a| a == "--help" || a == "-h");
+    if (first == "open" || first == "gui") && !wants_help {
+        let paths = args[1..].iter().map(resolve_launch_path).collect();
+        soloveyko_lib::run(paths);
+        return;
+    }
+
+    #[cfg(windows)]
+    attach_console();
+    std::process::exit(soloveyko_cli::run_from_args(std::env::args_os()));
+}
+
+fn resolve_launch_path(arg: &std::ffi::OsString) -> String {
+    let p = std::path::PathBuf::from(arg);
+    let full = if p.is_absolute() {
+        p
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(p)
+    } else {
+        p
+    };
+    std::fs::canonicalize(&full).unwrap_or(full).to_string_lossy().into_owned()
+}
+
+#[cfg(windows)]
+fn attach_console() {
+    unsafe extern "system" {
+        fn AttachConsole(dwProcessId: u32) -> i32;
+    }
+    unsafe {
+        AttachConsole(u32::MAX);
+    }
 }
 
 /// Fixes up the environment the AppImage launcher leaves us in.

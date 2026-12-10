@@ -129,6 +129,8 @@ export interface Commands {
   /** Progress arrives as `align-progress` events. Emissions are cached per audio + model + separator. */
   align: { args: { request: AlignRequest }; result: AlignedLine[] };
   cancel_align: { args: Record<string, never>; result: void };
+  /** Files or folders passed via `soloveyko open ...`, consumed once on launch. */
+  take_launch_paths: { args: Record<string, never>; result: string[] };
   /** Null when there is no newer public release, or in builds that can't update themselves. */
   check_update: { args: Record<string, never>; result: UpdateInfo | null };
   /** Downloads and installs the update found by `check_update`, then restarts the app. */

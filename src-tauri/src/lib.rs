@@ -13,9 +13,10 @@ pub struct AppState {
     pipeline: Mutex<Pipeline>,
     downloads: Mutex<HashMap<String, Arc<AtomicBool>>>,
     align_cancel: Arc<AtomicBool>,
+    launch_paths: Mutex<Vec<String>>,
 }
 
-pub fn run() {
+pub fn run(launch_paths: Vec<String>) {
     let system = system::detect();
     let pipeline = Pipeline::new(system.clone()).expect("failed to start ONNX Runtime");
     tauri::Builder::default()
@@ -28,6 +29,7 @@ pub fn run() {
             pipeline: Mutex::new(pipeline),
             downloads: Mutex::default(),
             align_cancel: Arc::default(),
+            launch_paths: Mutex::new(launch_paths),
         })
         .invoke_handler(tauri::generate_handler![
             commands::system_info,
@@ -39,6 +41,7 @@ pub fn run() {
             commands::load_spectrogram,
             commands::align,
             commands::cancel_align,
+            commands::take_launch_paths,
             updates::check_update,
             updates::install_update,
         ])

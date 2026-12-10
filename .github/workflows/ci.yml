@@ -47,6 +47,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
       - run: cargo test -p soloveyko-core --features ${{ matrix.features }}
+      - run: cargo test -p soloveyko-cli --features ${{ matrix.features }}
       - run: cargo build -p soloveyko --features ${{ matrix.features }}
       - name: Hardware detection smoke test
         run: cargo run -p soloveyko-core --bin sysinfo --features ${{ matrix.features }}

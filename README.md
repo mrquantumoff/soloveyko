@@ -14,6 +14,42 @@ A desktop app that turns plain lyrics into word-synced Apple Music TTML. The ali
 
 Dropping one audio or lyrics file on the window opens it in the editor.
 
+## CLI and AI agents
+
+Both the desktop app (`soloveyko`) and the standalone headless binary (`soloveyko-cli`) provide a CLI and an [MCP](https://modelcontextprotocol.io) server so scripts and AI agents can batch-sync songs, inspect/edit TTML, and re-align problem lines without a GUI.
+
+```sh
+soloveyko system --json                                 # hardware info and recommended models
+soloveyko models list --json                            # installed models and fit
+soloveyko models download --recommended                 # download default aligner + separator
+soloveyko match ~/Music/album --json                    # preview audio/lyrics pairings and guesses
+soloveyko batch ~/Music/album --jsonl                   # batch-sync folders (streams NDJSON events)
+soloveyko sync song.mp3 --lyrics song.txt --transcript  # sync one file and print what the model heard
+soloveyko inspect song.ttml --words --json              # word timings, metadata, and overlap checks
+soloveyko realign song.mp3 song.ttml --lines L3,L4      # re-align specific lines in place
+soloveyko edit song.ttml --title "Track" --offset -0.1  # edit metadata, timings, or apply JSON patches
+soloveyko convert song.ttml --to enhanced-lrc           # convert between plain, LRC, enhanced LRC, TTML, JSON
+soloveyko transcribe song.mp3 --json                    # greedy CTC transcript of separated vocals
+soloveyko open song.mp3 song.ttml                       # open synced files in the desktop editor
+```
+
+`batch` also accepts `--pair AUDIO=LYRICS`, `--manifest file.json` (array of `{ audio, lyrics, output, language, info, songwriters }`, or an object with `pairs`, `outDir`, `overwrite`, `skipGuessed`, `failFast`, `dryRun`, `alignerId`, `separatorId`), `--out-dir`, `--overwrite`, `--skip-guessed`, and `--dry-run`.
+
+### MCP server
+
+Run `soloveyko mcp` (or `soloveyko-cli mcp`) over stdio to expose tools (`system_info`, `list_models`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio`, `convert_lyrics`), resources (`soloveyko://system`, `soloveyko://models`, `soloveyko://cache`), and workflow prompts. The server keeps models loaded and caches the most recent song's acoustic emissions across calls so follow-up `transcribe_audio` and `realign_lines` calls avoid re-running the neural network.
+
+```json
+{
+  "mcpServers": {
+    "soloveyko": {
+      "command": "soloveyko",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
 ## Models
 
 The Models panel detects your GPU and VRAM, recommends a setup, and labels every model by how it runs on your machine: recommended, good, slow, or too big.
@@ -51,6 +87,7 @@ You need Rust (edition 2024), [Bun](https://bun.sh), and the [Tauri prerequisite
 bun install
 bun run tauri dev      # run in development
 bun run tauri build    # installers in target/release/bundle
+cargo cli-build        # standalone headless CLI binary (or cli-build-cuda)
 ```
 
 ### GPU backends
