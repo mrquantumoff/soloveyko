@@ -32,7 +32,7 @@ cargo build -p soloveyko --features webgpu
 
 The core needs exactly one GPU backend feature set: `webgpu` (Linux), `cuda`, `directml`, `cuda,directml` (Windows) or `coreml` (macOS). Plain `cargo` builds must pass `--features`; the app gets them from the Tauri config. `cargo eval-build` / `cargo eval-build-cuda` and `cargo cli-build` / `cargo cli-build-cuda` are aliases for release builds of the core and CLI.
 
-CI (`.github/workflows/ci.yml`) runs the frontend build, tests and lint, then `cargo test` and `cargo build` for every backend. Run the frontend checks and the core tests before committing.
+CI (`.github/workflows/ci.yml`) runs the frontend build, tests and lint, then `cargo test` and `cargo build` for every backend. macOS (`coreml`) is skipped in CI and releases unless the `BUILD_MACOS` repository variable is `true`. Run the frontend checks and the core tests before committing.
 
 ## Conventions
 

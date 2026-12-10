@@ -3,10 +3,16 @@ name: Release
 # Pushing a v* tag builds signed installers for every platform and GPU flavor into a draft release,
 # then submits the release to the Quadrant updates API, where Relman publishes it to users.
 # Running it by hand builds the same installers as workflow artifacts and touches nothing else.
+# macOS is skipped unless the run asks for it or the BUILD_MACOS repository variable is "true".
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also build the macOS installer
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -53,6 +59,8 @@ jobs:
           - os: macos-latest
             flavor: coreml
             args: ""
+        exclude:
+          - os: ${{ (inputs.macos || vars.BUILD_MACOS == 'true') && 'none' || 'macos-latest' }}
     name: ${{ matrix.os }} (${{ matrix.flavor }})
     runs-on: ${{ matrix.os }}
     steps:

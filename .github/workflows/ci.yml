@@ -30,6 +30,9 @@ jobs:
             features: cuda,directml
           - os: macos-latest
             features: coreml
+        # macOS runs only when the BUILD_MACOS repository variable is "true".
+        exclude:
+          - os: ${{ vars.BUILD_MACOS == 'true' && 'none' || 'macos-latest' }}
     name: ${{ matrix.os }} (${{ matrix.features }})
     runs-on: ${{ matrix.os }}
     steps:
