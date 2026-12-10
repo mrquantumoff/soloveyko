@@ -3,10 +3,32 @@
 A desktop app that turns plain lyrics into word-synced Apple Music TTML. The alignment models download once and then run locally on your GPU or CPU.
 
 1. Open the song's audio, or paste a Spotify or YouTube link (see [Songs from links](#songs-from-links)).
-2. Paste or import the lyrics: plain text, LRC or TTML. `[Chorus]` headers name sections and `(parentheses)` mark backing vocals (in LRC too).
+2. Paste or import the lyrics: plain text, LRC or TTML. `[Chorus]` headers name sections and `(parentheses)` mark backing vocals, in LRC too.
 3. Press **Sync**. The app strips the beat with UVR MDX-Net, runs Meta's Omnilingual CTC model and force-aligns every word.
-4. Fix what needs fixing on the waveform timeline. You can drag words, nudge with `[` and `]`, tap-sync, or re-align single lines. Words the model was unsure of are flagged. Drag across empty timeline to box-select words (Shift or Ctrl adds to the selection, Ctrl-click toggles one word), then drag any selected word to move them all. Each line has a bar above its words that spans its first word's start to its last word's end; drag it to move the line, or Ctrl/Shift-click bars to select several lines and drag them together. Alt-drag a word to move its whole line. Click the ruler or empty timeline to seek, and pick a slower playback speed or a lower volume next to the clock for fast passages. The Spectrogram button swaps the waveform for a spectrogram, which shows where each syllable starts. Drag the line under the waveform to make the main lane taller or shorter, the line under the main lane to size the gap, and the line above the adlib lane to size that lane; the line follows the pointer, and double-clicking it restores the default. Word drags start once the pointer moves a few pixels, so clicking a word never retimes it. Drag a word's end, or just outside the end of a narrow word, to stretch it. Snapping to neighbours and the playhead lets go of where the drag started, and Shift turns it off. Lines that overlap, such as a second singer starting before the first finishes, split their rows in two and light up together in the preview. Song info sets the title, artists, album, ISRC, songwriters and singer names written into the TTML. Drag the borders between panels to resize them; double-click a border to reset it. Everything also works from the keyboard. Space plays or pauses, the arrow keys nudge the selected word, and Tab reaches every control. Tab to the ruler and use the arrow keys, Page Up/Down, Home or End to move the playhead. Tab to a panel border or a lane line and use the arrow keys to resize it. Press Enter on a line in the preview to jump to it. Escape closes the Models panel.
+4. Fix what needs fixing on the waveform timeline (see [Editing](#editing)).
 5. Save or export the TTML.
+
+## Editing
+
+Words the model was unsure of are flagged on the timeline.
+
+- **Words.** Drag a word to move it. A drag starts once the pointer moves a few pixels, so clicking a word never retimes it. Drag a word's end, or just past the end of a narrow word, to stretch it. Nudge the selected word with `[` and `]`.
+- **Selections.** Drag across empty timeline to box-select words. Shift or Ctrl adds to the selection, and Ctrl-click toggles one word. Drag any selected word to move them all.
+- **Lines.** A bar above each line spans its first word's start to its last word's end. Drag it to move the line, or Ctrl/Shift-click bars to select several lines and drag them together. Alt-drag a word to move its whole line. Lines can also be tap-synced or re-aligned on their own.
+- **Snapping.** Words snap to their neighbours and the playhead, not to where the drag started. Hold Shift to turn snapping off.
+- **Overlaps.** Lines that overlap, such as a second singer starting before the first finishes, split their rows in two and light up together in the preview.
+- **Playback.** Click the ruler or empty timeline to seek. For fast passages, pick a slower speed or a lower volume next to the clock. **Spectrogram** swaps the waveform for a spectrogram, which shows where each syllable starts.
+- **Layout.** Drag the borders between panels to resize them. In the timeline, the line under the waveform sizes the main lane, the line under the main lane sizes the gap, and the line above the adlib lane sizes that lane. Double-click a border or line to reset it.
+- **Song info** sets the title, artists, album, ISRC, songwriters and singer names written into the TTML.
+
+### Keyboard
+
+Everything works from the keyboard, and Tab reaches every control.
+
+- Space plays or pauses. The arrow keys nudge the selected word.
+- On the ruler, the arrow keys, Page Up/Down, Home and End move the playhead.
+- On a panel border or lane line, the arrow keys resize it.
+- Enter on a line in the preview jumps to it. Escape closes the Models panel.
 
 ## Batch sync
 
@@ -14,9 +36,21 @@ A desktop app that turns plain lyrics into word-synced Apple Music TTML. The ali
 
 Dropping one audio or lyrics file on the window opens it in the editor.
 
+## Songs from links
+
+**Open link…** downloads a song instead of opening a file. It takes a Spotify track link or any link [yt-dlp](https://github.com/yt-dlp/yt-dlp) can download. Type an artist and title instead to search YouTube and pick a result. You need yt-dlp installed; ffmpeg isn't needed.
+
+Spotify doesn't let apps download its audio. For a Spotify link, the app reads the track's title, artists and length from Spotify, then picks a YouTube upload of the same length (within 3 seconds) that isn't a live, remix or other version. Among those it prefers YouTube's "Topic" uploads of the album audio, then the artist's own channel, then the closest length. YouTube search rarely returns Topic uploads, so the pick is often a lyric video or the artist's audio upload. The TTML is timed against that upload, so a different edit, such as a music video with an intro, would be wrong for the released song. The app shows which upload it picked. If nothing matches, it says so, and you can paste the right YouTube link instead. The title and artists fill in the song info when it's empty.
+
+Downloads go to a temporary folder. The app deletes a download, with its playback copy and spectrogram, when you open other audio. It deletes the rest when its window closes. Downloads a crashed window left behind are deleted at the next start; windows open side by side never delete each other's.
+
+In **Batch…**, **Add links…** takes one link per line. Each song is paired with lyrics by its artist and title, then downloaded when its turn comes and deleted as soon as it's synced. TTML for these songs needs a folder to go in. **Open** on a finished song downloads the same upload again. Links to playlists, albums or channels aren't accepted.
+
+Set `SOLOVEYKO_YTDLP` to use a yt-dlp other than the one on your `PATH`.
+
 ## CLI and AI agents
 
-Both the desktop app (`soloveyko`) and the standalone headless binary (`soloveyko-cli`) provide a CLI and an [MCP](https://modelcontextprotocol.io) server so scripts and AI agents can batch-sync songs, inspect/edit TTML, and re-align problem lines without a GUI.
+The desktop app (`soloveyko`) and the standalone headless binary (`soloveyko-cli`) both include a CLI and an [MCP](https://modelcontextprotocol.io) server. Scripts and AI agents can use them to batch-sync songs, inspect and edit TTML, and re-align problem lines without the GUI.
 
 ```sh
 soloveyko system --json                                 # hardware info and recommended models
@@ -33,19 +67,21 @@ soloveyko transcribe song.mp3 --json                    # greedy CTC transcript 
 soloveyko open song.mp3 song.ttml                       # open synced files in the desktop editor
 ```
 
-`batch` also accepts `--pair AUDIO=LYRICS`, `--manifest file.json` (array of `{ audio, lyrics, output, language, info, songwriters }`, or an object with `pairs`, `outDir`, `overwrite`, `skipGuessed`, `failFast`, `dryRun`, `alignerId`, `separatorId`), `--out-dir`, `--overwrite`, `--skip-guessed`, and `--dry-run`.
+`batch` also takes `--pair AUDIO=LYRICS`, `--out-dir`, `--overwrite`, `--skip-guessed`, `--dry-run` and `--manifest file.json`. A manifest is an array of `{ audio, lyrics, output, language, info, songwriters }`, or an object with `pairs`, `outDir`, `overwrite`, `skipGuessed`, `failFast`, `dryRun`, `alignerId` and `separatorId`.
 
 ### MCP server
 
-Run `soloveyko mcp` (or `soloveyko-cli mcp`) over stdio to expose tools (`system_info`, `list_models`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio`, `convert_lyrics`), resources (`soloveyko://system`, `soloveyko://models`, `soloveyko://cache`), and workflow prompts. The server keeps models loaded and caches the most recent song's acoustic emissions across calls so follow-up `transcribe_audio` and `realign_lines` calls avoid re-running the neural network.
+`soloveyko mcp` (or `soloveyko-cli mcp`) runs the server over stdio. It offers these tools: `system_info`, `list_models`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio` and `convert_lyrics`. It also offers the resources `soloveyko://system`, `soloveyko://models` and `soloveyko://cache`, plus workflow prompts. The server keeps models loaded between calls. It also keeps the last song's acoustic emissions, so follow-up `transcribe_audio` and `realign_lines` calls skip the neural network.
 
-In the desktop app, open **Settings** to enable or auto-enable the MCP server for detected Claude Code, Claude Desktop, and Codex configurations (and refresh the binary path on startup), or manage them from the terminal:
+In the desktop app, **Settings** adds the server to Claude Code, Claude Desktop and Codex. Turn on auto-enable to add it to every detected client and keep its path current at each start. The same works from the terminal:
 
 ```sh
 soloveyko mcp status                  # inspect Claude Code, Claude Desktop and Codex configs
 soloveyko mcp install                 # enable in all detected clients (or pass --all / client IDs)
 soloveyko mcp uninstall claude-code   # remove from specific clients (or --all)
 ```
+
+For other MCP clients, add the server to their config:
 
 ```json
 {
@@ -57,18 +93,6 @@ soloveyko mcp uninstall claude-code   # remove from specific clients (or --all)
   }
 }
 ```
-
-## Songs from links
-
-**Open link…** downloads a song instead of opening a file. It takes a Spotify track link or any link [yt-dlp](https://github.com/yt-dlp/yt-dlp) can download. Type an artist and title instead to search YouTube and pick a result. You need yt-dlp installed; ffmpeg isn't needed.
-
-Spotify doesn't let apps download its audio. For a Spotify link, the app reads the track's title, artists and length from Spotify, then picks a YouTube upload of the same length (within 3 seconds) that isn't a live, remix or other version. Among those it prefers YouTube's "Topic" uploads of the album audio, then the artist's own channel, then the closest length. YouTube search rarely returns Topic uploads, so the pick is often a lyric video or the artist's audio upload. The TTML is timed against that upload, so a different edit, such as a music video with an intro, would be wrong for the released song. The app shows which upload it picked. If nothing matches, it says so, and you can paste the right YouTube link instead. The title and artists fill in the song info when it's empty.
-
-Downloads go to a temporary folder. The app deletes a download, with its playback copy and spectrogram, when you open other audio. It deletes the rest when its window closes. Downloads a crashed window left behind are deleted at the next start; windows open side by side never delete each other's.
-
-In **Batch…**, **Add links…** takes one link per line. Each song is paired with lyrics by its artist and title, then downloaded when its turn comes and deleted as soon as it's synced. TTML for these songs needs a folder to go in. **Open** on a finished song downloads the same upload again. Links to playlists, albums or channels aren't accepted.
-
-Set `SOLOVEYKO_YTDLP` to use a yt-dlp other than the one on your `PATH`.
 
 ## Models
 
