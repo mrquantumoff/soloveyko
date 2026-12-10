@@ -1,7 +1,8 @@
 name: Release
 
 # Pushing a v* tag builds signed installers for every platform and GPU flavor into a draft release,
-# then submits the release to the Quadrant updates API, where Relman publishes it to users.
+# publishes it as the latest release once every installer is in, then submits it to the Quadrant
+# updates API, where Relman publishes it to users.
 # Running it by hand builds the same installers as workflow artifacts and touches nothing else.
 # macOS is skipped unless the run asks for it or the BUILD_MACOS repository variable is "true".
 on:
@@ -139,6 +140,19 @@ jobs:
           cat latest.json
           gh api -X POST -H "Content-Type: application/json" --input latest.json \
             "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=latest.json" > /dev/null
+      # Before the updates API: a draft's download links don't work. Prereleases leave "latest" alone.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          RELEASE_ID: ${{ needs.draft.outputs.id }}
+        run: |
+          case "$TAG" in
+            *-*) prerelease=true latest=false ;;
+            *) prerelease=false latest=true ;;
+          esac
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -F prerelease="$prerelease" -f make_latest="$latest" -q '"Published \(.html_url)"'
       - name: Submit to the Quadrant updates API
         env:
           TAG: ${{ github.ref_name }}
