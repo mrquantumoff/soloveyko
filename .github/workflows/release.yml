@@ -23,8 +23,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate -q ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)
-          if [ -z "$id" ]; then
+          # Look the tag up directly (drafts included); paging the whole release list broke the v0.5.0 run with "unexpected end of JSON input".
+          if ! id=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json databaseId -q .databaseId 2>err.txt); then
+            grep -q "release not found" err.txt || { cat err.txt; exit 1; }
             id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$TAG" -f name="Soloveyko $TAG" -F draft=true \
               -f body="See the README for which build to pick. The -cuda builds need an NVIDIA GPU with the CUDA 13 runtime installed." -q .id)
           fi
