@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import { Icon } from "../ui";
 
 export const LANGUAGES: [code: string, name: string][] = [
@@ -54,8 +55,25 @@ interface Props {
 
 export function TopBar(p: Props) {
   const known = LANGUAGES.some(([code]) => code === p.language);
+  const bar = useRef<HTMLElement>(null);
+  const batch = p.onBatch !== undefined;
+  useLayoutEffect(() => {
+    const el = bar.current;
+    if (!el) return;
+    // Hide the fewest labels that let every button fit: minor ones (t1) first, then the rest.
+    const fit = () => {
+      for (const level of ["0", "1", "2"]) {
+        el.dataset.compact = level;
+        if (el.scrollWidth <= el.clientWidth) break;
+      }
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [p.language, p.canSync, batch]);
   return (
-    <header className="topbar">
+    <header className="topbar" ref={bar}>
       <div className="brand">
         <img src="/favicon.svg" alt="" />
         <span className="label t1">Soloveyko</span>
@@ -120,7 +138,7 @@ export function TopBar(p: Props) {
           <Icon name="settings" />
           <span className="label t2">Settings</span>
         </button>
-        <button className={p.aligning ? "primary busy" : "primary"} onClick={p.onSync} disabled={p.aligning} title={p.syncHint}>
+        <button className={p.aligning ? "primary busy" : "primary"} onClick={p.aligning ? undefined : p.onSync} aria-disabled={p.aligning} title={p.syncHint}>
           <Icon name="sync" />
           {p.canSync ? "Sync" : "Sync…"}
         </button>

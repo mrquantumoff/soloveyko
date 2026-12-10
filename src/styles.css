@@ -455,30 +455,17 @@ input[type="radio"] {
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   scrollbar-width: none;
-  container-type: inline-size;
 }
 
-/* Labels give way to icons as the window narrows: minor actions first, then the rest. Hidden labels stay the buttons' accessible names. */
-@container (max-width: 1360px) {
-  .topbar .label.t1 {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-}
-
-@container (max-width: 1010px) {
-  .topbar .label.t2 {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
+/* TopBar sets data-compact to the fewest hidden labels that fit. Hidden labels stay the buttons' accessible names. */
+.topbar[data-compact="1"] .label.t1,
+.topbar[data-compact="2"] .label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .brand {
@@ -503,6 +490,11 @@ input[type="radio"] {
 }
 
 /* Top-bar actions read as quiet pills until hovered. */
+/* Anchors the visually hidden labels so they never widen the scrolling toolbar. */
+.topbar .group > button {
+  position: relative;
+}
+
 .topbar .group > button:not(.primary) {
   background: transparent;
   border-color: transparent;
