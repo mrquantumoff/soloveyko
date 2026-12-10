@@ -37,6 +37,17 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   );
 }
 
+/** A determinate progress bar; `value` runs from 0 to 1. */
+export function Progress({ value, label, small, children }: { value: number; label: string; small?: boolean; children?: ReactNode }) {
+  const pct = Math.round(value * 100);
+  return (
+    <span className={small ? "progress small" : "progress"} role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+      <span className="progress-bar" style={{ width: `${pct}%` }} />
+      {children}
+    </span>
+  );
+}
+
 export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -116,7 +127,7 @@ export function useToasts(): [Toast[], (message: string) => void, (id: number) =
 
 export function Toasts({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: number) => void }) {
   return (
-    <div className="toasts" role="status">
+    <div className="toasts" role="alert">
       {toasts.map((t) => (
         <div key={t.id} className="toast">
           <Icon name="warning" />

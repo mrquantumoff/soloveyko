@@ -7,7 +7,7 @@ import { editorReducer, initEditor } from "../editor/state";
 import type { LyricsDoc } from "../lyrics/model";
 import { parseLyrics } from "../lyrics/parse";
 import { serializeTtml } from "../lyrics/ttml";
-import { Icon, Modal } from "../ui";
+import { Icon, Modal, Progress } from "../ui";
 import { STAGE_LABEL } from "./StatusBar";
 
 type Status =
@@ -310,9 +310,7 @@ function StatusCell({ status, hasLyrics, disabled, onOpen }: { status: Status; h
       return (
         <span className="batch-running">
           {status.stage ? STAGE_LABEL[status.stage] : "Starting…"}
-          <span className="progress small">
-            <span className="progress-bar" style={{ width: `${Math.round(status.progress * 100)}%` }} />
-          </span>
+          <Progress small label="Sync progress" value={status.progress} />
         </span>
       );
     case "done":

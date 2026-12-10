@@ -1,4 +1,5 @@
 import type { AlignProgress, AlignStage } from "../api";
+import { Progress } from "../ui";
 
 export const STAGE_LABEL: Record<AlignStage, string> = {
   "loading-model": "Loading model",
@@ -23,15 +24,18 @@ export function StatusBar(p: Props) {
     <footer className="statusbar">
       <span className={`doc-name ${p.dirty ? "dirty" : ""}`} title={p.dirty ? "Unsaved changes" : "Saved"}>
         {p.fileName}
-        {p.dirty && <span className="dirty-dot" aria-label="Unsaved changes" />}
+        {p.dirty && (
+          <>
+            <span className="dirty-dot" aria-hidden="true" />
+            <span className="sr-only">, unsaved changes</span>
+          </>
+        )}
       </span>
       <span className="muted">{p.wordStats}</span>
       {p.align && (
         <span className="align-status">
-          <span>{p.align === "starting" ? "Starting…" : STAGE_LABEL[p.align.stage]}</span>
-          <span className="progress small">
-            <span className="progress-bar" style={{ width: `${p.align === "starting" ? 0 : p.align.progress * 100}%` }} />
-          </span>
+          <span role="status">{p.align === "starting" ? "Starting…" : STAGE_LABEL[p.align.stage]}</span>
+          <Progress small label="Sync progress" value={p.align === "starting" ? 0 : p.align.progress} />
           <button className="text-btn" onClick={p.onCancelAlign}>
             Cancel
           </button>

@@ -80,7 +80,7 @@ export function SongInfoDialog({ doc, audioName, onSave, onClose }: Props) {
           {agents.map((a) => (
             <div key={a.id} className="song-info-agent">
               <code>{a.id}</code>
-              <input value={a.name ?? ""} placeholder="Name (optional)" onChange={(e) => setAgent(a.id, { name: e.target.value.trim() ? e.target.value : null })} />
+              <input value={a.name ?? ""} placeholder="Name (optional)" aria-label={`${a.id} name`} onChange={(e) => setAgent(a.id, { name: e.target.value.trim() ? e.target.value : null })} />
               <select value={a.type} onChange={(e) => setAgent(a.id, { type: e.target.value as Agent["type"] })} aria-label={`${a.id} type`}>
                 <option value="person">Person</option>
                 <option value="group">Group</option>

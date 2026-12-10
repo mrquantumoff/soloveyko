@@ -18,6 +18,7 @@ interface Props {
   dispatch: Dispatch<Action>;
   onTap: () => void;
   onRealign: () => void;
+  onError: (message: string) => void;
 }
 
 function Clock({ player, duration }: { player: Player; duration: number }) {
@@ -29,7 +30,7 @@ function Clock({ player, duration }: { player: Player; duration: number }) {
   );
 }
 
-function TimeField({ label, value, onChange }: { label: string; value: number | null; onChange: (t: number) => void }) {
+function TimeField({ label, value, onChange, onError }: { label: string; value: number | null; onChange: (t: number) => void; onError: (message: string) => void }) {
   return (
     <label className="time-field">
       <span>{label}</span>
@@ -42,8 +43,13 @@ function TimeField({ label, value, onChange }: { label: string; value: number | 
         disabled={value === null}
         onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
         onBlur={(e) => {
-          const t = Number(e.target.value);
-          if (e.target.value !== "" && Number.isFinite(t) && t !== value) onChange(t);
+          const t = e.target.valueAsNumber;
+          if (Number.isFinite(t) && t >= 0) {
+            if (t !== value) onChange(t);
+            return;
+          }
+          e.target.value = value === null ? "" : String(value);
+          onError(`${label} must be a time in seconds, 0 or more.`);
         }}
       />
     </label>
@@ -101,10 +107,10 @@ export function Transport(p: Props) {
         Re-align {p.selection.lines.length > 1 ? `${p.selection.lines.length} lines` : "line"}
       </button>
       <span className="divider" />
-      <div className="inspector" aria-label="Selected word">
+      <div className="inspector" role="group" aria-label="Selected word">
         <span className={word ? "inspector-word" : "inspector-word none"}>{word ? word.text : "No word selected"}</span>
-        <TimeField label="Begin" value={word?.begin ?? null} onChange={(t) => ref && p.dispatch({ type: "setTime", ref, edge: "begin", time: t })} />
-        <TimeField label="End" value={word?.end ?? null} onChange={(t) => ref && p.dispatch({ type: "setTime", ref, edge: "end", time: t })} />
+        <TimeField label="Begin" value={word?.begin ?? null} onChange={(t) => ref && p.dispatch({ type: "setTime", ref, edge: "begin", time: t })} onError={p.onError} />
+        <TimeField label="End" value={word?.end ?? null} onChange={(t) => ref && p.dispatch({ type: "setTime", ref, edge: "end", time: t })} onError={p.onError} />
       </div>
       <span className="spacer" />
       <div className="tool">

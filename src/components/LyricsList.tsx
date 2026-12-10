@@ -167,19 +167,23 @@ const LineRow = memo(function LineRow(p: RowProps) {
   const chip = (word: Word, lane: Lane, index: number) => {
     const ref = { lineId: line.id, lane, index };
     const conf = p.confidence[lane === "main" ? index : line.words.length + index];
-    const classes = [
-      "chip",
-      lane === "bg" && "chip-bg",
-      (sameRef(ref, p.selectedWord) || p.picked.split(" ").includes(refKey(ref))) && "selected",
-      sameRef(ref, p.tapNext) && "tap-next",
-      word.begin === null && "untimed",
-      conf !== undefined && conf < LOW_CONFIDENCE && "low",
-      bad[lane][index] && "overlap",
+    const selected = sameRef(ref, p.selectedWord) || p.picked.split(" ").includes(refKey(ref));
+    const flags: [string | false, string][] = [
+      [lane === "bg" && "chip-bg", "backing vocal"],
+      [selected && "selected", ""],
+      [sameRef(ref, p.tapNext) && "tap-next", "next to tap"],
+      [word.begin === null && "untimed", "untimed"],
+      [conf !== undefined && conf < LOW_CONFIDENCE && "low", "low confidence"],
+      [bad[lane][index] && "overlap", "starts before the word ahead of it ends"],
     ];
+    const on = flags.filter(([cls]) => cls);
+    const notes = on.map(([, note]) => note).filter(Boolean);
     return (
       <button
         key={`${lane}${index}`}
-        className={classes.filter(Boolean).join(" ")}
+        className={["chip", ...on.map(([cls]) => cls)].join(" ")}
+        aria-pressed={selected}
+        aria-label={[word.text, ...notes].join(", ")}
         title={`${fmt(word.begin)} → ${fmt(word.end)}${conf === undefined ? "" : ` · confidence ${conf.toFixed(1)}`}${bad[lane][index] ? " · starts before the word ahead of it ends" : ""}`}
         onClick={() => {
           dispatch({ type: "select", word: ref });
@@ -194,14 +198,20 @@ const LineRow = memo(function LineRow(p: RowProps) {
   return (
     <div ref={rowRef} className={`line-row ${p.selectedLine ? "selected" : ""}`}>
       <div className="line-gutter">
-        <button className="line-num" onClick={(e) => p.onSelectLine(line.id, e)} title="Select line (Shift/Ctrl to extend)">
+        <button
+          className="line-num"
+          onClick={(e) => p.onSelectLine(line.id, e)}
+          title="Select line (Shift/Ctrl to extend)"
+          aria-label={`Line ${p.number}`}
+          aria-pressed={p.selectedLine}
+        >
           {p.number}
         </button>
         <select
           className="agent"
           value={line.agent}
           onChange={(e) => dispatch({ type: "setAgent", lineIds: [line.id], agent: e.target.value })}
-          aria-label="Singer"
+          aria-label={`Line ${p.number} singer`}
         >
           {p.agentOptions.map((a) => (
             <option key={a} value={a}>
@@ -227,31 +237,37 @@ const LineRow = memo(function LineRow(p: RowProps) {
         </div>
       )}
       <div className="line-actions">
-        <button className="icon-btn" title="Edit text (double-click)" onClick={() => setEditing(true)}>
+        <button className="icon-btn" title="Edit text (double-click)"
+          aria-label="Edit text" onClick={() => setEditing(true)}>
           <Icon name="edit" />
         </button>
         <button
           className="icon-btn"
           title="Split before the selected word"
+          aria-label="Split before the selected word"
           disabled={splitAt <= 0}
           onClick={() => dispatch({ type: "splitLine", lineId: line.id, at: splitAt })}
         >
           <Icon name="split" />
         </button>
-        <button className="icon-btn" title="Merge with next line" disabled={!p.canMerge} onClick={() => dispatch({ type: "mergeNext", lineId: line.id })}>
+        <button className="icon-btn" title="Merge with next line"
+          aria-label="Merge with next line" disabled={!p.canMerge} onClick={() => dispatch({ type: "mergeNext", lineId: line.id })}>
           <Icon name="merge" />
         </button>
         <button
           className="icon-btn"
           title={p.firstInSection ? "Join with previous section" : "Start a new section here"}
+          aria-label={p.firstInSection ? "Join with previous section" : "Start a new section here"}
           onClick={() => dispatch({ type: "toggleSectionBreak", lineId: line.id })}
         >
           <Icon name="section" />
         </button>
-        <button className="icon-btn" title="Insert line below" onClick={() => dispatch({ type: "insertLine", after: line.id })}>
+        <button className="icon-btn" title="Insert line below"
+          aria-label="Insert line below" onClick={() => dispatch({ type: "insertLine", after: line.id })}>
           <Icon name="plus" />
         </button>
-        <button className="icon-btn danger" title="Delete line" onClick={() => dispatch({ type: "deleteLine", lineId: line.id })}>
+        <button className="icon-btn danger" title="Delete line"
+          aria-label="Delete line" onClick={() => dispatch({ type: "deleteLine", lineId: line.id })}>
           <Icon name="trash" />
         </button>
       </div>
