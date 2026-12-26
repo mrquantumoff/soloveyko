@@ -37,6 +37,7 @@ use crate::timeline::Timeline;
 use crate::top_bar::TopBar;
 use crate::transport::Transport;
 use crate::ui::{Resize, ResizeDrag, splitter};
+use crate::updates::UpdateNotice;
 
 gpui_kit::actions!(soloveyko, [NewDoc, Save, SaveAs, Undo, Redo]);
 
@@ -70,6 +71,7 @@ pub struct Workspace {
     timeline: Entity<Timeline>,
     status_bar: Entity<StatusBar>,
     batch: Entity<batch::Batch>,
+    update: Entity<UpdateNotice>,
     focus: FocusHandle,
     /// The focused control was reached with the Tab key, so Space belongs to it. After a click, Space plays.
     keyboard_focus: bool,
@@ -97,7 +99,6 @@ impl Workspace {
                 this.open_launch_paths(launch_paths, window, cx);
             }
             this.register_mcp(cx);
-            crate::updates::check_later(window, cx);
         });
 
         Workspace {
@@ -107,6 +108,7 @@ impl Workspace {
             transport: cx.new(|cx| Transport::new(this.clone(), session.clone(), window, cx)),
             timeline: cx.new(|cx| Timeline::new(session.clone(), window, cx)),
             status_bar: cx.new(|cx| StatusBar::new(session.clone(), models.clone(), cx)),
+            update: cx.new(|cx| UpdateNotice::new(this.clone(), cx)),
             batch: cx.new(|cx| batch::Batch::new(this, session.clone(), models.clone(), cx)),
             session,
             models,
@@ -597,6 +599,7 @@ impl Render for Workspace {
                     .child(wave_splitter),
             )
             .child(div().flex_none().h(px(STATUS_BAR)).child(self.status_bar.clone().cached(full())))
+            .child(div().absolute().left(px(16.0)).bottom(px(STATUS_BAR + 16.0)).child(self.update.clone()))
             .child(
                 div()
                     .absolute()

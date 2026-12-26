@@ -678,8 +678,3 @@ fn remove_line(doc: &mut LyricsDoc, id: &str) -> Option<Line> {
     }
     Some(line)
 }
-
-/// The lines, by id, that `ids` names, in document order.
-pub fn in_order(doc: &LyricsDoc, ids: &HashSet<String>) -> Vec<String> {
-    all_lines(doc).into_iter().filter(|l| ids.contains(&l.id)).map(|l| l.id.clone()).collect()
-}

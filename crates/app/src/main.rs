@@ -35,7 +35,7 @@ use gpui_kit::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, si
 
 use crate::workspace::Workspace;
 
-/// Names the app's settings and cache folders, its window and its packages.
+/// Names the app's settings and cache folders and its packages.
 const IDENTIFIER: &str = "dev.soloveyko.app";
 
 fn main() {
@@ -110,7 +110,8 @@ fn run_gui(paths: Vec<PathBuf>) {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1400.0), px(900.0)), cx))),
             window_min_size: Some(size(px(960.0), px(600.0))),
             titlebar: Some(TitlebarOptions { title: Some("Soloveyko".into()), ..Default::default() }),
-            app_id: Some(IDENTIFIER.into()),
+            // The name of the package's desktop file, which gives the window its icon.
+            app_id: Some("soloveyko".into()),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(paths, window, cx))).detach_and_log_err(cx);
