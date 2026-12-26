@@ -8,7 +8,7 @@ use ort::session::Session;
 use ort::value::TensorRef;
 use serde::{Deserialize, Serialize};
 
-use crate::ctc::viterbi;
+use crate::ctc::{Pin, viterbi};
 use crate::models::{Kind, Model};
 use crate::spm;
 
@@ -177,8 +177,32 @@ pub enum Stars {
     Line,
 }
 
+/// How strongly a line is held near the time it is said to begin.
+#[derive(Debug, Clone, Copy)]
+pub struct Pull {
+    /// How far off a line may begin at no cost, in seconds.
+    pub slack: f64,
+    /// Log-probability taken off per second beyond that.
+    pub per_second: f64,
+    /// The most a line can cost, so one wrong time can't drag its words off the voice.
+    pub max: f32,
+}
+
 /// Aligns `lines` of tokenized words inside `[from, to)` seconds. Words with no tokens get `None`.
 pub fn align(em: &Emissions, lines: &[Vec<Vec<u32>>], from: f64, to: f64, stars: Stars) -> Result<Vec<Vec<Option<WordTime>>>> {
+    align_near(em, lines, &[], Pull { slack: 0.0, per_second: 0.0, max: 0.0 }, from, to, stars)
+}
+
+/// [`align`] with the time each line should begin near, where one is known (`begins` has one entry per line, or none).
+pub fn align_near(
+    em: &Emissions,
+    lines: &[Vec<Vec<u32>>],
+    begins: &[Option<f64>],
+    pull: Pull,
+    from: f64,
+    to: f64,
+    stars: Stars,
+) -> Result<Vec<Vec<Option<WordTime>>>> {
     let (f0, f1) = (em.frame_at(from), em.frame_at(to));
     ensure!(f1 > f0, "empty alignment range");
     let star = em.star();
@@ -209,7 +233,18 @@ pub fn align(em: &Emissions, lines: &[Vec<Vec<u32>>], from: f64, to: f64, stars:
         return Ok(out);
     }
     let slice = &em.logp[f0 * em.vocab..f1 * em.vocab];
-    let path = viterbi(slice, em.vocab, &targets).context("audio range too short for these lyrics")?;
+    let mut pins = vec![None; targets.len()];
+    for (words, begin) in spans.iter().zip(begins) {
+        if let (Some(first), Some(begin)) = (words.iter().flatten().next(), begin) {
+            pins[first.start] = Some(Pin {
+                frame: em.frame_at(*begin).saturating_sub(f0),
+                slack: (pull.slack / em.frame_secs) as usize,
+                slope: (pull.per_second * em.frame_secs) as f32,
+                max: pull.max,
+            });
+        }
+    }
+    let path = viterbi(slice, em.vocab, &targets, &pins).context("audio range too short for these lyrics")?;
 
     let mut first = vec![usize::MAX; targets.len()];
     let mut last = vec![0usize; targets.len()];

@@ -283,7 +283,7 @@ pub fn align_lines_input(doc: &LyricsDoc, line_ids: Option<&[String]>) -> Vec<(S
             let words = l.words.iter().map(|w| w.text.clone()).collect();
             let background = l.background.iter().map(|w| w.text.clone()).collect();
             let background_first = first_begin_or_inf(&l.background) < first_begin_or_inf(&l.words);
-            (l.id.clone(), LineText { words, background, groups: Vec::new(), background_first })
+            (l.id.clone(), LineText { words, background, groups: Vec::new(), background_first, begin: l.given_begin })
         })
         .collect()
 }
@@ -548,6 +548,7 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
                     }
                     line.begin = shift(line.begin, *delta);
                     line.end = shift(line.end, *delta);
+                    line.given_begin = shift(line.given_begin, *delta);
                     for w in line.words.iter_mut().chain(&mut line.background) {
                         w.begin = shift(w.begin, *delta);
                         w.end = shift(w.end, *delta);
@@ -605,6 +606,7 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
                     background: bg_move,
                     begin: None,
                     end: None,
+                    given_begin: None,
                 };
                 line.background = bg_keep;
                 if let Some(last) = line.words.last_mut() {

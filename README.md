@@ -7,6 +7,7 @@ A desktop app that turns plain lyrics into word-synced Apple Music TTML. The ali
 1. Open the song's audio, or paste a Spotify or YouTube link (see [Songs from links](#songs-from-links)).
 2. Paste or import the lyrics: plain text, LRC or TTML. `[Chorus]` headers name sections and `(parentheses)` mark backing vocals, in LRC too.
 3. Press **Sync**. The app strips the beat with UVR MDX-Net, runs Meta's Omnilingual CTC model and force-aligns every word.
+   Lyrics that are already line-synced (LRC, or TTML with line times) sync more accurately, see [Line-synced lyrics](#line-synced-lyrics).
 4. Fix what needs fixing on the waveform timeline (see [Editing](#editing)).
 5. Save or export the TTML.
 
@@ -47,6 +48,19 @@ Everything works from the keyboard, and Tab reaches every control.
 - On the ruler, the arrow keys, Page Up/Down, Home and End move the playhead.
 - On a panel border or lane line, the arrow keys resize it.
 - Enter on a line in the preview jumps to it. Escape closes the Models panel.
+
+## Line-synced lyrics
+
+When the lyrics come with a time for each line, Sync keeps each line's first word near its time. This helps where the song repeats itself or has vocals the lyrics leave out. It works in the app, in **Batch…**, from the command line and over MCP, with nothing to turn on.
+
+The times don't have to match your audio exactly. The app first aligns the song without them, works out how early or late they are as a whole, and corrects for it, so lyrics timed for an upload with a longer intro still help. A time that clearly contradicts the voice is outvoted. If too few lines agree on one shift, the times are ignored.
+
+We gave the aligner every other line's time and scored the lines in between, whose times it never saw. Omnilingual 1B with MDX separation, after taking off each song's median offset:
+
+| Songs | Lines scored | Within 300 ms, without → with line times | Within 1 s, without → with |
+|---|---|---|---|
+| 18 rap songs (LRCLIB times) | 483 | 85.1% → 85.5% | 97.5% → 98.6% |
+| 40 songs picked at random from a library, one per artist | 884 | 89.8% → 91.1% | 94.7% → 96.6% |
 
 ## Your own stems
 
@@ -212,6 +226,8 @@ tools/eval/run.sh ~/Music/test omni1b omni-1b mdx-voc-ft
 ```
 
 `BG=penalty[:flags[:lead_in]],...` scores the backing-vocal pass against where each `(...)` group sits in the LRC text: how many groups start between the lead words around them, how many land on the lead's identical word, run over 1.5 s or tear apart. Flag `c` sings each group as one phrase, `w` forgets where groups sat (as the editor does), and `lead_in` is how early before the line's first word adlibs may start. On the ten LRCLIB songs with 10+ adlib groups (332 groups), the old pass (`BG=0:w:1`) placed 41.9% of groups, put 10.4% of adlib words on the lead's identical word and tore 30% of groups apart; the app's settings (`BG=6:cw:0`) place 86.1%, with 1.4% and 0.6%. A lead/backing splitter (UVR Karaoke 2) was also tried: the aligner heard no words in its backing stem, so it isn't used.
+
+`LINE_TIMES=slack:per_second:max,...` scores alignment with line times: it gives the aligner every other line's LRC time, pulled with those settings, and scores the lines in between. It repeats this with every time 7 s late (`shifted`) and with one in five of them 4 s wrong (`some_wrong`). The app uses `0.3:10:30`; `0.3:10:0` is the alignment without line times.
 
 `VARIANTS=window:z:lead,...` also scores word starts snapped to onsets in the separated vocals' spectrogram (`crates/core/src/refine.rs`). On the 18-song LRCLIB set this made line starts less consistent at every setting tried, so the app doesn't snap. `SOLOVEYKO_DEVICE=cpu|gpu` forces a device. `TRANSCRIPT=1` prints what the model heard, and `WORDS=file.json` dumps word times. `tools/eval/vram_peak.sh` and `tools/eval/peak_rss.py` measure memory.
 

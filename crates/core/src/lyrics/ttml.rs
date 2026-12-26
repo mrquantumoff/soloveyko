@@ -211,13 +211,17 @@ fn parse_line(p: Node<'_, '_>, fallback_id: String, default_agent: &str) -> Line
     let fully_timed = (!main.is_empty() || !background.is_empty())
         && main.iter().chain(&background).all(|w| w.begin.is_some() && w.end.is_some());
 
+    let begin = if fully_timed { None } else { time_attr(p, "begin") };
+    let words_untimed = main.iter().chain(&background).all(|w| w.begin.is_none());
+
     Line {
         id: p.attribute("key").map(str::to_string).unwrap_or(fallback_id),
         agent: p.attribute("agent").unwrap_or(default_agent).to_string(),
         words: main,
         background,
-        begin: if fully_timed { None } else { time_attr(p, "begin") },
+        begin,
         end: if fully_timed { None } else { time_attr(p, "end") },
+        given_begin: begin.filter(|_| words_untimed),
     }
 }
 

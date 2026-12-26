@@ -351,6 +351,7 @@ impl Editor {
                 }
                 shift(&mut line.begin);
                 shift(&mut line.end);
+                shift(&mut line.given_begin);
                 for word in line.words.iter_mut().chain(&mut line.background) {
                     shift(&mut word.begin);
                     shift(&mut word.end);
@@ -425,6 +426,7 @@ impl Editor {
                 background: tail_background,
                 begin: None,
                 end: None,
+                given_begin: None,
             };
             line.words[at - 1].space_after = !line.background.is_empty();
             LaneConfidence { main: head.main.split_off(at), bg: tail_bg }.put(confidence, &id);

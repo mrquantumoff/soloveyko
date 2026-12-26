@@ -125,6 +125,7 @@ pub fn parse_lrc(text: &str, language: &str) -> LyricsDoc {
                     background: Vec::new(),
                     begin: None,
                     end: None,
+                    given_begin: None,
                 });
             }
             continue;
@@ -132,6 +133,9 @@ pub fn parse_lrc(text: &str, language: &str) -> LyricsDoc {
         let mut line = parse_line(body);
         line.begin = Some(entry.time);
         line.end = next;
+        // Adlibs written first are what the time belongs to, and nobody says when the lead follows.
+        let adlibs_first = body.starts_with('(') && !line.words.is_empty();
+        line.given_begin = line.begin.filter(|_| !adlibs_first);
         lines.push(line);
     }
     let sections = if lines.is_empty() { Vec::new() } else { vec![Section { song_part: None, lines }] };

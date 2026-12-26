@@ -25,6 +25,10 @@ pub struct Line {
     /// Explicit line timing, used when the document is line-timed or words are untimed.
     pub begin: Option<Seconds>,
     pub end: Option<Seconds>,
+    /// When a line-synced file said the lead begins. Kept once the words have times of their own, so syncing
+    /// again still knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_begin: Option<Seconds>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

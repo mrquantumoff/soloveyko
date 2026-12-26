@@ -140,6 +140,7 @@ pub fn parse_line(text: &str) -> Line {
         background: tokenize_words(&bg.join(" ")),
         begin: None,
         end: None,
+        given_begin: None,
     }
 }
 

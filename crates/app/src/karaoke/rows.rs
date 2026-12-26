@@ -103,7 +103,7 @@ mod tests {
 
     fn line(id: &str, agent: &str, words: &[(f64, f64)], background: &[(f64, f64)]) -> Line {
         let words_of = |spans: &[(f64, f64)]| spans.iter().map(|&(b, e)| w(b, e)).collect();
-        Line { id: id.into(), agent: agent.into(), words: words_of(words), background: words_of(background), begin: None, end: None }
+        Line { id: id.into(), agent: agent.into(), words: words_of(words), background: words_of(background), begin: None, end: None, given_begin: None }
     }
 
     fn rows(lines: &[Line]) -> Vec<Row> {

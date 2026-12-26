@@ -3,8 +3,26 @@
 /// CTC blank class (index 0 in Omnilingual's vocabulary).
 pub const BLANK: u32 = 0;
 
+/// A target expected to begin near a frame. The path pays for every frame it is early or late by beyond
+/// `slack`, up to `max`, so clear audio still wins over a wrong expectation.
+#[derive(Debug, Clone, Copy)]
+pub struct Pin {
+    pub frame: usize,
+    pub slack: usize,
+    /// Log-probability per frame.
+    pub slope: f32,
+    pub max: f32,
+}
+
+impl Pin {
+    fn cost(&self, t: usize) -> f32 {
+        (self.slope * t.abs_diff(self.frame).saturating_sub(self.slack) as f32).min(self.max)
+    }
+}
+
 /// For each frame, the index into `targets` it was assigned to, or `None` for blank.
-pub fn viterbi(logp: &[f32], vocab: usize, targets: &[u32]) -> Option<Vec<Option<usize>>> {
+/// `pins` holds one entry per target, or none at all.
+pub fn viterbi(logp: &[f32], vocab: usize, targets: &[u32], pins: &[Option<Pin>]) -> Option<Vec<Option<usize>>> {
     let t_len = logp.len() / vocab;
     let l = targets.len();
     let s_len = 2 * l + 1;
@@ -13,6 +31,8 @@ pub fn viterbi(logp: &[f32], vocab: usize, targets: &[u32]) -> Option<Vec<Option
         return None;
     }
     let label = |s: usize| if s % 2 == 0 { BLANK } else { targets[s / 2] };
+    // What starting state `s` at frame `t` costs.
+    let begin = |t: usize, s: usize| if s % 2 == 0 { 0.0 } else { pins.get(s / 2).copied().flatten().map_or(0.0, |p| p.cost(t)) };
     let emit = |t: usize, s: usize| logp[t * vocab + label(s) as usize];
 
     let mut prev = vec![f32::NEG_INFINITY; s_len];
@@ -21,7 +41,7 @@ pub fn viterbi(logp: &[f32], vocab: usize, targets: &[u32]) -> Option<Vec<Option
     let mut back = vec![0u8; t_len * s_len];
     prev[0] = emit(0, 0);
     if s_len > 1 {
-        prev[1] = emit(0, 1);
+        prev[1] = emit(0, 1) - begin(0, 1);
     }
     for t in 1..t_len {
         // States reachable at t and still able to finish by T-1.
@@ -32,12 +52,13 @@ pub fn viterbi(logp: &[f32], vocab: usize, targets: &[u32]) -> Option<Vec<Option
         for s in lo..hi {
             let mut best = prev[s];
             let mut from = 0u8;
-            if s >= 1 && prev[s - 1] > best {
-                best = prev[s - 1];
+            let cost = begin(t, s);
+            if s >= 1 && prev[s - 1] - cost > best {
+                best = prev[s - 1] - cost;
                 from = 1;
             }
-            if s >= 2 && s % 2 == 1 && targets[s / 2] != targets[s / 2 - 1] && prev[s - 2] > best {
-                best = prev[s - 2];
+            if s >= 2 && s % 2 == 1 && targets[s / 2] != targets[s / 2 - 1] && prev[s - 2] - cost > best {
+                best = prev[s - 2] - cost;
                 from = 2;
             }
             if best > f32::NEG_INFINITY {
@@ -74,7 +95,7 @@ mod tests {
     #[test]
     fn follows_clear_emissions() {
         let frames = [0, 0, 5, 5, 0, 6, 0, 0, 6, 0];
-        let path = viterbi(&onehot(&frames, 8), 8, &[5, 6, 6]).unwrap();
+        let path = viterbi(&onehot(&frames, 8), 8, &[5, 6, 6], &[]).unwrap();
         assert_eq!(
             path,
             vec![None, None, Some(0), Some(0), None, Some(1), None, None, Some(2), None]
@@ -82,7 +103,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pin_settles_a_tie_but_not_against_clear_audio() {
+        let pin = |frame| [Some(Pin { frame, slack: 1, slope: 1.0, max: 4.0 })];
+        let start = |frames: &[u32], pin: &[Option<Pin>]| viterbi(&onehot(frames, 8), 8, &[5], pin).unwrap().iter().position(Option::is_some).unwrap();
+        // Sung twice; the pin says which one is meant.
+        let twice = [0, 5, 0, 0, 0, 0, 0, 0, 5, 0];
+        assert_eq!(start(&twice, &pin(1)), 1);
+        assert_eq!(start(&twice, &pin(9)), 8);
+        assert_eq!(start(&[0, 5, 0, 0, 0, 0, 0, 0, 0, 0], &pin(9)), 1);
+    }
+
+    #[test]
     fn rejects_too_short_audio() {
-        assert!(viterbi(&onehot(&[5, 5], 8), 8, &[5, 5, 5]).is_none());
+        assert!(viterbi(&onehot(&[5, 5], 8), 8, &[5, 5, 5], &[]).is_none());
     }
 }

@@ -1,7 +1,7 @@
 use super::lrc::{parse_lrc, to_lrc};
 use super::model::{Agent, AgentType, Lane, LyricsDoc, LyricsFormat, SongInfo, Timing, Word};
 use super::ops::{
-    EditOp, apply_aligned, apply_edits, doc_timing, inspect_doc, line_begin, line_end, match_words,
+    EditOp, align_lines_input, apply_aligned, apply_edits, doc_timing, inspect_doc, line_begin, line_end, match_words,
     overlapping, realign_range, snap_overlaps,
 };
 use super::plain::{parse_plain_lyrics, to_plain_text};
@@ -533,4 +533,21 @@ fn ops_apply_aligned_edits_and_inspect() {
     assert_eq!(parsed.language, "en");
     assert_eq!(detect_format("<tt></tt>", None), LyricsFormat::Ttml);
     let _ = Lane::Main;
+}
+
+#[test]
+fn line_times_outlive_the_word_times_a_sync_writes() {
+    use crate::aligner::WordTime;
+    let mut doc = parse_lrc("[00:01.00]one\n[00:02.00](hey) two\n[00:03.00](three)\n[00:04.00]<00:04.00>four <00:05.00>", "");
+    let given = |doc: &super::LyricsDoc| align_lines_input(doc, None).into_iter().map(|(_, l)| l.begin).collect::<Vec<_>>();
+    // The second line's time is its adlib's, and the last line has word times already.
+    assert_eq!(given(&doc), [Some(1.0), None, Some(3.0), None]);
+    let word = WordTime { start: 1.4, end: 1.8, confidence: 0.0 };
+    apply_aligned(&mut doc, &[("L1".into(), LineTimes { words: vec![Some(word)], background: vec![] })]);
+    assert_eq!(doc.sections[0].lines[0].begin, Some(1.4));
+    assert_eq!(given(&doc)[0], Some(1.0));
+
+    let ttml = |p: &str| parse_ttml(&format!(r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div>{p}</div></body></tt>"#)).unwrap();
+    assert_eq!(given(&ttml(r#"<p begin="1.5" end="4s">one two</p>"#)), [Some(1.5)]);
+    assert_eq!(given(&ttml(r#"<p begin="1.5" end="4s"><span begin="1.5" end="2">one</span> two</p>"#)), [None]);
 }

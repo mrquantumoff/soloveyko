@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use crate::aligner::{self, Emissions, Stars, WordTime};
+use crate::aligner::{self, Emissions, Pull, Stars, WordTime};
 
 /// One lyric line: lead words, plus backing-vocal words (the parenthesised parts).
 #[derive(Debug, Clone, Default)]
@@ -13,6 +13,8 @@ pub struct LineText {
     pub groups: Vec<Group>,
     /// The backing vocals come before the lead words, so they may start before the line does.
     pub background_first: bool,
+    /// When the lead begins (the backing vocals, on a line of only those), if the lyrics came line-synced.
+    pub begin: Option<f64>,
 }
 
 /// A run of backing-vocal words written after `after` lead words.
@@ -40,6 +42,9 @@ impl Default for Background {
         Background { lead_penalty: 6.0, contiguous: true, lead_in: 0.0 }
     }
 }
+
+/// How the lead uses the lyrics' own line times. The defaults are what scored best in the eval tool's `LINE_TIMES` sweep.
+pub const LINE_PULL: Pull = Pull { slack: 0.3, per_second: 10.0, max: 30.0 };
 
 #[derive(Debug, Clone)]
 pub struct LineTimes {
@@ -72,7 +77,7 @@ impl LineText {
         }
         main.push_str(rest);
         let background_first = groups.first().is_some_and(|g| g.after == 0);
-        LineText { words: main.split_whitespace().map(str::to_string).collect(), background, groups, background_first }
+        LineText { words: main.split_whitespace().map(str::to_string).collect(), background, groups, background_first, begin: None }
     }
 }
 
@@ -104,9 +109,32 @@ pub fn fill_short_gaps(words: &mut [Option<WordTime>]) {
     }
 }
 
+/// When each line should begin in this recording, from the lyrics' line times and a first alignment without them.
+///
+/// Line times are often all early or late by the same amount, or made for an upload with a longer intro, so they
+/// are shifted by the offset most lines agree on. When too few agree, the times belong to another recording and
+/// `None` leaves them out.
+fn expected_begins(lines: &[LineText], heard: &[Vec<Option<WordTime>>]) -> Option<Vec<Option<f64>>> {
+    const AGREE: f64 = 0.5;
+    const MIN_LINES: usize = 4;
+    const MIN_SHARE: f64 = 1.0 / 3.0;
+    let mut offsets: Vec<f64> =
+        lines.iter().zip(heard).filter_map(|(l, words)| Some(words.iter().flatten().next()?.start - l.begin?)).collect();
+    offsets.sort_by(f64::total_cmp);
+    let agreeing = (0..offsets.len())
+        .map(|i| &offsets[i..offsets.partition_point(|o| *o <= offsets[i] + 2.0 * AGREE)])
+        .max_by_key(|run| run.len())?;
+    if agreeing.len() < MIN_LINES || (agreeing.len() as f64) < offsets.len() as f64 * MIN_SHARE {
+        return None;
+    }
+    let offset = agreeing[agreeing.len() / 2];
+    Some(lines.iter().map(|l| l.begin.map(|b| b + offset)).collect())
+}
+
 /// Aligns `lines` within `range` (the whole song when `None`).
 ///
-/// Lead words are aligned in one sequential pass. Backing vocals overlap the lead, so each line's
+/// Lead words are aligned in one sequential pass, and in a second one near the lines' own times when the lyrics
+/// have them. Backing vocals overlap the lead, so each line's
 /// background gets its own pass, from its first lead word to 3 s after its last (see [`Background`]).
 /// A line that is all background is sung on its own, so it joins the sequential pass instead.
 ///
@@ -120,10 +148,11 @@ pub fn sync_lines(
     range: Option<(f64, f64)>,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<LineTimes>> {
-    sync_lines_with(em, adlibs, tokenize, lines, range, Background::default(), progress)
+    sync_lines_with(em, adlibs, tokenize, lines, range, Background::default(), LINE_PULL, progress)
 }
 
-/// [`sync_lines`] with backing-vocal settings other than the defaults (the eval tool sweeps them).
+/// [`sync_lines`] with settings other than the defaults (the eval tool sweeps them).
+#[allow(clippy::too_many_arguments)]
 pub fn sync_lines_with(
     em: &Emissions,
     adlibs: Option<&Emissions>,
@@ -131,6 +160,7 @@ pub fn sync_lines_with(
     lines: &[LineText],
     range: Option<(f64, f64)>,
     bg_opts: Background,
+    pull: Pull,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<LineTimes>> {
     let (from, to) = range.map_or((0.0, em.duration()), |(a, b)| (a.max(0.0), b.min(em.duration())));
@@ -138,6 +168,9 @@ pub fn sync_lines_with(
     let only_background = |l: &LineText| l.words.is_empty() && !l.background.is_empty();
     let sequential: Vec<_> = lines.iter().map(|l| tok(if only_background(l) && adlibs.is_none() { &l.background } else { &l.words })).collect();
     let mut main = aligner::align(em, &sequential, from, to, Stars::Word)?;
+    if let Some(begins) = expected_begins(lines, &main) {
+        main = aligner::align_near(em, &sequential, &begins, pull, from, to, Stars::Word)?;
+    }
     for words in &mut main {
         fill_short_gaps(words);
     }
@@ -263,6 +296,34 @@ mod tests {
             }
         }
         Emissions { logp, frames: 100, vocab, frame_secs: 0.02 }
+    }
+
+    /// Lines of one word "a", with the times a line-synced file gave them.
+    fn timed_lines(begins: &[f64]) -> Vec<LineText> {
+        begins.iter().map(|b| LineText { begin: Some(*b), ..LineText::parse("a") }).collect()
+    }
+
+    fn starts(em: &Emissions, lines: &[LineText]) -> Vec<f64> {
+        let times = sync_lines(em, None, &|_| vec![1], lines, None, &mut |_| {}).unwrap();
+        times.iter().map(|l| (l.words[0].unwrap().start * 100.0).round() / 100.0).collect()
+    }
+
+    #[test]
+    fn line_times_pick_the_right_one_of_two_repeats() {
+        // "a" is sung five times, but the lyrics have it four times: the one at 1.0 s isn't theirs, though it's clearest.
+        let em = emissions(&[(1, 5..6, -0.05), (1, 20..21, -0.05), (1, 50..51, -0.05), (1, 80..81, -0.6), (1, 95..96, -0.05)]);
+        let sung = [0.1, 0.4, 1.6, 1.9];
+        let untimed: Vec<_> = sung.iter().map(|_| LineText::parse("a")).collect();
+        assert_eq!(starts(&em, &untimed), [0.1, 0.4, 1.0, 1.9]);
+        assert_eq!(starts(&em, &timed_lines(&sung)), sung);
+        // The same times, made for an upload that starts 30 s later.
+        assert_eq!(starts(&em, &timed_lines(&sung.map(|t| t + 30.0))), sung);
+    }
+
+    #[test]
+    fn line_times_of_another_recording_are_left_out() {
+        let em = emissions(&[(1, 5..6, -0.05), (1, 20..21, -0.05), (1, 50..51, -0.05), (1, 95..96, -0.05)]);
+        assert_eq!(starts(&em, &timed_lines(&[3.0, 40.0, 90.0, 200.0])), [0.1, 0.4, 1.0, 1.9]);
     }
 
     #[test]

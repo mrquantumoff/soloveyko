@@ -7,8 +7,8 @@ use std::time::Instant;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
-use soloveyko_core::aligner::{self, Stars};
-use soloveyko_core::sync::{self, Background, LineText, LineTimes};
+use soloveyko_core::aligner::{self, Pull, Stars};
+use soloveyko_core::sync::{self, Background, LINE_PULL, LineText, LineTimes};
 use soloveyko_core::pipeline::{Pipeline, Request};
 use soloveyko_core::refine::{Onsets, Snap};
 
@@ -128,13 +128,53 @@ fn main() -> Result<()> {
             let lead_in = parts.next().map_or(Ok(1.0), str::parse)?;
             let opts = Background { lead_penalty: penalty.parse()?, contiguous: flags.contains('c'), lead_in };
             let fed: Vec<LineText> = texts.iter().map(|t| if flags.contains('w') { LineText { groups: Vec::new(), ..t.clone() } } else { t.clone() }).collect();
-            let synced = sync::sync_lines_with(em, None, &|w| pipeline.tokenize(w), &fed, None, opts, &mut |_| {})?;
+            let synced = sync::sync_lines_with(em, None, &|w| pipeline.tokenize(w), &fed, None, opts, LINE_PULL, &mut |_| {})?;
             out.insert(v.to_string(), score_background(&texts, &synced, std::env::var("VERBOSE").is_ok()));
         }
         result["background"] = serde_json::Value::Object(out);
     }
+    // LINE_TIMES="slack:per_second:max,..." gives the aligner every other line's LRC time, pulled with those settings, and
+    // scores the lines in between, whose times it never saw. `max` 0 is the alignment without line times.
+    if let Ok(spec) = std::env::var("LINE_TIMES") {
+        let mut out = serde_json::Map::new();
+        for v in spec.split(',').filter(|v| !v.is_empty()) {
+            let p: Vec<f64> = v.split(':').map(str::parse).collect::<Result<_, _>>()?;
+            let pull = Pull { slack: p[0], per_second: p[1], max: p[2] as f32 };
+            // Times as the file has them, 7 s late as for another upload, and one in five of them wrong by 4 s.
+            let given: [(&str, fn(usize, f64) -> f64); 3] =
+                [("as_is", |_, t| t), ("shifted", |_, t| t + 7.0), ("some_wrong", |i, t| if i % 10 == 0 { t + 4.0 } else { t })];
+            for (name, given) in given {
+                let texts: Vec<LineText> = lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (t, l))| {
+                        let text = LineText::parse(l);
+                        let leads = !text.background_first || text.words.is_empty();
+                        LineText { begin: (i % 2 == 0 && leads).then(|| given(i, *t)), ..text }
+                    })
+                    .collect();
+                let synced = sync::sync_lines_with(em, None, &|w| pipeline.tokenize(w), &texts, None, Background::default(), pull, &mut |_| {})?;
+                out.insert(format!("{v} {name}"), score_unseen(&lines, &texts, &synced));
+            }
+        }
+        result["lines_given"] = serde_json::Value::Object(out);
+    }
     println!("{result}");
     Ok(())
+}
+
+/// Counts, over lead lines the aligner got no time for, how many start within 0.3 s and 1 s of the LRC once the
+/// song's median offset is taken off.
+fn score_unseen(lines: &[(f64, String)], texts: &[LineText], times: &[LineTimes]) -> serde_json::Value {
+    let mut errs: Vec<f64> = (lines.iter().zip(texts).zip(times))
+        .enumerate()
+        .filter(|(i, ((_, text), _))| i % 2 == 1 && !text.background_first)
+        .filter_map(|(_, (((t, _), _), times))| Some(times.words.iter().flatten().next()?.start - t))
+        .collect();
+    errs.sort_by(f64::total_cmp);
+    let offset = errs.get(errs.len() / 2).copied().unwrap_or(0.0);
+    let within = |secs: f64| errs.iter().filter(|e| (*e - offset).abs() <= secs).count();
+    serde_json::json!({ "lines": errs.len(), "within_300ms": within(0.3), "within_1s": within(1.0) })
 }
 
 /// Plausibility of the backing-vocal times, judged against where each `(...)` group sat in the text.
