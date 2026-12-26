@@ -1,3 +1,5 @@
+<img src="crates/app/icons/128x128@2x.png" width="96" alt="">
+
 # Soloveyko
 
 A desktop app that turns plain lyrics into word-synced Apple Music TTML. The alignment models download once and then run locally on your GPU or CPU. It is a native app, written in Rust with [GPUI](https://www.gpui.rs) and GPUI Kit.
@@ -7,6 +9,16 @@ A desktop app that turns plain lyrics into word-synced Apple Music TTML. The ali
 3. Press **Sync**. The app strips the beat with UVR MDX-Net, runs Meta's Omnilingual CTC model and force-aligns every word.
 4. Fix what needs fixing on the waveform timeline (see [Editing](#editing)).
 5. Save or export the TTML.
+
+## Install
+
+On Arch Linux and distributions based on it, Soloveyko is in the `[qdrnt]` repository that [qdrnt](https://github.com/mrquantumoff/qdrnt-linux) sets up. With the repository enabled:
+
+```sh
+sudo pacman -Syu soloveyko
+```
+
+Installers for Windows and other Linux distributions are on the [releases page](https://github.com/mrquantumoff/soloveyko/releases).
 
 ## Editing
 
@@ -140,7 +152,7 @@ We tested on 18 hard-to-understand rap songs: Nettspend, Yeat, Playboi Carti, Ma
 You need a current stable [Rust](https://rustup.rs). On Linux you also need the development packages for ALSA, XCB and xkbcommon; on Debian and Ubuntu these are `libasound2-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`.
 
 ```sh
-cargo app                                  # run in development on Linux, with WebGPU
+cargo app                                  # run in development on Linux, with WebGPU (or cargo run --features webgpu)
 cargo run -p soloveyko --features directml # the same on Windows (coreml on macOS)
 cargo cli-build                            # standalone headless CLI binary (or cli-build-cuda)
 python3 tools/release/package.py webgpu    # installers in dist/
