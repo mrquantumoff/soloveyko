@@ -21,14 +21,14 @@ pub fn clamp_time(t: Seconds) -> Seconds {
     round3(t).max(0.0)
 }
 
-fn lane_words(line: &Line, lane: Lane) -> &[Word] {
+pub fn lane_words(line: &Line, lane: Lane) -> &[Word] {
     match lane {
         Lane::Main => &line.words,
         Lane::Bg => &line.background,
     }
 }
 
-fn lane_words_mut(line: &mut Line, lane: Lane) -> &mut Vec<Word> {
+pub fn lane_words_mut(line: &mut Line, lane: Lane) -> &mut Vec<Word> {
     match lane {
         Lane::Main => &mut line.words,
         Lane::Bg => &mut line.background,
@@ -557,7 +557,7 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
             }
             EditOp::FillGaps { max_gap } => {
                 for line in all_lines_mut(doc) {
-                    for lane in [Lane::Main, Lane::Bg] {
+                    for lane in Lane::ALL {
                         let words = lane_words_mut(line, lane);
                         for i in 0..words.len().saturating_sub(1) {
                             let next_begin = words[i + 1].begin;
@@ -746,7 +746,7 @@ pub fn inspect_doc(doc: &LyricsDoc, format: Option<LyricsFormat>) -> LyricsInspe
     let duration = lines.iter().filter_map(|l| line_end(l)).reduce(f64::max);
     let mut overlaps = Vec::new();
     for line in &lines {
-        for lane in [Lane::Main, Lane::Bg] {
+        for lane in Lane::ALL {
             let words = lane_words(line, lane);
             let mut prev_end = f64::NEG_INFINITY;
             for (index, w) in words.iter().enumerate() {

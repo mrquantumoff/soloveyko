@@ -1,0 +1,29 @@
+[package]
+name = "soloveyko"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Word-sync lyrics into Apple Music TTML with local AI alignment"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+cpal = "0.18"
+dirs = "6"
+gpui-kit = "1.1.0"
+minisign-verify = "0.2"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+soloveyko-cli = { path = "../cli" }
+soloveyko-core = { path = "../core" }
+ureq = "3"
+
+[features]
+webgpu = ["soloveyko-core/webgpu", "soloveyko-cli/webgpu"]
+directml = ["soloveyko-core/directml", "soloveyko-cli/directml"]
+coreml = ["soloveyko-core/coreml", "soloveyko-cli/coreml"]
+cuda = ["soloveyko-core/cuda", "soloveyko-cli/cuda"]
+# Lets a script click, type and take screenshots: see tools/drive.
+driver = ["gpui-kit/driver"]
