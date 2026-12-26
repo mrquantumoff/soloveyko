@@ -5,7 +5,8 @@ use std::borrow::Cow;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Global, Hsla, WindowAppearance, px, rgba};
 
-pub const FONT: &str = "Inter";
+/// The bundled Inter, under a name of its own so an installed Inter with other hinting never replaces it.
+pub const FONT: &str = "Soloveyko Inter";
 const MONO_FONTS: [&str; 8] =
     ["JetBrains Mono", "SF Mono", "Menlo", "Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono"];
 
