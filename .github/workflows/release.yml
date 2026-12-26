@@ -2,7 +2,7 @@ name: Release
 
 # Pushing a v* tag builds signed installers for every platform and GPU flavor into a draft release,
 # publishes it as the latest release once every installer is in, then submits it to the Quadrant
-# updates API, where Relman publishes it to users.
+# updates API, where Relman publishes it to users. Stable releases also update the [qdrnt] pacman repository.
 # Running it by hand builds the same installers as workflow artifacts and touches nothing else.
 # macOS is skipped unless the run asks for it or the BUILD_MACOS repository variable is "true".
 on:
@@ -175,3 +175,20 @@ jobs:
             --header "Content-Type: application/json" \
             --data-binary @latest.json \
             "https://api.usequadrant.dev/api/any/soloveyko/add_updates/$channel/$TAG"
+
+  # qdrnt-linux builds its packages from the latest release, which a prerelease never is.
+  update-qdrnt:
+    needs: submit-update
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Start the Publish [qdrnt] repo workflow
+        env:
+          GH_TOKEN: ${{ secrets.QDRNT_WORKFLOW_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Set the QDRNT_WORKFLOW_TOKEN secret so releases reach the [qdrnt] repository."
+            exit 1
+          fi
+          gh workflow run repo.yml --repo mrquantumoff/qdrnt-linux
