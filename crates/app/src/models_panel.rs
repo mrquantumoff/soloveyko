@@ -230,6 +230,7 @@ impl Render for ModelsPanel {
         v_flex()
             .gap(px(20.0))
             .pb(px(16.0))
+            .text_size(px(13.0))
             .map(|d| match system {
                 Some(system) => d.child(hardware(system, cx)),
                 None => d.child(div().text_color(palette(cx).muted).child("Checking this computer's hardware…")),

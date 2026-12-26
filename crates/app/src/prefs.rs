@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::{App, BorrowAppContext as _, Global};
+use gpui_kit::{App, BorrowAppContext as _, Global, Window};
 use serde::{Deserialize, Serialize};
 
 use crate::layout::Layout;
@@ -100,6 +100,16 @@ fn write(cx: &mut App) {
     if let Err(e) = result.and_then(|()| soloveyko_core::batch::atomic_write_text(&path, &json)) {
         eprintln!("couldn't save the settings: {e:#}");
     }
+}
+
+/// Changes the panel sizes, kept within what the window allows.
+pub fn set_layout(window: &Window, cx: &mut App, change: impl FnOnce(&mut Layout)) {
+    let height = window.viewport_size().height.into();
+    update(cx, |prefs| {
+        change(&mut prefs.layout);
+        prefs.layout = prefs.layout.clamped(height);
+    });
+    cx.refresh_windows();
 }
 
 #[cfg(test)]

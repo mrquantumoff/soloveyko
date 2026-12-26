@@ -17,7 +17,7 @@ use crate::player::RATES;
 use crate::prefs;
 use crate::session::{Notice, Session};
 use crate::theme::palette;
-use crate::ui::{divider, icon_button};
+use crate::ui::{divider, even_digits, icon_button};
 use crate::workspace::{Redo, Undo, Workspace};
 
 /// A number the user can type.
@@ -175,9 +175,9 @@ impl Render for Transport {
         let rate = player.rate();
         let (can_undo, can_redo, syncing) = (session.editor.can_undo(), session.editor.can_redo(), session.sync.is_some());
         let clock_text = div()
-            .font_family(gpui_kit::component::Theme::global(cx).mono_font_family.clone())
-            .text_size(px(12.0))
-            .min_w(px(124.0))
+            .font(even_digits())
+            .text_size(px(12.5))
+            .min_w(px(116.0))
             .flex()
             .gap(px(5.0))
             .whitespace_nowrap()

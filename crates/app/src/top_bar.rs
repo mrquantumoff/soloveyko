@@ -222,13 +222,16 @@ impl Render for TopBar {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::component::IndexPath;
+    use gpui_kit::component::searchable_list::SearchableListDelegate as _;
+
     use super::*;
 
     #[test]
     fn an_unlisted_language_joins_the_list() {
         let codes = |current| {
-            let mut state = languages(current);
-            state.iter_mut().map(|l| l.code.clone()).collect::<Vec<_>>()
+            let list = languages(current);
+            (0..list.items_count(0)).map(|row| list.item(IndexPath::default().row(row)).unwrap().code.clone()).collect::<Vec<_>>()
         };
         assert_eq!(codes("tr").len(), 29);
         assert_eq!((codes("ka").len(), codes("ka")[0].as_str()), (30, "ka"));

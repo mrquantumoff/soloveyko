@@ -7,7 +7,7 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{Disableable as _, Sizable as _, Theme};
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{Focusable as _,
     AnyElement, ClickEvent, Context, Entity, FontWeight, ListAlignment, ListState, Modifiers, SharedString, Subscription, Window, div, list, px,
@@ -19,7 +19,7 @@ use soloveyko_core::lyrics::{Agent, LOW_CONFIDENCE, Lane, Line, LyricsDoc, Secti
 use crate::editor::Editor;
 use crate::session::Session;
 use crate::theme::{Palette, palette};
-use crate::ui::icon_button;
+use crate::ui::{even_digits, icon_button};
 
 const SONG_PARTS: [&str; 7] = ["Intro", "Verse", "PreChorus", "Chorus", "Bridge", "Hook", "Outro"];
 const HEADER_HEIGHT: f32 = 40.0;
@@ -274,7 +274,7 @@ impl LyricsList {
                 .xsmall()
                 .w(px(30.0))
                 .justify_end()
-                .font_family(Theme::global(cx).mono_font_family.clone())
+                .font(even_digits())
                 .text_color(if selected { p.accent_text } else { p.faint })
                 .label(number.to_string())
                 .toggled(selected)
@@ -543,7 +543,7 @@ mod tests {
         };
         assert_eq!(click(&[0, 1], 2, Modifiers::default()), [2]);
         assert_eq!(click(&[3], 1, Modifiers::shift()), [1, 2, 3]);
-        assert_eq!(click(&[0, 1], 1, Modifiers::secondary_key()), [0]);
-        assert_eq!(click(&[0], 2, Modifiers::secondary_key()), [0, 2]);
+        assert_eq!(click(&[0, 1], 1, if cfg!(target_os = "macos") { Modifiers::command() } else { Modifiers::control() }), [0]);
+        assert_eq!(click(&[0], 2, if cfg!(target_os = "macos") { Modifiers::command() } else { Modifiers::control() }), [0, 2]);
     }
 }

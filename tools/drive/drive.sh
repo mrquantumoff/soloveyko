@@ -52,7 +52,13 @@ shot)
     QT_QPA_PLATFORM=wayland spectacle --background --nonotify --fullscreen --output "$2" 2>>"$root/log"
   ;;
 stop)
-  if [ -f "$root/pid" ]; then kill -- -"$(cat "$root/pid")" 2>/dev/null || true; fi
+  if [ -f "$root/pid" ]; then
+    group=$(cat "$root/pid")
+    kill -- -"$group" 2>/dev/null || true
+    # Its sockets have the same names as the next session's, so it must be gone first.
+    for _ in $(seq 50); do kill -0 -- -"$group" 2>/dev/null || break; sleep 0.1; done
+    kill -9 -- -"$group" 2>/dev/null || true
+  fi
   rm -rf "$root/pid" "$runtime"
   ;;
 *) sed -n '2,9p' "$0"; exit 1 ;;

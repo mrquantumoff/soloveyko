@@ -98,6 +98,8 @@ struct Links {
 }
 
 pub struct Batch {
+    /// Its dialog is showing.
+    pub open: bool,
     workspace: WeakEntity<Workspace>,
     session: Entity<Session>,
     models: Entity<Models>,
@@ -114,20 +116,20 @@ pub struct Batch {
 }
 
 pub fn open(batch: Entity<Batch>, window: &mut Window, cx: &mut App) {
-    if batch.read(cx).is_open(window, cx) {
+    if batch.update(cx, |b, _| std::mem::replace(&mut b.open, true)) {
         return;
     }
-    let workspace = batch.read(cx).workspace.clone();
-    workspace.update(cx, |w, _| w.batch_open = true).ok();
     window.open_dialog(cx, move |dialog, _, _| {
-        let (closed, workspace) = (batch.clone(), workspace.clone());
+        let closed = batch.clone();
         dialog
             .title("Batch sync")
             .w(px(980.0))
             .on_ok(|_, _, _| false)
             .on_close(move |_, _, cx| {
-                closed.read(cx).cancel.cancel();
-                workspace.update(cx, |w, _| w.batch_open = false).ok();
+                closed.update(cx, |this, _| {
+                    this.cancel.cancel();
+                    this.open = false;
+                });
             })
             .child(batch.clone())
     });
@@ -200,6 +202,7 @@ impl Batch {
     pub fn new(workspace: WeakEntity<Workspace>, session: Entity<Session>, models: Entity<Models>, cx: &mut Context<Self>) -> Self {
         cx.observe(&models, |_, _, cx| cx.notify()).detach();
         Batch {
+            open: false,
             workspace,
             session,
             models,
@@ -212,10 +215,6 @@ impl Batch {
             cancel: Cancel::default(),
             scroll: UniformListScrollHandle::new(),
         }
-    }
-
-    fn is_open(&self, _: &Window, cx: &App) -> bool {
-        self.workspace.read_with(cx, |w, _| w.batch_open).unwrap_or(false)
     }
 
     fn notice(&self, message: String, cx: &mut Context<Self>) {

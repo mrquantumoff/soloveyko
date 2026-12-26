@@ -7359,6 +7359,7 @@ dependencies = [
  "serde_json",
  "soloveyko-cli",
  "soloveyko-core",
+ "unicode-segmentation",
  "ureq",
 ]
 

@@ -70,7 +70,6 @@ pub struct Workspace {
     timeline: Entity<Timeline>,
     status_bar: Entity<StatusBar>,
     batch: Entity<batch::Batch>,
-    pub batch_open: bool,
     focus: FocusHandle,
     /// The focused control was reached with the Tab key, so Space belongs to it. After a click, Space plays.
     keyboard_focus: bool,
@@ -109,7 +108,6 @@ impl Workspace {
             timeline: cx.new(|cx| Timeline::new(session.clone(), window, cx)),
             status_bar: cx.new(|cx| StatusBar::new(session.clone(), models.clone(), cx)),
             batch: cx.new(|cx| batch::Batch::new(this, session.clone(), models.clone(), cx)),
-            batch_open: false,
             session,
             models,
             focus: cx.focus_handle(),
@@ -231,7 +229,7 @@ impl Workspace {
     pub fn open_synced(&mut self, audio: String, ttml: PathBuf, doc: LyricsDoc, window: &mut Window, cx: &mut Context<Self>) {
         self.when_discardable(window, cx, move |this, window, cx| {
             window.close_all_dialogs(cx);
-            this.batch_open = false;
+            this.batch.update(cx, |batch, _| batch.open = false);
             if is_link(&audio) {
                 this.open_doc(doc, Some(ttml), cx);
                 return this.open_link(Some(audio), window, cx);
@@ -282,9 +280,10 @@ impl Workspace {
     }
 
     fn open_dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let to_batch = self.batch.read(cx).open;
         match <[PathBuf; 1]>::try_from(paths) {
-            Ok([path]) if !self.batch_open && kind_of(&path) == Some(FileKind::Audio) => self.open_song(path, None, cx).detach(),
-            Ok([path]) if !self.batch_open && kind_of(&path) == Some(FileKind::Lyrics) => self.open_lyrics_file(path, window, cx),
+            Ok([path]) if !to_batch && kind_of(&path) == Some(FileKind::Audio) => self.open_song(path, None, cx).detach(),
+            Ok([path]) if !to_batch && kind_of(&path) == Some(FileKind::Lyrics) => self.open_lyrics_file(path, window, cx),
             paths => {
                 let paths = paths.map_or_else(|many| many, Vec::from);
                 self.open_batch(window, cx);
@@ -502,15 +501,6 @@ pub fn confirm(message: impl Into<String>, action: &'static str, window: &mut Wi
     answer
 }
 
-/// Changes the panel sizes, kept within what the window allows.
-fn set_layout(window_height: f32, cx: &mut App, change: impl FnOnce(&mut Layout)) {
-    prefs::update(cx, |prefs| {
-        change(&mut prefs.layout);
-        prefs.layout = prefs.layout.clamped(window_height);
-    });
-    cx.refresh_windows();
-}
-
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Keys reach the workspace only while something in it has focus.
@@ -530,8 +520,8 @@ impl Render for Workspace {
             Resize::Panes,
             "Resize the lyrics and preview panels",
             (layout.lyrics_share * 100.0, share_min * 100.0, share_max * 100.0),
-            move |step, cx| set_layout(height, cx, |l| l.lyrics_share += step / width),
-            move |cx| set_layout(height, cx, |l| l.lyrics_share = Layout::default().lyrics_share),
+            move |step, window, cx| prefs::set_layout(window, cx, |l| l.lyrics_share += step / width),
+            move |window, cx| prefs::set_layout(window, cx, |l| l.lyrics_share = Layout::default().lyrics_share),
             cx,
         );
         let (wave_min, wave_max) = wave_range(&layout.lanes, height);
@@ -542,8 +532,8 @@ impl Render for Workspace {
                 TimelineView::Spectrogram => "Resize the spectrogram",
             },
             (layout.wave_height, wave_min, wave_max),
-            move |step, cx| set_layout(height, cx, |l| l.wave_height -= step),
-            move |cx| set_layout(height, cx, |l| l.wave_height = Layout::default().wave_height),
+            move |step, window, cx| prefs::set_layout(window, cx, |l| l.wave_height -= step),
+            move |window, cx| prefs::set_layout(window, cx, |l| l.wave_height = Layout::default().wave_height),
             cx,
         );
         let has_song = self.session.read(cx).song.is_some();
@@ -558,6 +548,7 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .bg(p.bg)
+            .text_size(px(13.0))
             .text_color(p.text)
             .on_action(cx.listener(|this, _: &NewDoc, window, cx| {
                 this.when_discardable(window, cx, |this, _, cx| {
@@ -574,11 +565,11 @@ impl Render for Workspace {
             .capture_key_up(cx.listener(Self::tap_key_up))
             .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.open_dropped(paths.paths().to_vec(), window, cx)))
-            .on_drag_move(move |event: &DragMoveEvent<ResizeDrag>, _, cx| {
+            .on_drag_move(move |event: &DragMoveEvent<ResizeDrag>, window, cx| {
                 if event.drag(cx).0 == Resize::Wave {
                     let below = STATUS_BAR + TRANSPORT + timeline_height(0.0, &layout.lanes);
                     let wave = f32::from(event.bounds.bottom() - event.event.position.y) - below;
-                    set_layout(height, cx, |l| l.wave_height = wave);
+                    prefs::set_layout(window, cx, |l| l.wave_height = wave);
                 }
             })
             .child(div().flex_none().h(px(TOP_BAR)).child(self.top_bar.clone().cached(full())))
@@ -587,10 +578,10 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .on_drag_move(move |event: &DragMoveEvent<ResizeDrag>, _, cx| {
+                    .on_drag_move(move |event: &DragMoveEvent<ResizeDrag>, window, cx| {
                         if event.drag(cx).0 == Resize::Panes {
                             let share = (event.event.position.x - event.bounds.left()) / event.bounds.size.width;
-                            set_layout(height, cx, |l| l.lyrics_share = share);
+                            prefs::set_layout(window, cx, |l| l.lyrics_share = share);
                         }
                     })
                     .child(div().h_full().w(relative(layout.lyrics_share)).flex_none().child(self.lyrics.clone().cached(full())))

@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 extern crate gpui_kit as gpui;
 
 mod assets;
@@ -25,6 +27,7 @@ mod ui;
 mod updates;
 mod workspace;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use gpui_kit::prelude::*;
@@ -36,7 +39,50 @@ use crate::workspace::Workspace;
 const IDENTIFIER: &str = "dev.soloveyko.app";
 
 fn main() {
-    run_gui(std::env::args_os().skip(1).map(PathBuf::from).collect());
+    #[cfg(target_os = "linux")]
+    restart_with_full_path();
+
+    let args: Vec<OsString> = std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("-psn_")).collect();
+    let asks_for_help = args.get(1).is_some_and(|a| a == "--help" || a == "-h");
+    match args.split_first() {
+        None => run_gui(Vec::new()),
+        Some((command, paths)) if (command == "open" || command == "gui") && !asks_for_help => {
+            run_gui(paths.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.into())).collect());
+        }
+        Some(_) => {
+            #[cfg(windows)]
+            attach_console();
+            std::process::exit(soloveyko_cli::run_from_args(std::env::args_os()));
+        }
+    }
+}
+
+/// A windowed program has no console of its own; the commands print to the one they were typed in.
+#[cfg(windows)]
+fn attach_console() {
+    unsafe extern "system" {
+        fn AttachConsole(dwProcessId: u32) -> i32;
+    }
+    unsafe {
+        AttachConsole(u32::MAX);
+    }
+}
+
+/// The AppImage launcher starts `soloveyko` by its bare name, and ONNX Runtime resolves that name against
+/// the working directory to find the CUDA libraries beside the program. A full path makes it look in the right place.
+#[cfg(target_os = "linux")]
+fn restart_with_full_path() {
+    use std::os::unix::process::CommandExt as _;
+
+    let in_appimage = ["APPDIR", "APPIMAGE"].iter().all(|v| std::env::var_os(v).is_some());
+    let mut args = std::env::args_os();
+    if in_appimage
+        && args.next().is_some_and(|name| !PathBuf::from(name).is_absolute())
+        && let Ok(program) = std::env::current_exe()
+    {
+        let error = std::process::Command::new(&program).arg0(&program).args(args).exec();
+        eprintln!("could not restart as {}: {error}", program.display());
+    }
 }
 
 fn run_gui(paths: Vec<PathBuf>) {

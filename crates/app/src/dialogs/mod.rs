@@ -14,7 +14,7 @@ use crate::theme::palette;
 
 /// A dialog's content: `body` above a row of buttons.
 fn layout() -> Div {
-    v_flex().gap(px(14.0))
+    v_flex().gap(px(14.0)).text_size(px(13.0))
 }
 
 /// The buttons at the bottom of a dialog. Put `spacer()` between those on the left and those on the right.

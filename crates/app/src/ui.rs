@@ -1,14 +1,19 @@
 //! Small pieces the views share.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::base::ResizeHandle;
+use gpui_kit::component::scroll::ScrollbarHandle;
 use gpui_kit::component::{InteractiveElementExt as _, Sizable as _, resize_handle};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Axis, Div, Empty, ElementId, FontWeight, Hsla, KeyDownEvent, Orientation, Role, SharedString, div, px};
+use gpui_kit::{App, Axis, Bounds, Div, Empty, ElementId, Font, FontFeatures, FontWeight, Hsla, KeyDownEvent, Orientation, Pixels, Point, Role, SharedString, Size, Window, div, font, point, px};
 
-use crate::theme::palette;
+use crate::theme::{FONT, palette};
 
 /// A button that shows only an icon, named by its tooltip.
 pub fn icon_button(id: impl Into<ElementId>, icon: IconName, tooltip: impl Into<SharedString>) -> Button {
@@ -43,8 +48,8 @@ pub fn splitter(
     what: Resize,
     label: impl Into<SharedString>,
     (now, min, max): (f32, f32, f32),
-    on_step: impl Fn(f32, &mut App) + 'static,
-    on_reset: impl Fn(&mut App) + 'static,
+    on_step: impl Fn(f32, &mut Window, &mut App) + 'static,
+    on_reset: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> ResizeHandle<ResizeDrag, Empty> {
     let (id, axis, orientation) = match what {
@@ -54,7 +59,7 @@ pub fn splitter(
     let accent = palette(cx).accent;
     resize_handle(id, axis)
         .on_drag(ResizeDrag(what), |_, _, _, cx| cx.new(|_| Empty))
-        .on_double_click(move |_, _, cx| on_reset(cx))
+        .on_double_click(move |_, window, cx| on_reset(window, cx))
         .role(Role::Splitter)
         .aria_label(label)
         .aria_orientation(orientation)
@@ -63,10 +68,10 @@ pub fn splitter(
         .aria_max_numeric_value(max.into())
         .tab_index(0)
         .focus_visible(move |s| s.bg(accent))
-        .on_key_down(move |event, _, cx| {
+        .on_key_down(move |event, window, cx| {
             if let Some(step) = arrow_step(event, axis) {
                 cx.stop_propagation();
-                on_step(step * 20.0, cx);
+                on_step(step * 20.0, window, cx);
             }
         })
 }
@@ -93,4 +98,71 @@ pub fn badge(label: impl Into<SharedString>, color: Hsla, soft: Hsla) -> Div {
         .text_size(px(10.5))
         .font_weight(FontWeight::BOLD)
         .child(label.into())
+}
+
+/// The scroll position of something that draws itself, in the form the scrollbar wants.
+#[derive(Clone, Default)]
+pub struct ScrollArea(Rc<Cell<Area>>);
+
+#[derive(Clone, Copy, Default)]
+struct Area {
+    viewport: Bounds<Pixels>,
+    content: Size<Pixels>,
+    /// How far the content is scrolled right and down.
+    position: Point<Pixels>,
+}
+
+impl ScrollArea {
+    /// Takes on the current sizes, keeping the position within them.
+    pub fn set(&self, viewport: Bounds<Pixels>, content: Size<Pixels>) {
+        let position = self.0.get().position;
+        self.0.set(Area { viewport, content, position });
+        self.scroll_to(position);
+    }
+
+    fn scroll_to(&self, position: Point<Pixels>) {
+        let area = self.0.get();
+        let max = area.content - area.viewport.size;
+        let position = point(position.x.min(max.width).max(px(0.0)), position.y.min(max.height).max(px(0.0)));
+        self.0.set(Area { position, ..area });
+    }
+
+    pub fn x(&self) -> f32 {
+        self.0.get().position.x.into()
+    }
+
+    pub fn y(&self) -> f32 {
+        self.0.get().position.y.into()
+    }
+
+    pub fn scroll_to_x(&self, x: f32) {
+        self.scroll_to(point(px(x), self.0.get().position.y));
+    }
+
+    pub fn scroll_to_y(&self, y: f32) {
+        self.scroll_to(point(self.0.get().position.x, px(y)));
+    }
+}
+
+impl ScrollbarHandle for ScrollArea {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.0.get().viewport
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        -self.0.get().position
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.scroll_to(-offset);
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        self.0.get().content
+    }
+}
+
+/// Digits that all take the same room, for times and counts that change in place.
+pub fn even_digits() -> Font {
+    Font { features: FontFeatures(Arc::new(vec![("tnum".into(), 1)])), ..font(FONT) }
 }
