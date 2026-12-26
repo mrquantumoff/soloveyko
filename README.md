@@ -149,7 +149,7 @@ We tested on 18 hard-to-understand rap songs: Nettspend, Yeat, Playboi Carti, Ma
 
 ## Building
 
-You need a current stable [Rust](https://rustup.rs). On Linux you also need the development packages for ALSA, XCB and xkbcommon; on Debian and Ubuntu these are `libasound2-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`.
+You need a current stable [Rust](https://rustup.rs). On Linux you also need the development packages for ALSA, Fontconfig, XCB and xkbcommon; on Debian and Ubuntu these are `libasound2-dev libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`.
 
 ```sh
 cargo app                                  # run in development on Linux, with WebGPU (or cargo run --features webgpu)
