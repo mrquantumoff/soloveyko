@@ -5,7 +5,7 @@
 A desktop app that turns plain lyrics into word-synced Apple Music TTML. The alignment models download once and then run locally on your GPU or CPU. It is a native app, written in Rust with [GPUI](https://www.gpui.rs) and GPUI Kit.
 
 1. Open the song's audio, or paste a Spotify or YouTube link (see [Songs from links](#songs-from-links)).
-2. Paste or import the lyrics: plain text, LRC or TTML. `[Chorus]` headers name sections and `(parentheses)` mark backing vocals, in LRC too.
+2. Paste or import the lyrics: plain text, LRC or TTML. `[Chorus]` headers name sections and `(parentheses)` mark backing vocals, in LRC too. Punctuation standing on its own, like the dash in `one — two`, joins the word next to it in any language.
 3. Press **Sync**. The app strips the beat with UVR MDX-Net, runs Meta's Omnilingual CTC model and force-aligns every word.
    Lyrics that are already line-synced (LRC, or TTML with line times) sync more accurately, see [Line-synced lyrics](#line-synced-lyrics).
 4. Fix what needs fixing on the waveform timeline (see [Editing](#editing)).

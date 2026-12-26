@@ -223,7 +223,7 @@ pub fn settle(doc: &mut LyricsDoc) {
 fn normalize_word_for_match(text: &str) -> String {
     static RE_PUNCT: OnceLock<Regex> = OnceLock::new();
     let re = RE_PUNCT.get_or_init(|| Regex::new(r"[\p{P}\p{S}]").unwrap());
-    re.replace_all(&text.to_lowercase(), "").into_owned()
+    re.replace_all(&text.to_lowercase(), "").trim().to_string()
 }
 
 /// Maps each new word index to the old index whose timing it should inherit.

@@ -118,7 +118,7 @@ fn plain_background_parentheses() {
     assert_eq!(texts(&only.background), ["(just", "echo)"]);
 
     let unbalanced = &parse_plain_lyrics("smile :(", "").sections[0].lines[0];
-    assert_eq!(texts(&unbalanced.words), ["smile", ":("]);
+    assert_eq!(texts(&unbalanced.words), ["smile :("]);
 
     let empty = &parse_plain_lyrics("a ( ) b", "").sections[0].lines[0];
     assert_eq!(texts(&empty.words), ["a", "b"]);
@@ -140,6 +140,59 @@ fn plain_cjk_and_thai() {
 
     let mixed = &parse_plain_lyrics("我爱abc你", "").sections[0].lines[0];
     assert_eq!(texts(&mixed.words), ["我", "爱", "abc", "你"]);
+}
+
+#[test]
+fn punctuation_joins_a_neighbouring_word() {
+    let cases: [(&str, &[&str]); 16] = [
+        ("туда-сюда — это", &["туда-сюда —", "это"]),
+        ("— Привет – мир", &["— Привет –", "мир"]),
+        ("« Bonjour » , dit-il !", &["« Bonjour » ,", "dit-il !"]),
+        ("¿ Qué tal ?", &["¿ Qué", "tal ?"]),
+        ("oh „ ja “", &["oh", "„ ja “"]),
+        ("مرحبا ، كيف ؟", &["مرحبا ،", "كيف ؟"]),
+        ("नमस्ते । दोस्त ॥", &["नमस्ते ।", "दोस्त ॥"]),
+        ("你 — 好 。", &["你 —", "好 。"]),
+        ("「 すし 」", &["「 す", "し 」"]),
+        ("oh ... - yeah ♪", &["oh ... -", "yeah ♪"]),
+        ("wait (", &["wait ("]),
+        ("... ♪", &["...", "♪"]),
+        ("you & me", &["you", "&", "me"]),
+        ("$ 5 + 5", &["$", "5", "+", "5"]),
+        ("don't stop-start", &["don't", "stop-start"]),
+        ("one (two), three", &["one,", "three"]),
+    ];
+    for (text, words) in cases {
+        let doc = parse_plain_lyrics(text, "");
+        assert_eq!(texts(&doc.sections[0].lines[0].words), words, "{text}");
+        if !text.contains("(two)") {
+            assert_eq!(to_plain_text(&doc), text);
+            assert_eq!(parse_ttml(&serialize_ttml(&doc)).unwrap().sections[0].lines[0].words, doc.sections[0].lines[0].words);
+        }
+    }
+
+    let echoes = &parse_plain_lyrics("(Yeah), (oh - no)!", "").sections[0].lines[0];
+    assert!(echoes.words.is_empty());
+    assert_eq!(texts(&echoes.background), ["(Yeah,)", "(oh -", "no!)"]);
+}
+
+#[test]
+fn timed_punctuation_joins_a_word_without_changing_its_time() {
+    let ttml = |p: &str| {
+        let xml = format!(r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p>{p}</p></div></body></tt>"#);
+        parse_ttml(&xml).unwrap()
+    };
+    let doc = ttml(r#"<span begin="1" end="2">да</span> <span>—</span> <span begin="3" end="4">это</span><span begin="4" end="5">!</span>"#);
+    let words = &doc.sections[0].lines[0].words;
+    assert_eq!(texts(words), ["да —", "это!"]);
+    assert_eq!((words[0].begin, words[0].end, words[1].begin, words[1].end), (Some(1.0), Some(2.0), Some(3.0), Some(4.0)));
+    assert_eq!(doc_timing(&doc), Timing::Word);
+    assert_eq!(parse_ttml(&serialize_ttml(&doc)).unwrap().sections[0].lines[0].words, *words);
+
+    let lrc = parse_lrc("[00:01.00]<00:01.00>да <00:02.00>— <00:03.00>это <00:04.00>", "");
+    assert_eq!(texts(&lrc.sections[0].lines[0].words), ["да —", "это"]);
+    assert_eq!(texts(&parse_lrc(&to_lrc(&lrc, true), "").sections[0].lines[0].words), ["да —", "это"]);
+    assert_eq!(match_words(&["да", "—", "это"], &["да —", "это"]), [Some(0), Some(2)]);
 }
 
 #[test]

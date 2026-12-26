@@ -4,6 +4,7 @@ use regex::Regex;
 
 use super::model::{Line, LyricsDoc, Section, Word};
 use super::ops::new_doc;
+use super::punctuation::{attach_punctuation, is_unsung};
 
 fn re_cjk() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -56,6 +57,7 @@ fn word(text: String) -> Word {
 
 /// Splits on whitespace; CJK, kana and Thai characters become one word each
 /// (combining marks and adjacent punctuation stay with their character).
+/// Punctuation standing on its own joins a neighbouring word, see [`attach_punctuation`].
 /// Only the last word of each non-final whitespace chunk gets `space_after`.
 pub fn tokenize_words(text: &str) -> Vec<Word> {
     let chunks: Vec<&str> = text.split_whitespace().collect();
@@ -94,7 +96,7 @@ pub fn tokenize_words(text: &str) -> Vec<Word> {
             words.last_mut().unwrap().space_after = index + 1 < chunks.len();
         }
     }
-    words
+    attach_punctuation(words)
 }
 
 pub fn normalize_song_part(raw: &str) -> Option<String> {
@@ -125,14 +127,28 @@ pub fn normalize_song_part(raw: &str) -> Option<String> {
 
 pub fn parse_line(text: &str) -> Line {
     static RE_PARENS: OnceLock<Regex> = OnceLock::new();
-    let re = RE_PARENS.get_or_init(|| Regex::new(r"\(([^()]*)\)").unwrap());
+    // The group, and the comma or full stop written right after it.
+    let re = RE_PARENS.get_or_init(|| Regex::new(r##"\(([^()]*)\)([\p{Po}&&[^"'¿¡&＆@＠#＃%％*/\\]]*)"##).unwrap());
     let mut bg = Vec::new();
-    let main = re.replace_all(text, |caps: &regex::Captures<'_>| {
-        if !caps[1].trim().is_empty() {
-            bg.push(caps[0].to_string());
+    let mut main = String::new();
+    let mut rest = 0;
+    for caps in re.captures_iter(text) {
+        let group = caps.get(0).unwrap();
+        main.push_str(&text[rest..group.start()]);
+        rest = group.end();
+        let (inner, mark) = (&caps[1], &caps[2]);
+        let lead_so_far = !main.trim().is_empty() && !is_unsung(&main);
+        // The mark ends the lead's phrase, or the backing vocals' own when no lead came before them.
+        if lead_so_far && !mark.is_empty() {
+            main.truncate(main.trim_end().len());
+            main.push_str(mark);
         }
-        " "
-    });
+        if !inner.trim().is_empty() {
+            bg.push(format!("({inner}{})", if lead_so_far { "" } else { mark }));
+        }
+        main.push(' ');
+    }
+    main.push_str(&text[rest..]);
     Line {
         id: String::new(),
         agent: "v1".to_string(),

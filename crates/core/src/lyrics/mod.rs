@@ -2,6 +2,7 @@ pub mod lrc;
 pub mod model;
 pub mod ops;
 pub mod plain;
+pub mod punctuation;
 pub mod ttml;
 
 use std::path::Path;

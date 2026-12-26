@@ -7,6 +7,7 @@ use roxmltree::{Document, Node};
 use super::model::{Agent, AgentType, Line, LyricsDoc, Seconds, Section, SongInfo, Timing, Word};
 use super::ops::{doc_timing, is_empty_line, line_begin, line_end, round3};
 use super::plain::{tokenize_words, words_to_text};
+use super::punctuation::attach_punctuation;
 
 const NS_TTML: &str = "http://www.w3.org/ns/ttml";
 const NS_ITUNES: &str = "http://music.apple.com/lyric-ttml-internal";
@@ -184,6 +185,8 @@ fn parse_line(p: Node<'_, '_>, fallback_id: String, default_agent: &str) -> Line
             Group::Bg => background.push(item.word),
         }
     }
+    let mut main = attach_punctuation(main);
+    let mut background = attach_punctuation(background);
 
     let gap = match first_group {
         Some(Group::Bg) => background.last().is_some_and(|w| w.space_after),

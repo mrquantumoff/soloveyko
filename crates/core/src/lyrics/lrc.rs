@@ -5,6 +5,7 @@ use regex::Regex;
 use super::model::{Line, LyricsDoc, Seconds, Section, Word};
 use super::ops::{is_empty_line, line_begin, line_end, new_doc};
 use super::plain::{line_to_text, parse_line};
+use super::punctuation::attach_punctuation;
 
 /// Length given to the final word of an enhanced file that has no closing tag and no following line.
 const LAST_WORD_FALLBACK: Seconds = 1.0;
@@ -102,7 +103,7 @@ fn enhanced_words(entry: &Entry, line_end_hint: Option<Seconds>) -> Vec<Word> {
     if let Some(last) = words.last_mut() {
         last.space_after = false;
     }
-    words
+    attach_punctuation(words)
 }
 
 /// Parses `[mm:ss.xx]` line-synced LRC and enhanced `<mm:ss.xx>` word-synced LRC.
