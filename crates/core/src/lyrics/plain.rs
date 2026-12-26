@@ -57,9 +57,8 @@ fn word(text: String) -> Word {
 
 /// Splits on whitespace; CJK, kana and Thai characters become one word each
 /// (combining marks and adjacent punctuation stay with their character).
-/// Punctuation standing on its own joins a neighbouring word, see [`attach_punctuation`].
 /// Only the last word of each non-final whitespace chunk gets `space_after`.
-pub fn tokenize_words(text: &str) -> Vec<Word> {
+pub fn split_words(text: &str) -> Vec<Word> {
     let chunks: Vec<&str> = text.split_whitespace().collect();
     let mut words: Vec<Word> = Vec::new();
     for (index, chunk) in chunks.iter().enumerate() {
@@ -96,7 +95,12 @@ pub fn tokenize_words(text: &str) -> Vec<Word> {
             words.last_mut().unwrap().space_after = index + 1 < chunks.len();
         }
     }
-    attach_punctuation(words)
+    words
+}
+
+/// [`split_words`], with punctuation standing on its own joined to a neighbouring word.
+pub fn tokenize_words(text: &str) -> Vec<Word> {
+    attach_punctuation(split_words(text))
 }
 
 pub fn normalize_song_part(raw: &str) -> Option<String> {

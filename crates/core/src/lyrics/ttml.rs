@@ -6,7 +6,7 @@ use roxmltree::{Document, Node};
 
 use super::model::{Agent, AgentType, Line, LyricsDoc, Seconds, Section, SongInfo, Timing, Word};
 use super::ops::{doc_timing, is_empty_line, line_begin, line_end, round3};
-use super::plain::{tokenize_words, words_to_text};
+use super::plain::{split_words, words_to_text};
 use super::punctuation::attach_punctuation;
 
 const NS_TTML: &str = "http://www.w3.org/ns/ttml";
@@ -91,10 +91,6 @@ fn text_content(node: Node<'_, '_>) -> String {
     out
 }
 
-fn is_blank(text: &str) -> bool {
-    !text.is_empty() && !text.chars().any(|c| !c.is_whitespace())
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
     Main,
@@ -120,13 +116,20 @@ fn timed_word(span: Node<'_, '_>) -> Option<Word> {
 }
 
 /// Walks inline content, setting `space_after` on the previous word wherever whitespace sits between nodes.
+/// Text outside the spans is untimed words, like the lead of an unsynced line that has backing vocals.
 fn collect_items(parent: Node<'_, '_>, group: Group, items: &mut Vec<Item>) {
     for node in parent.children() {
         if node.is_text() {
-            if is_blank(node.text().unwrap_or(""))
+            let text = node.text().unwrap_or("");
+            if text.starts_with(char::is_whitespace)
                 && let Some(prev) = items.last_mut()
             {
                 prev.word.space_after = true;
+            }
+            let before = items.len();
+            items.extend(split_words(text).into_iter().map(|word| Item { group, word }));
+            if items.len() > before && text.ends_with(char::is_whitespace) {
+                items.last_mut().unwrap().word.space_after = true;
             }
             continue;
         }
@@ -136,7 +139,7 @@ fn collect_items(parent: Node<'_, '_>, group: Group, items: &mut Vec<Item>) {
         match node.attribute("role") {
             Some("x-bg") => {
                 if child_elements(node, Some("span")).is_empty() {
-                    for word in tokenize_words(&text_content(node)) {
+                    for word in split_words(&text_content(node)) {
                         items.push(Item { group: Group::Bg, word });
                     }
                 } else {
@@ -171,7 +174,7 @@ fn parse_line(p: Node<'_, '_>, fallback_id: String, default_agent: &str) -> Line
     if has_spans {
         collect_items(p, Group::Main, &mut items);
     } else {
-        for word in tokenize_words(&text_content(p)) {
+        for word in split_words(&text_content(p)) {
             items.push(Item { group: Group::Main, word });
         }
     }

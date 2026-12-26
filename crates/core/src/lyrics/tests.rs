@@ -167,13 +167,32 @@ fn punctuation_joins_a_neighbouring_word() {
         assert_eq!(texts(&doc.sections[0].lines[0].words), words, "{text}");
         if !text.contains("(two)") {
             assert_eq!(to_plain_text(&doc), text);
-            assert_eq!(parse_ttml(&serialize_ttml(&doc)).unwrap().sections[0].lines[0].words, doc.sections[0].lines[0].words);
         }
+        assert_eq!(parse_ttml(&serialize_ttml(&doc)).unwrap().sections[0].lines[0].words, doc.sections[0].lines[0].words);
     }
 
     let echoes = &parse_plain_lyrics("(Yeah), (oh - no)!", "").sections[0].lines[0];
     assert!(echoes.words.is_empty());
     assert_eq!(texts(&echoes.background), ["(Yeah,)", "(oh -", "no!)"]);
+}
+
+#[test]
+fn ttml_keeps_words_outside_spans() {
+    for text in ["one (two) three", "你好 (hey hey)", "(only echo)"] {
+        let doc = parse_plain_lyrics(text, "");
+        assert_eq!(parse_ttml(&serialize_ttml(&doc)).unwrap(), doc, "{text}");
+    }
+    let lrc = parse_lrc("[00:01.00]one (two)\n[00:03.00]three", "");
+    assert_eq!(parse_ttml(&serialize_ttml(&lrc)).unwrap().sections[0].lines[0].words, lrc.sections[0].lines[0].words);
+
+    let xml = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p>
+        <span begin="1" end="2">one</span>, two <span begin="3" end="4">three</span>four
+    </p></div></body></tt>"#;
+    let doc = parse_ttml(xml).unwrap();
+    assert_eq!(to_plain_text(&doc), "one, two threefour");
+    let words = &doc.sections[0].lines[0].words;
+    assert_eq!(texts(words), ["one,", "two", "three", "four"]);
+    assert_eq!(words.iter().map(|w| w.begin).collect::<Vec<_>>(), [Some(1.0), None, Some(3.0), None]);
 }
 
 #[test]
