@@ -1,0 +1,205 @@
+//! The model catalogue as the user sees it: what fits this machine, what is installed, what is chosen.
+
+use std::collections::HashMap;
+
+use gpui_kit::{App, Context, EventEmitter};
+use soloveyko_core::models::{Model, Role};
+use soloveyko_core::system::{self, Fit, SystemInfo};
+
+use crate::backend::{self, Cancel, blocking};
+use crate::prefs::{self, Separator};
+use crate::session::Notice;
+
+pub struct Entry {
+    pub model: &'static Model,
+    pub fit: Fit,
+    pub fit_reason: String,
+    pub installed: bool,
+}
+
+pub struct Download {
+    pub downloaded: u64,
+    pub total: u64,
+    cancel: Cancel,
+}
+
+pub struct Models {
+    /// None until the hardware has been looked up.
+    pub system: Option<&'static SystemInfo>,
+    pub entries: Vec<Entry>,
+    pub downloads: HashMap<&'static str, Download>,
+}
+
+impl EventEmitter<Notice> for Models {}
+
+fn entries(system: &SystemInfo) -> Vec<Entry> {
+    system::fits(system).into_iter().map(|(model, fit, fit_reason)| Entry { model, fit, fit_reason, installed: model.installed() }).collect()
+}
+
+/// The chosen model of a role if the catalogue still has it, else the one that suits this machine.
+fn pick<'a>(entries: &'a [Entry], role: Role, chosen: Option<&str>) -> Option<&'a Entry> {
+    let of_role = || entries.iter().filter(|e| e.model.role == role);
+    let chosen = chosen.and_then(|id| of_role().find(|e| e.model.id == id));
+    chosen.or_else(|| of_role().find(|e| e.fit == Fit::Recommended)).or_else(|| of_role().next())
+}
+
+impl Models {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        cx.spawn(async move |this, cx| {
+            let found = blocking(|| {
+                let system = backend::system_info();
+                Ok((system, entries(system)))
+            })
+            .await;
+            this.update(cx, |this, cx| {
+                match found {
+                    Ok((system, entries)) => {
+                        this.system = Some(system);
+                        this.entries = entries;
+                    }
+                    Err(e) => cx.emit(Notice(format!("Couldn't check this computer's hardware: {e:#}"))),
+                }
+                cx.notify();
+            })
+        })
+        .detach();
+        Models { system: None, entries: Vec::new(), downloads: HashMap::new() }
+    }
+
+    pub fn aligner(&self, cx: &App) -> Option<&Entry> {
+        pick(&self.entries, Role::Aligner, prefs::get(cx).aligner.as_deref())
+    }
+
+    /// None when the user wants no vocal separation.
+    pub fn separator(&self, cx: &App) -> Option<&Entry> {
+        match &prefs::get(cx).separator {
+            Separator::None => None,
+            Separator::Recommended => pick(&self.entries, Role::Separator, None),
+            Separator::Model(id) => pick(&self.entries, Role::Separator, Some(id)),
+        }
+    }
+
+    /// `None` as the model means no vocal separation, and only makes sense for separators.
+    pub fn choose(&mut self, role: Role, model: Option<&'static Model>, cx: &mut Context<Self>) {
+        // Both choices are written down together, so a later catalogue doesn't change the one left alone.
+        let aligner = self.aligner(cx).map(|e| e.model.id.to_string());
+        let separator = self.separator(cx).map_or(Separator::None, |e| Separator::Model(e.model.id.into()));
+        prefs::update(cx, |prefs| {
+            (prefs.aligner, prefs.separator) = (aligner, separator);
+            match (role, model) {
+                (Role::Aligner, Some(m)) => prefs.aligner = Some(m.id.into()),
+                (Role::Aligner, None) => {}
+                (Role::Separator, Some(m)) => prefs.separator = Separator::Model(m.id.into()),
+                (Role::Separator, None) => prefs.separator = Separator::None,
+            }
+        });
+        cx.notify();
+    }
+
+    /// Why a sync can't start with the chosen models, or None.
+    pub fn blocker(&self, cx: &App) -> Option<String> {
+        if self.system.is_none() {
+            return Some("Checking which models are installed…".into());
+        }
+        if !self.aligner(cx).is_some_and(|e| e.installed) {
+            return Some("Download an aligner model first".into());
+        }
+        let missing = self.separator(cx).filter(|e| !e.installed)?;
+        Some(format!("Download {} or choose no separation", missing.model.name))
+    }
+
+    pub fn label(&self, cx: &App) -> String {
+        let aligner = self.aligner(cx).map_or("No aligner", |e| e.model.name);
+        self.separator(cx).map_or(aligner.to_string(), |s| format!("{aligner} + {}", s.model.name))
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        for entry in &mut self.entries {
+            entry.installed = entry.model.installed();
+        }
+        cx.notify();
+    }
+
+    pub fn download(&mut self, model: &'static Model, cx: &mut Context<Self>) {
+        if self.downloads.contains_key(model.id) {
+            return;
+        }
+        let cancel = Cancel::default();
+        self.downloads.insert(model.id, Download { downloaded: 0, total: model.download_bytes(), cancel: cancel.clone() });
+        cx.notify();
+        let (sender, mut progress) = backend::progress();
+        let job = blocking({
+            let cancel = cancel.clone();
+            move || {
+                model.download(cancel.flag(), &mut |downloaded, total| {
+                    sender.unbounded_send((downloaded, total)).ok();
+                })
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some((downloaded, total)) = progress.next().await {
+                this.update(cx, |this, cx| {
+                    if let Some(download) = this.downloads.get_mut(model.id) {
+                        (download.downloaded, download.total) = (downloaded, total);
+                    }
+                    cx.notify();
+                })?;
+                // Chunks arrive far faster than anyone can read the numbers.
+                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            }
+            anyhow::Ok(())
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                this.downloads.remove(model.id);
+                if let Err(e) = result
+                    && !cancel.is_cancelled()
+                {
+                    cx.emit(Notice(format!("Download failed: {e:#}")));
+                }
+                this.refresh(cx);
+            })
+        })
+        .detach();
+    }
+
+    pub fn cancel_download(&self, id: &str) {
+        if let Some(download) = self.downloads.get(id) {
+            download.cancel.cancel();
+        }
+    }
+
+    pub fn delete(&mut self, model: &'static Model, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = blocking(move || model.delete()).await;
+            this.update(cx, |this, cx| {
+                if let Err(e) = result {
+                    cx.emit(Notice(format!("Could not delete: {e:#}")));
+                }
+                this.refresh(cx);
+            })
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use soloveyko_core::models;
+
+    use super::*;
+
+    #[test]
+    fn a_chosen_model_wins_and_a_missing_one_falls_back_to_the_recommended() {
+        let entry = |id, fit| Entry { model: models::get(id).unwrap(), fit, fit_reason: String::new(), installed: false };
+        let aligners: Vec<_> = models::CATALOG.iter().filter(|m| m.role == Role::Aligner).map(|m| m.id).collect();
+        let entries = [entry(aligners[0], Fit::Good), entry(aligners[1], Fit::Recommended)];
+        let id = |chosen| pick(&entries, Role::Aligner, chosen).map(|e| e.model.id);
+        assert_eq!(id(Some(aligners[0])), Some(aligners[0]));
+        assert_eq!(id(Some("gone")), Some(aligners[1]));
+        assert_eq!(id(None), Some(aligners[1]));
+        assert_eq!(pick(&entries, Role::Separator, None).map(|e| e.model.id), None);
+    }
+}

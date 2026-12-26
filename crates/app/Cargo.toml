@@ -27,5 +27,5 @@ webgpu = ["soloveyko-core/webgpu", "soloveyko-cli/webgpu"]
 directml = ["soloveyko-core/directml", "soloveyko-cli/directml"]
 coreml = ["soloveyko-core/coreml", "soloveyko-cli/coreml"]
 cuda = ["soloveyko-core/cuda", "soloveyko-cli/cuda"]
-# Lets a script click, type and take screenshots: see tools/drive.
+# Lets a script click, type and take screenshots: see tools/drive/drive.sh.
 driver = ["gpui-kit/driver"]

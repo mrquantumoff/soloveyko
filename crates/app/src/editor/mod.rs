@@ -124,8 +124,13 @@ impl Editor {
         self.now.confidence.get(word).is_some_and(|&c| c < LOW_CONFIDENCE)
     }
 
-    pub fn has_low_confidence(&self) -> bool {
-        self.now.confidence.values().any(|&c| c < LOW_CONFIDENCE)
+    /// How sure the aligner was of a word, for words it placed.
+    pub fn confidence(&self, word: &WordRef) -> Option<f32> {
+        self.now.confidence.get(word).copied()
+    }
+
+    pub fn low_confidence_count(&self) -> usize {
+        self.now.confidence.values().filter(|&&c| c < LOW_CONFIDENCE).count()
     }
 
     /// Marks `doc`, a version of the document written to disk, as the saved one.

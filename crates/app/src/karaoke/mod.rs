@@ -1,1 +1,4 @@
-pub mod rows;
+mod rows;
+mod view;
+
+pub use view::Karaoke;

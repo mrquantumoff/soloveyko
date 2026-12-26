@@ -1,0 +1,549 @@
+//! The lyrics as rows of word chips, grouped into sections.
+
+use std::sync::Arc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{Disableable as _, Sizable as _, Theme};
+use gpui_kit::prelude::*;
+use gpui_kit::{Focusable as _,
+    AnyElement, ClickEvent, Context, Entity, FontWeight, ListAlignment, ListState, Modifiers, SharedString, Subscription, Window, div, list, px,
+};
+use soloveyko_core::lyrics::ops::{all_lines, find_line, is_empty_line, lane_words, overlapping};
+use soloveyko_core::lyrics::plain::line_to_text;
+use soloveyko_core::lyrics::{Agent, LOW_CONFIDENCE, Lane, Line, LyricsDoc, Section, WordRef};
+
+use crate::editor::Editor;
+use crate::session::Session;
+use crate::theme::{Palette, palette};
+use crate::ui::icon_button;
+
+const SONG_PARTS: [&str; 7] = ["Intro", "Verse", "PreChorus", "Chorus", "Bridge", "Hook", "Outro"];
+const HEADER_HEIGHT: f32 = 40.0;
+
+/// One row of the list.
+#[derive(Debug, Clone, PartialEq)]
+enum Item {
+    /// A section's header, by its index.
+    Section(usize),
+    Line {
+        id: String,
+        section: usize,
+        /// Counted from 1 through the whole song.
+        number: usize,
+    },
+}
+
+fn items(doc: &LyricsDoc) -> Vec<Item> {
+    let mut items = Vec::new();
+    let mut number = 0;
+    for (section, Section { lines, .. }) in doc.sections.iter().enumerate() {
+        items.push(Item::Section(section));
+        for line in lines {
+            number += 1;
+            items.push(Item::Line { id: line.id.clone(), section, number });
+        }
+    }
+    items
+}
+
+/// The lines a click on a line's number selects: Ctrl toggles it, Shift extends from the first selected one.
+pub fn click_selection(doc: &LyricsDoc, selected: &[String], line: &str, modifiers: Modifiers) -> Vec<String> {
+    if let (true, Some(first)) = (modifiers.shift, selected.first()) {
+        let ids: Vec<&String> = all_lines(doc).into_iter().map(|l| &l.id).collect();
+        let at = |id: &str| ids.iter().position(|i| *i == id).unwrap_or(0);
+        let (a, b) = (at(first), at(line));
+        return ids[a.min(b)..=a.max(b)].iter().map(|id| id.to_string()).collect();
+    }
+    if !(modifiers.control || modifiers.platform) {
+        return vec![line.to_string()];
+    }
+    let mut lines = selected.to_vec();
+    match lines.iter().position(|l| l == line) {
+        Some(at) => {
+            lines.remove(at);
+        }
+        None => lines.push(line.to_string()),
+    }
+    lines
+}
+
+struct Editing {
+    line: String,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+pub struct LyricsList {
+    session: Entity<Session>,
+    /// The document `items` was built from.
+    doc: Arc<LyricsDoc>,
+    items: Vec<Item>,
+    list: ListState,
+    editing: Option<Editing>,
+    /// The word last scrolled to, so scrolling away from it sticks.
+    revealed: Option<WordRef>,
+}
+
+impl LyricsList {
+    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_in(&session, window, Self::refresh).detach();
+        let doc = session.read(cx).doc().clone();
+        let items = items(&doc);
+        let list = ListState::new(items.len(), ListAlignment::Top, px(400.0));
+        LyricsList { session, doc, items, list, editing: None, revealed: None }
+    }
+
+    fn refresh(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = &session.read(cx).editor;
+        if !Arc::ptr_eq(&self.doc, editor.doc()) {
+            self.doc = editor.doc().clone();
+            let items = items(&self.doc);
+            // Only the rows that changed place are measured again, so the list keeps its scroll position.
+            let same = |(a, b): &(&Item, &Item)| a == b;
+            let head = self.items.iter().zip(&items).take_while(same).count();
+            let room = self.items.len().min(items.len()) - head;
+            let tail = self.items.iter().rev().zip(items.iter().rev()).take(room).take_while(same).count();
+            if head + tail < self.items.len().max(items.len()) {
+                self.list.splice(head..self.items.len() - tail, items.len() - tail - head);
+            }
+            self.items = items;
+        }
+        let target = editor.tap().and_then(|t| t.next.clone()).or_else(|| editor.selection.word.clone());
+        if target != self.revealed {
+            if let Some(word) = &target {
+                self.reveal(&word.line_id);
+            }
+            self.revealed = target;
+        }
+        if self.editing.as_ref().is_some_and(|e| find_line(&self.doc, &e.line).is_none()) {
+            self.editing = None;
+            window.blur(cx);
+        }
+        cx.notify();
+    }
+
+    fn reveal(&self, line: &str) {
+        let Some(index) = self.items.iter().position(|i| matches!(i, Item::Line { id, .. } if id == line)) else { return };
+        self.list.scroll_to_reveal_item(index);
+        // Keep the row clear of the section header that stays on top.
+        let covered = self.list.bounds_for_item(index).map(|b| self.list.viewport_bounds().top() + px(HEADER_HEIGHT) - b.top());
+        if let Some(covered) = covered.filter(|c| *c > px(0.0)) {
+            self.list.scroll_by(-covered);
+        }
+    }
+
+    fn edit(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut Editor)) {
+        self.session.update(cx, |s, cx| s.edit(cx, change));
+    }
+
+    fn start_editing(&mut self, line_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(line) = find_line(&self.doc, line_id) else { return };
+        let text = line_to_text(line);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type lyrics; (parentheses) become backing vocals").default_value(text));
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.finish_editing(true, window, cx);
+            }
+        });
+        self.editing = Some(Editing { line: line_id.to_string(), input, _subscription: subscription });
+        cx.notify();
+    }
+
+    fn finish_editing(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.take() else { return };
+        if editing.input.read(cx).focus_handle(cx).is_focused(window) {
+            window.blur(cx);
+        }
+        if keep {
+            let text = editing.input.read(cx).value().trim().to_string();
+            self.edit(cx, |e| e.edit_line(&editing.line, &text));
+        }
+        cx.notify();
+    }
+
+    fn add_line(&mut self, after: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut id = String::new();
+        self.edit(cx, |e| id = e.insert_line(after));
+        // The list hears about the new line only after this update, and the editor needs it now.
+        self.refresh(self.session.clone(), window, cx);
+        self.start_editing(&id, window, cx);
+        self.reveal(&id);
+    }
+
+    fn row(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match self.items.get(index).cloned() {
+            Some(Item::Section(section)) => self.section_header(section, "section", cx),
+            Some(Item::Line { id, section, number }) => self.line_row(&id, section, number, cx),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// The section whose rows are at the top of the list.
+    fn top_section(&self) -> Option<usize> {
+        match self.items.get(self.list.logical_scroll_top().item_ix)? {
+            Item::Section(section) | Item::Line { section, .. } => Some(*section),
+        }
+    }
+
+    fn agent_menu(&self, id: SharedString, label: SharedString, shown: SharedString, lines: Vec<String>, current: Option<String>) -> impl IntoElement {
+        let options = agent_options(&self.doc.agents);
+        let session = self.session.clone();
+        Button::new(id).ghost().xsmall().label(shown).dropdown_caret(true).accessibility_label(label).dropdown_menu(move |menu, _, _| {
+            options.iter().fold(menu.min_w(px(80.0)), |menu, agent| {
+                let (session, lines, agent) = (session.clone(), lines.clone(), agent.clone());
+                let item = PopupMenuItem::new(agent.clone()).checked(current.as_ref() == Some(&agent));
+                menu.item(item.on_click(move |_, _, cx| session.update(cx, |s, cx| s.edit(cx, |e| e.set_agent(&lines, &agent)))))
+            })
+        })
+    }
+
+    fn section_header(&self, index: usize, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let Some(section) = self.doc.sections.get(index) else { return div().into_any_element() };
+        let part = section.song_part.clone();
+        let agent = section.lines.first().map(|l| l.agent.clone()).filter(|a| section.lines.iter().all(|l| l.agent == *a));
+        let session = self.session.clone();
+        let current = part.clone();
+        let custom = part.clone().filter(|p| !SONG_PARTS.contains(&p.as_str()));
+        let part_menu = Button::new((id, index))
+            .ghost()
+            .xsmall()
+            .label(part.as_deref().unwrap_or("Section").to_uppercase())
+            .font_weight(FontWeight::EXTRA_BOLD)
+            .text_color(p.muted)
+            .dropdown_caret(true)
+            .accessibility_label("Song part")
+            .dropdown_menu(move |menu, _, _| {
+                let options = std::iter::once(None).chain(custom.clone().map(Some)).chain(SONG_PARTS.map(|p| Some(p.to_string())));
+                options.fold(menu.min_w(px(120.0)), |menu, option| {
+                    let session = session.clone();
+                    let item = PopupMenuItem::new(option.clone().unwrap_or_else(|| "Section".into())).checked(option == current);
+                    menu.item(item.on_click(move |_, _, cx| session.update(cx, |s, cx| s.edit(cx, |e| e.set_song_part(index, option.clone())))))
+                })
+            });
+        let shown = agent.clone().unwrap_or_else(|| "mixed".into());
+        let lines = section.lines.iter().map(|l| l.id.clone()).collect();
+        div()
+            .w_full()
+            .h(px(HEADER_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(12.0))
+            .bg(p.bg)
+            .border_b_1()
+            .border_color(p.border)
+            .child(part_menu)
+            .child(self.agent_menu(format!("{id}-singer-{index}").into(), "Singer of every line in this section".into(), shown.into(), lines, agent))
+            .into_any_element()
+    }
+
+    fn line_row(&self, id: &str, section: usize, number: usize, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let Some(line) = find_line(&self.doc, id) else { return div().into_any_element() };
+        let editor = &self.session.read(cx).editor;
+        let selected = editor.selection.lines.contains(&line.id);
+        let split_at = editor.selection.word.as_ref().filter(|w| w.line_id == line.id && w.lane == Lane::Main).map_or(0, |w| w.index);
+        let editing = self.editing.as_ref().filter(|e| e.line == line.id);
+        let group: SharedString = format!("line-{id}").into();
+
+        let content = if let Some(editing) = editing {
+            div()
+                .flex_1()
+                .on_action(cx.listener(|this, _: &Escape, window, cx| this.finish_editing(false, window, cx)))
+                .child(Input::new(&editing.input).small().aria_label(format!("Text of line {number}")))
+                .into_any_element()
+        } else if is_empty_line(line) {
+            let id = line.id.clone();
+            let hint = Button::new(SharedString::from(format!("type-{id}"))).text().small().text_color(p.faint);
+            let hint = hint.label("Type lyrics; (parentheses) become backing vocals");
+            div().flex_1().child(hint.on_click(cx.listener(move |this, _, window, cx| this.start_editing(&id, window, cx)))).into_any_element()
+        } else {
+            self.words(line, cx).into_any_element()
+        };
+
+        let number_button = {
+            let id = line.id.clone();
+            Button::new(SharedString::from(format!("number-{id}")))
+                .text()
+                .xsmall()
+                .w(px(30.0))
+                .justify_end()
+                .font_family(Theme::global(cx).mono_font_family.clone())
+                .text_color(if selected { p.accent_text } else { p.faint })
+                .label(number.to_string())
+                .toggled(selected)
+                .accessibility_label(format!("Line {number}"))
+                .tooltip("Select line (Shift/Ctrl to extend)")
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    let selection = &this.session.read(cx).editor.selection;
+                    let lines = click_selection(&this.doc, &selection.lines, &id, event.modifiers());
+                    this.edit(cx, |e| e.select_lines(lines));
+                }))
+        };
+        let first_in_section = self.doc.sections[section].lines[0].id == line.id;
+        let last = all_lines(&self.doc).last().is_some_and(|l| l.id == line.id);
+        let actions = [
+            (IconName::Pencil, "Edit text (double-click)", true, LineAction::Edit),
+            (IconName::Split, "Split before the selected word", split_at > 0, LineAction::Split(split_at)),
+            (IconName::Merge, "Merge with next line", !last, LineAction::Merge),
+            (
+                IconName::SeparatorHorizontal,
+                if first_in_section { "Join with previous section" } else { "Start a new section here" },
+                number > 1,
+                LineAction::ToggleSection,
+            ),
+            (IconName::Plus, "Insert line below", true, LineAction::Insert),
+            (IconName::Trash, "Delete line", true, LineAction::Delete),
+        ];
+        let actions = actions.into_iter().enumerate().map(|(i, (icon, label, enabled, action))| {
+            let id = line.id.clone();
+            icon_button(SharedString::from(format!("action-{i}-{id}")), icon, label)
+                .xsmall()
+                .disabled(!enabled)
+                .on_click(cx.listener(move |this, _, window, cx| this.act(action, &id, window, cx)))
+        });
+
+        div()
+            .w_full()
+            .px(px(8.0))
+            .py(px(1.0))
+            .child(
+                div()
+                    .id(SharedString::from(format!("row-{id}")))
+                    .group(group.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .py(px(4.0))
+                    .pl(px(2.0))
+                    .pr(px(8.0))
+                    .rounded(px(10.0))
+                    .map(|row| if selected { row.bg(p.accent_soft) } else { row.hover(|s| s.bg(p.hover)) })
+                    .child(
+                        div().flex().flex_none().items_center().w(px(78.0)).child(number_button).child(self.agent_menu(
+                            format!("singer-{id}").into(),
+                            format!("Line {number} singer").into(),
+                            line.agent.clone().into(),
+                            vec![line.id.clone()],
+                            Some(line.agent.clone()),
+                        )),
+                    )
+                    .child(content)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .when(!selected && editing.is_none(), |d| d.opacity(0.0).group_hover(group, |s| s.opacity(1.0)))
+                            .children(actions),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn act(&mut self, action: LineAction, line: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            LineAction::Edit => self.start_editing(line, window, cx),
+            LineAction::Split(at) => self.edit(cx, |e| e.split_line(line, at)),
+            LineAction::Merge => self.edit(cx, |e| e.merge_next(line)),
+            LineAction::ToggleSection => self.edit(cx, |e| e.toggle_section_break(line)),
+            LineAction::Insert => self.add_line(Some(line), window, cx),
+            LineAction::Delete => self.edit(cx, |e| e.delete_line(line)),
+        }
+    }
+
+    fn words(&self, line: &Line, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let id = line.id.clone();
+        let background = (!line.background.is_empty()).then(|| {
+            div().flex().flex_wrap().gap(px(4.0)).ml(px(6.0)).pl(px(8.0)).border_l_2().border_color(p.border_strong).children(self.chips(line, Lane::Bg, cx))
+        });
+        div()
+            .id(SharedString::from(format!("words-{id}")))
+            .flex_1()
+            .min_w_0()
+            .min_h(px(28.0))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.0))
+            .children(self.chips(line, Lane::Main, cx))
+            .children(background)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    this.start_editing(&id, window, cx);
+                }
+            }))
+    }
+
+    fn chips(&self, line: &Line, lane: Lane, cx: &mut Context<Self>) -> Vec<Button> {
+        let p = palette(cx);
+        let words = lane_words(line, lane);
+        let overlaps = overlapping(words);
+        let editor = &self.session.read(cx).editor;
+        let chip = |(index, word): (usize, &soloveyko_core::lyrics::Word)| {
+            let at = WordRef { line_id: line.id.clone(), lane, index };
+            let state = ChipState {
+                selected: editor.selection.word.as_ref() == Some(&at) || editor.selection.words.contains(&at),
+                next_tap: editor.tap().is_some_and(|t| t.next.as_ref() == Some(&at)),
+                untimed: word.begin.is_none(),
+                confidence: editor.confidence(&at),
+                overlaps: overlaps[index],
+                backing: lane == Lane::Bg,
+            };
+            let time = |t: Option<f64>| t.map_or("–".into(), |t| format!("{t:.3}"));
+            let begin = word.begin;
+            state
+                .style(Button::new(SharedString::from(format!("chip-{}-{lane:?}-{index}", line.id))), p, cx)
+                .label(word.text.clone())
+                .toggled(state.selected)
+                .accessibility_label(state.describe(&word.text))
+                .tooltip(state.tooltip(&time(word.begin), &time(word.end)))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.click_count() == 2 {
+                        this.start_editing(&at.line_id, window, cx);
+                    } else {
+                        this.session.update(cx, |s, cx| s.go_to_word(at.clone(), begin, cx));
+                    }
+                }))
+        };
+        words.iter().enumerate().map(chip).collect()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LineAction {
+    Edit,
+    Split(usize),
+    Merge,
+    ToggleSection,
+    Insert,
+    Delete,
+}
+
+fn agent_options(agents: &[Agent]) -> Vec<String> {
+    agents.iter().map(|a| a.id.clone()).chain([format!("v{}", agents.len() + 1)]).collect()
+}
+
+struct ChipState {
+    selected: bool,
+    next_tap: bool,
+    untimed: bool,
+    confidence: Option<f32>,
+    overlaps: bool,
+    backing: bool,
+}
+
+const OVERLAP_NOTE: &str = "starts before the word ahead of it ends";
+
+impl ChipState {
+    fn low(&self) -> bool {
+        self.confidence.is_some_and(|c| c < LOW_CONFIDENCE)
+    }
+
+    fn describe(&self, text: &str) -> String {
+        let notes = [
+            (self.backing, "backing vocal"),
+            (self.next_tap, "next to tap"),
+            (self.untimed, "untimed"),
+            (self.low(), "low confidence"),
+            (self.overlaps, OVERLAP_NOTE),
+        ];
+        notes.into_iter().filter(|(on, _)| *on).fold(text.to_string(), |label, (_, note)| format!("{label}, {note}"))
+    }
+
+    fn tooltip(&self, begin: &str, end: &str) -> String {
+        let confidence = self.confidence.map(|c| format!(" · confidence {c:.1}")).unwrap_or_default();
+        let overlap = if self.overlaps { format!(" · {OVERLAP_NOTE}") } else { String::new() };
+        format!("{begin} → {end}{confidence}{overlap}")
+    }
+
+    fn style(&self, button: Button, p: Palette, cx: &Context<LyricsList>) -> Button {
+        let clear = p.card.opacity(0.0);
+        let (fill, text, border) = match self {
+            _ if self.selected => (p.accent, p.accent_contrast, p.accent),
+            _ if self.overlaps => (p.danger_soft, p.text, p.danger),
+            _ if self.low() => (p.warn_soft, p.text, p.warn),
+            _ if self.untimed => (clear, p.muted, p.faint),
+            _ => (p.card, p.text, if p.card == p.raised { p.border_strong } else { clear }),
+        };
+        let colors = ButtonCustomVariant::new(cx).color(fill).foreground(text).hover_foreground(text).hover(fill).active(fill);
+        button
+            .custom(colors)
+            .small()
+            .h(px(if self.backing { 24.0 } else { 26.0 }))
+            .px(px(9.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(border)
+            .when(self.untimed && !self.selected, |b| b.border_dashed())
+            .text_size(px(if self.backing { 12.0 } else { 14.0 }))
+            .font_weight(FontWeight::MEDIUM)
+            .when(self.backing, |b| b.italic())
+            .when(self.next_tap, |b| b.border_2().border_color(p.info))
+    }
+}
+
+impl Render for LyricsList {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        if self.items.is_empty() {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.0))
+                .text_color(p.muted)
+                .child("No lyrics yet.")
+                .child(Button::new("add-line").secondary().small().icon(IconName::Plus).label("Add a line").on_click(cx.listener(|this, _, window, cx| this.add_line(None, window, cx))))
+                .into_any_element();
+        }
+        let header = self.top_section().map(|s| div().absolute().top_0().left_0().right_0().occlude().child(self.section_header(s, "top-section", cx)));
+        div()
+            .relative()
+            .size_full()
+            .child(list(self.list.clone(), cx.processor(Self::row)).size_full().pb(px(40.0)))
+            .children(header)
+            .child(Scrollbar::vertical(&self.list))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use soloveyko_core::lyrics::plain::parse_plain_lyrics;
+
+    use super::*;
+
+    fn doc() -> LyricsDoc {
+        parse_plain_lyrics("[Verse]\none\ntwo\n\n[Chorus]\nthree\nfour", "en")
+    }
+
+    #[test]
+    fn lines_are_numbered_through_the_song() {
+        let rows: Vec<_> = items(&doc()).into_iter().map(|i| if let Item::Line { section, number, .. } = i { (section, number) } else { (9, 0) }).collect();
+        assert_eq!(rows, [(9, 0), (0, 1), (0, 2), (9, 0), (1, 3), (1, 4)]);
+    }
+
+    #[test]
+    fn clicking_line_numbers_selects_toggles_and_extends() {
+        let doc = doc();
+        let ids: Vec<String> = all_lines(&doc).iter().map(|l| l.id.clone()).collect();
+        let click = |selected: &[usize], line: usize, modifiers| {
+            let selected: Vec<String> = selected.iter().map(|&i| ids[i].clone()).collect();
+            let lines = click_selection(&doc, &selected, &ids[line], modifiers);
+            lines.iter().map(|l| ids.iter().position(|i| i == l).unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(click(&[0, 1], 2, Modifiers::default()), [2]);
+        assert_eq!(click(&[3], 1, Modifiers::shift()), [1, 2, 3]);
+        assert_eq!(click(&[0, 1], 1, Modifiers::secondary_key()), [0]);
+        assert_eq!(click(&[0], 2, Modifiers::secondary_key()), [0, 2]);
+    }
+}
