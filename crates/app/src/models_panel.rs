@@ -159,7 +159,7 @@ impl ModelsPanel {
                     )
                     .child(div().text_color(p.muted).child(m.description))
                     .child(div().flex().flex_wrap().gap_x(px(16.0)).gap_y(px(4.0)).text_size(px(12.0)).children(
-                        specs.map(|(name, value)| div().flex().gap(px(4.0)).child(div().text_color(p.faint).child(name)).child(value)),
+                        specs.map(|(name, value)| div().max_w_full().flex().gap(px(4.0)).child(div().flex_none().text_color(p.faint).child(name)).child(div().min_w_0().child(value))),
                     ))
                     .when_some(download, |d, download| {
                         d.child(

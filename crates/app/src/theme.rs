@@ -130,6 +130,8 @@ pub fn apply(appearance: WindowAppearance, cx: &mut App) {
         theme.mono_font_size = px(12.0);
         theme.radius = px(8.0);
         theme.radius_lg = px(18.0);
+        // There is no title bar of ours to leave uncovered.
+        theme.sheet.margin_top = px(0.0);
         let c = &mut theme.colors;
         c.background = p.bg;
         c.foreground = p.text;
