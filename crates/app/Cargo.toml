@@ -10,6 +10,7 @@ anyhow = "1"
 base64 = "0.22"
 cpal = "0.18"
 dirs = "6"
+futures = "0.3"
 gpui-kit = "1.1.0"
 minisign-verify = "0.2"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
