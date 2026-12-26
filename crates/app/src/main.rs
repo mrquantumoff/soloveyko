@@ -39,9 +39,6 @@ use crate::workspace::Workspace;
 const IDENTIFIER: &str = "dev.soloveyko.app";
 
 fn main() {
-    #[cfg(target_os = "linux")]
-    restart_with_full_path();
-
     let args: Vec<OsString> = std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("-psn_")).collect();
     let asks_for_help = args.get(1).is_some_and(|a| a == "--help" || a == "-h");
     match args.split_first() {
@@ -65,23 +62,6 @@ fn attach_console() {
     }
     unsafe {
         AttachConsole(u32::MAX);
-    }
-}
-
-/// The AppImage launcher starts `soloveyko` by its bare name, and ONNX Runtime resolves that name against
-/// the working directory to find the CUDA libraries beside the program. A full path makes it look in the right place.
-#[cfg(target_os = "linux")]
-fn restart_with_full_path() {
-    use std::os::unix::process::CommandExt as _;
-
-    let in_appimage = ["APPDIR", "APPIMAGE"].iter().all(|v| std::env::var_os(v).is_some());
-    let mut args = std::env::args_os();
-    if in_appimage
-        && args.next().is_some_and(|name| !PathBuf::from(name).is_absolute())
-        && let Ok(program) = std::env::current_exe()
-    {
-        let error = std::process::Command::new(&program).arg0(&program).args(args).exec();
-        eprintln!("could not restart as {}: {error}", program.display());
     }
 }
 

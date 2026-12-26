@@ -20,13 +20,14 @@ import subprocess
 import sys
 import time
 import tomllib
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = ROOT / "target/release"
 STAGE = ROOT / "target/package"
 DIST = ROOT / "dist"
+# cargo-packager keeps the tools it downloads here, apart from those of other projects.
+TOOLS = ROOT / "target/packager-tools"
 APP = ROOT / "crates/app"
 ICONS = [APP / "icons" / name for name in ("32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.ico")]
 
@@ -130,7 +131,7 @@ def config(version: str, system: str) -> dict:
 def packager(settings: dict, *formats: str) -> list[Path]:
     # linuxdeploy and its plugins are AppImages, and CI runners have no FUSE. Its strip can't read the
     # libraries of newer distributions, which come stripped. VERSION goes into the AppImage's desktop file.
-    env = {**os.environ, "APPIMAGE_EXTRACT_AND_RUN": "1", "NO_STRIP": "1", "VERSION": settings["version"]}
+    env = {**os.environ, "APPIMAGE_EXTRACT_AND_RUN": "1", "NO_STRIP": "1", "VERSION": settings["version"], "XDG_CACHE_HOME": str(TOOLS)}
     env.pop("NSISDIR", None)
     # Given as text, because cargo-packager 0.11 can't find a configuration file's folder.
     run("cargo", "packager", "-c", json.dumps(settings), "-f", ",".join(formats), tries=3, env=env)
@@ -138,14 +139,10 @@ def packager(settings: dict, *formats: str) -> list[Path]:
 
 
 def appimage_launcher(arch: str) -> None:
-    """Puts AppRun where cargo-packager keeps it. Its own copy isn't executable for everyone, which appimagetool refuses."""
-    path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / f".cargo-packager/AppImage/AppRun-{arch}"
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        url = f"https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-{arch}"
-        with urllib.request.urlopen(url) as answer:
-            data = answer.read()
-        path.write_bytes(data)
+    """Puts our launcher where cargo-packager looks for one before downloading its own."""
+    path = TOOLS / f".cargo-packager/AppImage/AppRun-{arch}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / "packaging/linux/AppRun", path)
     path.chmod(0o755)
 
 

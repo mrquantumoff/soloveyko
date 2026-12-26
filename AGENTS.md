@@ -1,43 +1,43 @@
 # AGENTS.md
 
-Soloveyko is a Tauri 2 desktop app that turns plain lyrics into word-synced Apple Music TTML. Alignment runs locally through ONNX Runtime. Read `README.md` for what the app does for users.
+Soloveyko is a native desktop app, built with GPUI and GPUI Kit, that turns plain lyrics into word-synced Apple Music TTML. Alignment runs locally through ONNX Runtime. Read `README.md` for what the app does for users.
 
 ## Layout
 
-- `src/`: React 19 + TypeScript frontend, built with Vite.
-  - `lyrics/`: parsing and writing plain text, LRC and TTML (`parse.ts`, `lrc.ts`, `plain.ts`, `ttml.ts`), the lyrics model (`model.ts`) and edit operations (`ops.ts`).
-  - `editor/`: editor document and state (`doc.ts`, `state.ts`).
-  - `components/`: UI panels, including `Timeline.tsx` (waveform editor), `Karaoke.tsx` (preview), `BatchDialog.tsx` and `ModelsPanel.tsx`.
-  - `backend.ts` / `api.ts`: calls into Tauri commands. `mock.ts` stands in when running outside Tauri.
-- `src-tauri/`: Tauri shell. `commands.rs` exposes the core to the frontend, `remote.rs` downloads songs from links and deletes them afterwards, `updates.rs` runs the updater. `tauri.<platform>.conf.json` picks each platform's GPU backend features.
+- `crates/app/` (`soloveyko`): the desktop app. There is no webview and no JavaScript.
+  - `main.rs`: command line and window setup. `workspace.rs`: the main window, opening and saving, keyboard shortcuts. `session.rs`: the open song and lyrics that every panel shares.
+  - `editor/`: the lyrics editor without any UI: selection, undo, tap sync, and words giving way to each other.
+  - `timeline/`: the waveform editor. `map.rs` places words and finds what the pointer touches, `paint.rs` draws, `mod.rs` handles gestures.
+  - `karaoke/`: the preview. `lyrics_list.rs`, `transport.rs`, `top_bar.rs`, `status_bar.rs`, `models_panel.rs` and `dialogs/`: the other panels.
+  - `player/`: playback at any speed. `backend.rs`: decoding, peaks and spectrograms. `remote.rs`: downloads songs from links and deletes them afterwards. `updates.rs`: the updater.
+  - `theme.rs`: colours and fonts, applied to GPUI Kit's theme. `ui.rs`: small shared widgets. `prefs.rs`: saved settings.
 - `crates/core/` (`soloveyko-core`): the alignment engine. Vocal separation (`separate.rs`), CTC alignment (`ctc.rs`, `aligner.rs`), the pipeline (`pipeline.rs`, `sync.rs`), model catalogue and downloads (`models.rs`), hardware detection (`system.rs`), Spotify lookups and yt-dlp downloads (`remote.rs`), lyrics parsers/ops (`lyrics/`), and batch orchestration (`batch.rs`). Binaries live in `src/bin`.
 - `crates/cli/` (`soloveyko-cli`): headless CLI (`cli.rs`) and stdio MCP server (`mcp.rs`), also embedded into the `soloveyko` desktop binary.
-- `tools/eval/`: alignment scoring against LRCLIB timestamps. `tools/release/`: updater manifest scripts.
+- `tools/eval/`: alignment scoring against LRCLIB timestamps. `tools/release/`: builds the installers and the updater manifest. `tools/drive/`: runs the real app in a hidden session and sends it clicks and keys. `packaging/`: desktop file and Windows setup.
 
 ## Commands
 
-Use Bun, not npm or yarn.
-
 ```sh
-bun install
-bun run build          # tsc -b && vite build
-bun run test           # vitest
-bun run lint           # oxlint
-bun run tauri dev      # run the app
+cargo app                                            # run the app (Linux, WebGPU)
 
+cargo test -p soloveyko --features webgpu
 cargo test -p soloveyko-core --features webgpu
 cargo test -p soloveyko-cli --features webgpu
-cargo build -p soloveyko --features webgpu
+python3 -m unittest discover tools/release
+
+tools/drive/drive.sh start song.flac song.ttml       # look at a change in the real app
+python3 tools/release/package.py webgpu              # installers in dist/
 ```
 
-The core needs exactly one GPU backend feature set: `webgpu` (Linux), `cuda`, `directml`, `cuda,directml` (Windows) or `coreml` (macOS). Plain `cargo` builds must pass `--features`; the app gets them from the Tauri config. `cargo eval-build` / `cargo eval-build-cuda` and `cargo cli-build` / `cargo cli-build-cuda` are aliases for release builds of the core and CLI.
+The core needs exactly one GPU backend feature set: `webgpu` (Linux), `cuda`, `directml`, `cuda,directml` (Windows) or `coreml` (macOS). Every `cargo` build must pass `--features`. `cargo eval-build` / `cargo eval-build-cuda` and `cargo cli-build` / `cargo cli-build-cuda` are aliases for release builds of the core and CLI.
 
-CI (`.github/workflows/ci.yml`) runs the frontend build, tests and lint, then `cargo test` and `cargo build` for every backend. macOS (`coreml`) is skipped in CI and releases unless the `BUILD_MACOS` repository variable is `true`. Run the frontend checks and the core tests before committing.
+CI (`.github/workflows/ci.yml`) runs `cargo test` and `cargo build` for every backend. macOS (`coreml`) is skipped in CI and releases unless the `BUILD_MACOS` repository variable is `true`. Run the tests of the crates you changed before committing, and check UI changes in the real app with `tools/drive/drive.sh`.
 
 ## Conventions
 
-- Rust edition 2024, one workspace version in the root `Cargo.toml`. Keep it in sync with `package.json` and the Tauri config when releasing.
-- Tests sit next to the code they cover (`*.test.ts`). Lyrics format changes need round-trip tests in `src/lyrics`.
+- Rust edition 2024, one workspace version in the root `Cargo.toml`.
+- Tests sit next to the code they cover. Lyrics format changes need round-trip tests in `crates/core/src/lyrics`.
+- Use GPUI Kit's components (`gpui_kit::component`) for controls. Every control needs an accessible name and must work from the keyboard.
 - Commit subjects are short imperative sentences describing the user-visible change, e.g. "Resize timeline lanes by dragging their edges". No prefixes.
 - Update `README.md` when behaviour users see changes (editor gestures, models, build flavours).
 - Accuracy claims about models need numbers from `tools/eval`, as in the README tables.

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Starts the app in an AppImage. The libraries are found through its rpath, so the environment that yt-dlp and
+# the file manager inherit stays as it was, and so does the folder that relative paths on the command line are in.
+here=$(dirname "$(readlink -f "$0")")
+exec "$here/usr/bin/soloveyko" "$@"

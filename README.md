@@ -1,6 +1,6 @@
 # Soloveyko
 
-A desktop app that turns plain lyrics into word-synced Apple Music TTML. The alignment models download once and then run locally on your GPU or CPU.
+A desktop app that turns plain lyrics into word-synced Apple Music TTML. The alignment models download once and then run locally on your GPU or CPU. It is a native app, written in Rust with [GPUI](https://www.gpui.rs) and GPUI Kit.
 
 1. Open the song's audio, or paste a Spotify or YouTube link (see [Songs from links](#songs-from-links)).
 2. Paste or import the lyrics: plain text, LRC or TTML. `[Chorus]` headers name sections and `(parentheses)` mark backing vocals, in LRC too.
@@ -12,7 +12,7 @@ A desktop app that turns plain lyrics into word-synced Apple Music TTML. The ali
 
 Words the model was unsure of are flagged on the timeline.
 
-- **Words.** Drag a word to move it. A drag starts once the pointer moves a few pixels, so clicking a word never retimes it. Drag a word's end, or just past the end of a narrow word, to stretch it. Nudge the selected word with `[` and `]`.
+- **Words.** Drag a word to move it. A drag starts once the pointer moves a few pixels, so clicking a word never retimes it. Drag a word's end, or just past the end of a narrow word, to stretch it. `[` and `]` select the previous and next word.
 - **Selections.** Drag across empty timeline to box-select words. Shift or Ctrl adds to the selection, and Ctrl-click toggles one word. Drag any selected word to move them all.
 - **Lines.** A bar above each line spans its first word's start to its last word's end. Drag it to move the line, or Ctrl/Shift-click bars to select several lines and drag them together. Alt-drag a word to move its whole line. Lines can also be tap-synced or re-aligned on their own.
 - **Neighbours give way.** A word you drag, stretch or nudge keeps the time you give it. A word it runs into shrinks, then gets pushed along, and comes back if you drag away again within the same drag. Words never overlap or pass each other.
@@ -126,30 +126,30 @@ We tested on 18 hard-to-understand rap songs: Nettspend, Yeat, Playboi Carti, Ma
 
 ## Building
 
-You need Rust (edition 2024), [Bun](https://bun.sh), and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
+You need a current stable [Rust](https://rustup.rs). On Linux you also need the development packages for ALSA, XCB and xkbcommon; on Debian and Ubuntu these are `libasound2-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`.
 
 ```sh
-bun install
-bun run tauri dev      # run in development
-bun run tauri build    # installers in target/release/bundle
-cargo cli-build        # standalone headless CLI binary (or cli-build-cuda)
+cargo app                                  # run in development on Linux, with WebGPU
+cargo run -p soloveyko --features directml # the same on Windows (coreml on macOS)
+cargo cli-build                            # standalone headless CLI binary (or cli-build-cuda)
+python3 tools/release/package.py webgpu    # installers in dist/
 ```
 
 ### GPU backends
 
-ONNX Runtime's prebuilt binaries come in fixed combinations, so each build includes one set of GPU backends. `tauri.<platform>.conf.json` picks the default:
+ONNX Runtime's prebuilt binaries come in fixed combinations, so each build includes one set of GPU backends:
 
-| Build | Backends, tried in order | Command |
+| Build | Backends, tried in order | Installers |
 |---|---|---|
-| Linux (default) | WebGPU over Vulkan: NVIDIA, AMD and Intel | `bun run tauri build` |
-| Linux, NVIDIA (AppImage, deb, rpm) | CUDA | `bun run tauri build --config src-tauri/tauri.cuda.conf.json` |
-| Windows (default) | DirectML | `bun run tauri build` |
-| Windows, NVIDIA | CUDA, then DirectML | `bun run tauri build --config src-tauri/tauri.cuda-windows.conf.json` |
-| macOS | CoreML | `bun run tauri build` |
+| Linux | WebGPU over Vulkan: NVIDIA, AMD and Intel | `package.py webgpu` |
+| Linux, NVIDIA | CUDA | `package.py cuda` |
+| Windows | DirectML | `package.py directml` |
+| Windows, NVIDIA | CUDA, then DirectML | `package.py cuda` |
+| macOS | CoreML | `package.py coreml` |
 
-CUDA builds need an NVIDIA driver plus the CUDA 13 runtime (`libcudart`, `libcublas`, `libcublasLt`, `libcurand`). The CUDA AppImage uses the runtime installed on the system rather than carrying its own; build it with `LINUXDEPLOY_EXCLUDED_LIBRARIES="libcuda.so*;libcudart.so*;libcublas*;libcurand*"` set. On this test machine CUDA ran about twice as fast as WebGPU. If CUDA can't start, the app uses the next backend in the list, or the CPU.
+CUDA builds need an NVIDIA driver plus the CUDA 13 runtime (`libcudart`, `libcublas`, `libcublasLt`, `libcurand`). The CUDA AppImage uses the runtime installed on the system rather than carrying its own. On this test machine CUDA ran about twice as fast as WebGPU. If CUDA can't start, the app uses the next backend in the list, or the CPU.
 
-On Linux, audio playback inside the app needs Tauri's GStreamer plugin for `asset://` media. `tauri dev` and `tauri build` fetch it, and the deb and rpm packages bundle it.
+`package.py` builds a deb, an rpm and an AppImage on Linux, a setup on Windows, and a dmg on macOS. It installs the packaging tools it needs with `cargo install`. The app plays audio itself, so no media plugins are needed.
 
 ### Updates and releases
 
@@ -157,11 +157,22 @@ Installed builds check `api.usequadrant.dev` for updates at startup, the same re
 
 Pushing a `v*` tag builds signed installers for every flavor except macOS into a draft GitHub release, and publishes it as the latest release once every installer is uploaded. A version like `v0.2.0-preview.1` is published as a prerelease instead. To build macOS too, set the `BUILD_MACOS` repository variable to `true`, which also adds it to CI, or tick **Also build the macOS installer** when running the release workflow by hand. Then it submits the release's `latest.json` to the updates API. The channel comes from the version: `v0.1.0` goes to `stable` and `v0.2.0-preview.1` to `preview`. On the updates API, stable releases stay private until a release manager publishes them with Relman.
 
-The release workflow needs these repository secrets: `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (the updater signing key), plus `VERSION_UPDATE_TRIGGER_TOKEN` (the updates API key). Running the workflow by hand builds the installers as artifacts without releasing anything.
+The release workflow needs these repository secrets: `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (the updater signing key, which keeps the name it had when Tauri built the app), plus `VERSION_UPDATE_TRIGGER_TOKEN` (the updates API key). Running the workflow by hand builds the installers as artifacts without releasing anything.
+
+### Testing the app
+
+`cargo test -p soloveyko --features webgpu` runs the app's tests. `tools/drive/drive.sh` runs the real app on Linux in a hidden KWin session, with settings of its own, and sends it clicks and keys:
+
+```sh
+tools/drive/drive.sh start song.flac song.ttml
+tools/drive/drive.sh send 'click label:Settings' 'key escape'
+tools/drive/drive.sh shot /tmp/settings.png
+tools/drive/drive.sh stop
+```
 
 ### Status
 
-The Linux builds (WebGPU and CUDA) are tested end to end. The Windows and macOS builds haven't been run yet.
+@@STATUS@@
 
 ## Evaluation tools
 
@@ -179,4 +190,4 @@ tools/eval/run.sh ~/Music/test omni1b omni-1b mdx-voc-ft
 
 ## Licences
 
-The code is MIT. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT and Kim Vocal 2 come from the Ultimate Vocal Remover project's public model repository; check their terms before redistributing. The BS-RoFormer ONNX export ([xycld/BS-RoFormer-ONNX](https://huggingface.co/xycld/BS-RoFormer-ONNX)) is MIT; its weights were trained by viperx on MUSDB18-HQ plus other songs, and their terms are unverified.
+The code is MIT. The Inter fonts in `crates/app/assets/fonts` are under the SIL Open Font License; their family name is changed so an installed Inter doesn't replace them. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT and Kim Vocal 2 come from the Ultimate Vocal Remover project's public model repository; check their terms before redistributing. The BS-RoFormer ONNX export ([xycld/BS-RoFormer-ONNX](https://huggingface.co/xycld/BS-RoFormer-ONNX)) is MIT; its weights were trained by viperx on MUSDB18-HQ plus other songs, and their terms are unverified.
