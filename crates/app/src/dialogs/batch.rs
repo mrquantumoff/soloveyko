@@ -446,7 +446,11 @@ impl Batch {
 
     fn open_result(&self, index: usize, synced: Synced, window: &mut Window, cx: &mut Context<Self>) {
         let stems = self.songs[index].stems.clone();
-        self.workspace.update(cx, |workspace, cx| workspace.open_synced(synced.audio, stems, synced.output, synced.doc, window, cx)).ok();
+        let workspace = self.workspace.clone();
+        // The workspace closes this batch, which can't happen while it is being updated.
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |w, cx| w.open_synced(synced.audio, stems, synced.output, synced.doc, window, cx)).ok();
+        });
     }
 
     fn summary(&self) -> Option<String> {
