@@ -27,8 +27,8 @@ pub enum Arch {
     BsRoformer,
 }
 
-/// Returns 44.1 kHz stereo vocals.
-pub fn separate(session: &mut Session, arch: Arch, mix: &Audio, progress: &mut dyn FnMut(f32)) -> Result<Audio> {
+/// Returns 44.1 kHz stereo vocals. An error from `progress` stops the work.
+pub fn separate(session: &mut Session, arch: Arch, mix: &Audio, progress: &mut dyn FnMut(f32) -> Result<()>) -> Result<Audio> {
     let mix = mix.to_stereo().resampled(SAMPLE_RATE)?;
     let channels = match arch {
         Arch::MdxNet(MdxNet { n_fft, dim_f, dim_t, compensate_permille }) => {
@@ -45,7 +45,7 @@ const RF_HOP: usize = 441;
 const RF_CHUNK: usize = 352_800;
 const RF_STEP: usize = RF_CHUNK / 2;
 
-fn roformer(session: &mut Session, mix: &[Vec<f32>], progress: &mut dyn FnMut(f32)) -> Result<Vec<Vec<f32>>> {
+fn roformer(session: &mut Session, mix: &[Vec<f32>], progress: &mut dyn FnMut(f32) -> Result<()>) -> Result<Vec<Vec<f32>>> {
     let stft = Stft::new(RF_N_FFT, RF_HOP);
     overlap_add(mix, &mut |part| roformer_chunk(session, &stft, part), progress)
 }
@@ -55,7 +55,7 @@ fn roformer(session: &mut Session, mix: &[Vec<f32>], progress: &mut dyn FnMut(f3
 fn overlap_add(
     mix: &[Vec<f32>],
     model: &mut dyn FnMut(&[Vec<f32>]) -> Result<Vec<Vec<f32>>>,
-    progress: &mut dyn FnMut(f32),
+    progress: &mut dyn FnMut(f32) -> Result<()>,
 ) -> Result<Vec<Vec<f32>>> {
     let n = mix[0].len();
     let border = RF_CHUNK - RF_STEP;
@@ -91,7 +91,7 @@ fn overlap_add(
             }
             weight[i + j] += w;
         }
-        progress((k + 1) as f32 / starts.len() as f32);
+        progress((k + 1) as f32 / starts.len() as f32)?;
     }
     let skip = if padded { border } else { 0 };
     Ok(out.into_iter().map(|c| (0..n).map(|j| c[skip + j] / weight[skip + j].max(1e-8)).collect()).collect())
@@ -161,7 +161,7 @@ fn mdx(
     dim_f: usize,
     dim_t: usize,
     compensate: f32,
-    progress: &mut dyn FnMut(f32),
+    progress: &mut dyn FnMut(f32) -> Result<()>,
 ) -> Result<Vec<Vec<f32>>> {
     let hop = 1024;
     let stft = Stft::new(n_fft, hop);
@@ -214,7 +214,7 @@ fn mdx(
             let wave = stft.inverse(&spec, chunk);
             o.extend(wave[trim..chunk - trim].iter().map(|v| v * compensate));
         }
-        progress((step + 1) as f32 / steps as f32);
+        progress((step + 1) as f32 / steps as f32)?;
     }
     for o in &mut out {
         o.truncate(n);
@@ -231,7 +231,7 @@ mod tests {
         for n in [1_000, RF_CHUNK - 7, 3 * RF_CHUNK + 12_345] {
             let mix: Vec<Vec<f32>> = (0..2).map(|c| (0..n).map(|i| ((i * (c + 3)) as f32 * 0.001).sin()).collect()).collect();
             let mut calls = 0;
-            let out = overlap_add(&mix, &mut |part| { calls += 1; assert!(part.iter().all(|c| c.len() == RF_CHUNK)); Ok(part.to_vec()) }, &mut |_| {}).unwrap();
+            let out = overlap_add(&mix, &mut |part| { calls += 1; assert!(part.iter().all(|c| c.len() == RF_CHUNK)); Ok(part.to_vec()) }, &mut |_| Ok(())).unwrap();
             let err = mix.iter().zip(&out).flat_map(|(a, b)| a.iter().zip(b).map(|(a, b)| (a - b).abs())).fold(0f32, f32::max);
             assert_eq!(out[0].len(), n);
             assert!(err < 1e-5, "length {n}: max error {err} over {calls} chunks");

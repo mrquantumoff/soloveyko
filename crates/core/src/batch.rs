@@ -15,8 +15,7 @@ use crate::lyrics::ops::{self, ApplyAlignedReport};
 use crate::lyrics::ttml::serialize_ttml;
 use crate::lyrics::{self};
 use crate::models::{self, Role};
-use crate::pipeline::{Pipeline, Request, Stage};
-use crate::sync;
+use crate::pipeline::{Pipeline, Request, Stage, Stems};
 use crate::system::SystemInfo;
 
 pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "m4a", "ogg", "opus", "wav"];
@@ -40,6 +39,8 @@ pub struct BatchPair {
     pub audio: PathBuf,
     pub lyrics: Option<PathBuf>,
     pub guessed: bool,
+    #[serde(flatten)]
+    pub stems: Stems,
 }
 
 fn ext_of(path: &Path) -> String {
@@ -126,7 +127,7 @@ pub fn match_files(audio: &[PathBuf], lyrics: &[PathBuf]) -> Vec<BatchPair> {
     let mut result: HashMap<PathBuf, BatchPair> = HashMap::new();
 
     let take = |a: &PathBuf, l: &PathBuf, guessed: bool, free: &mut Vec<PathBuf>, result: &mut HashMap<PathBuf, BatchPair>| {
-        result.insert(a.clone(), BatchPair { audio: a.clone(), lyrics: Some(l.clone()), guessed });
+        result.insert(a.clone(), BatchPair { audio: a.clone(), lyrics: Some(l.clone()), guessed, stems: Stems::default() });
         if let Some(pos) = free.iter().position(|x| x == l) {
             free.remove(pos);
         }
@@ -176,9 +177,58 @@ pub fn match_files(audio: &[PathBuf], lyrics: &[PathBuf]) -> Vec<BatchPair> {
             result
                 .get(a)
                 .cloned()
-                .unwrap_or_else(|| BatchPair { audio: a.clone(), lyrics: None, guessed: false })
+                .unwrap_or_else(|| BatchPair { audio: a.clone(), lyrics: None, guessed: false, stems: Stems::default() })
         })
         .collect()
+}
+
+#[derive(Clone, Copy)]
+enum StemKind {
+    Vocals,
+    Adlibs,
+}
+
+/// The song a file named like "Song (Acapella).wav" or "Song - adlibs.flac" is a stem of, as name tokens.
+fn stem_name(path: &Path) -> Option<(Vec<String>, StemKind)> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        let vocals = r"(?:lead |main )?(?:acapp?ella|a capp?ella|vocals?)(?: only)?";
+        let adlibs = r"ad[- ]?libs?|(?:backing|background) vocals?";
+        Regex::new(&format!(r"(?i)^(?<song>.+?)[\s._(\[-]+(?:(?<adlibs>{adlibs})|(?<vocals>{vocals}))[)\]]?$")).unwrap()
+    });
+    let name = stem_of(path);
+    let found = re.captures(&name)?;
+    let kind = if found.name("adlibs").is_some() { StemKind::Adlibs } else { StemKind::Vocals };
+    let song = name_tokens(Path::new(&format!("{}.audio", &found["song"])));
+    (!song.is_empty()).then_some((song, kind))
+}
+
+/// Tells the songs in `audio` from the acapellas and adlib tracks that go with them, by name. A file with
+/// lyrics of its own is always a song.
+pub fn match_stems(audio: &[PathBuf], lyrics: &[PathBuf]) -> Vec<(PathBuf, Stems)> {
+    let mut songs: Vec<(PathBuf, Stems)> = Vec::new();
+    let mut stems = Vec::new();
+    for path in audio {
+        match stem_name(path).filter(|_| !lyrics.iter().any(|l| stem_of(l) == stem_of(path))) {
+            Some((song, kind)) => stems.push((path, song, kind)),
+            None => songs.push((path.clone(), Stems::default())),
+        }
+    }
+    let names: Vec<_> = songs.iter().map(|(path, _)| name_tokens(path)).collect();
+    for (path, name, kind) in stems {
+        let named = || (0..names.len()).filter(|&i| names[i] == name);
+        let beside = named().find(|&i| songs[i].0.parent() == path.parent());
+        let slot = beside.or_else(|| named().next()).map(|i| match kind {
+            StemKind::Vocals => &mut songs[i].1.vocals,
+            StemKind::Adlibs => &mut songs[i].1.adlibs,
+        });
+        match slot {
+            Some(slot @ None) => *slot = Some(path.clone()),
+            _ => songs.push((path.clone(), Stems::default())),
+        }
+    }
+    songs.sort_by_key(|(path, _)| audio.iter().position(|a| a == path));
+    songs
 }
 
 /// Where a song's TTML goes: next to the audio, or into `out_dir`.
@@ -265,7 +315,9 @@ pub fn discover_pairs(paths: &[PathBuf], max_depth: usize) -> DiscoveryResult {
     audio.sort_by(|a, b| base_name(a).cmp(&base_name(b)).then_with(|| a.cmp(b)));
     lyrics.sort_by(|a, b| base_name(a).cmp(&base_name(b)).then_with(|| a.cmp(b)));
 
-    let pairs = match_files(&audio, &lyrics);
+    let (audio, stems): (Vec<_>, Vec<_>) = match_stems(&audio, &lyrics).into_iter().unzip();
+    let mut pairs = match_files(&audio, &lyrics);
+    pairs.iter_mut().zip(stems).for_each(|(pair, stems)| pair.stems = stems);
     let paired_lyrics: HashSet<&Path> = pairs.iter().filter_map(|p| p.lyrics.as_deref()).collect();
     let unpaired_lyrics = lyrics.into_iter().filter(|l| !paired_lyrics.contains(l.as_path())).collect();
     let unmatched_audio = pairs.iter().filter(|p| p.lyrics.is_none()).map(|p| p.audio.clone()).collect();
@@ -448,6 +500,7 @@ pub struct SyncOptions {
     pub language: String,
     pub aligner_id: String,
     pub separator_id: Option<String>,
+    pub stems: Stems,
     pub overwrite: bool,
     pub dry_run: bool,
     pub include_transcript: bool,
@@ -461,6 +514,7 @@ pub struct RealignOptions {
     pub language: String,
     pub aligner_id: String,
     pub separator_id: Option<String>,
+    pub stems: Stems,
     pub explicit_range: Option<(f64, f64)>,
     pub dry_run: bool,
 }
@@ -506,8 +560,10 @@ pub fn sync_song(
     progress: &mut dyn FnMut(Stage, f32),
 ) -> Result<SyncResult> {
     let format = opts.format;
-    if !audio.exists() {
-        bail!("audio file does not exist: {}", audio.display());
+    for path in std::iter::once(audio).chain(opts.stems.paths()) {
+        if !path.exists() {
+            bail!("audio file does not exist: {}", path.display());
+        }
     }
     let (raw_text, source_path, file_name) = match lyrics_source {
         SyncSource::File(p) => {
@@ -585,6 +641,7 @@ pub fn sync_song(
         audio: audio.to_path_buf(),
         aligner: opts.aligner_id.clone(),
         separator: opts.separator_id.clone(),
+        stems: opts.stems.clone(),
     };
     let em_res = pipeline.emissions(&req, cancel, progress).map(|_| ());
     let notices = pipeline.take_notices();
@@ -593,7 +650,7 @@ pub fn sync_song(
     let em = pipeline.cached().context("emissions missing after computation")?;
     let duration = em.duration();
     let texts: Vec<_> = line_inputs.iter().map(|(_, t)| t.clone()).collect();
-    let times = sync::sync_lines(em, &|w| pipeline.tokenize(w), &texts, None, &mut |p| progress(Stage::Aligning, p))?;
+    let times = pipeline.align(&texts, None, &mut |p| progress(Stage::Aligning, p))?;
     let paired: Vec<(String, _)> = line_inputs.into_iter().map(|(id, _)| id).zip(times).collect();
     let report = ops::apply_aligned(&mut doc, &paired);
     if report.timed_words == 0 {
@@ -687,6 +744,7 @@ pub fn realign_song(
         audio: audio.to_path_buf(),
         aligner: opts.aligner_id.clone(),
         separator: opts.separator_id.clone(),
+        stems: opts.stems.clone(),
     };
     let em_res = pipeline.emissions(&req, cancel, progress).map(|_| ());
     let notices = pipeline.take_notices();
@@ -695,7 +753,7 @@ pub fn realign_song(
     let em = pipeline.cached().context("emissions missing after computation")?;
     let range = opts.explicit_range.unwrap_or_else(|| ops::realign_range(&doc, &opts.line_ids, em.duration()));
     let texts: Vec<_> = line_inputs.iter().map(|(_, t)| t.clone()).collect();
-    let times = sync::sync_lines(em, &|w| pipeline.tokenize(w), &texts, Some(range), &mut |p| progress(Stage::Aligning, p))?;
+    let times = pipeline.align(&texts, Some(range), &mut |p| progress(Stage::Aligning, p))?;
     let paired: Vec<(String, _)> = line_inputs.into_iter().map(|(id, _)| id).zip(times).collect();
     let lines_realigned = paired.len();
     let report = ops::apply_aligned(&mut doc, &paired);
@@ -725,6 +783,7 @@ pub struct BatchJob {
     pub output: PathBuf,
     pub language: Option<String>,
     pub info_patch: Option<SongInfoPatch>,
+    pub stems: Stems,
 }
 
 #[derive(Debug, Clone)]
@@ -908,6 +967,7 @@ pub fn batch_sync(
             language: job.language.clone().unwrap_or_else(|| opts.default_language.clone()),
             aligner_id: opts.aligner_id.clone(),
             separator_id: opts.separator_id.clone(),
+            stems: job.stems.clone(),
             overwrite: opts.overwrite,
             dry_run: opts.dry_run,
             include_transcript: opts.include_transcript,
@@ -1123,6 +1183,19 @@ mod tests {
         assert_eq!(kind_of(Path::new("x.jpg")), None);
         assert_eq!(output_path(Path::new("/m/Song [id].opus"), None), PathBuf::from("/m/Song [id].ttml"));
         assert_eq!(output_path(Path::new("/m/Song.mp3"), Some(Path::new("/out/"))), PathBuf::from("/out/Song.ttml"));
+    }
+
+    #[test]
+    fn stems_go_with_their_song() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let audio = paths(&["/m/01 - Sky [abc].flac", "/m/sky (Acapella).wav", "/m/Sky - Ad-Libs.wav", "/m/Other_vocals.wav", "/m/Vocals.mp3"]);
+        let songs = match_stems(&audio, &[]);
+        let stems = Stems { vocals: Some(audio[1].clone()), adlibs: Some(audio[2].clone()) };
+        let alone = |i: usize| (audio[i].clone(), Stems::default());
+        assert_eq!(songs, [(audio[0].clone(), stems), alone(3), alone(4)]);
+
+        let own_lyrics = match_stems(&audio[..2], &paths(&["/l/sky (Acapella).txt"]));
+        assert_eq!(own_lyrics, [alone(0), alone(1)]);
     }
 
     #[test]

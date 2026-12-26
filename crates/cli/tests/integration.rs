@@ -343,6 +343,22 @@ fn mcp_stdio_lifecycle_tools_resources_prompts_and_errors() {
     assert_eq!(sync_payload["dryRun"], true);
     assert!(sync_payload["output"].is_null());
 
+    // Supplied vocals need no separator model, and a stem that isn't there is an error rather than ignored.
+    let stem_sync = |id: u64, vocals: &std::path::Path| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": "sync_song",
+                "arguments": {"audio": audio_path, "vocals": vocals, "lyricsText": "hello world", "alignerId": "omni-300m", "writeFile": false, "dryRun": true}
+            }
+        })
+    };
+    assert_eq!(rpc(&mut stdin, &mut reader, stem_sync(16, &audio_path))["result"]["isError"], false);
+    let missing_stem = rpc(&mut stdin, &mut reader, stem_sync(17, &dir.join("missing.wav")));
+    assert_eq!(missing_stem["result"]["isError"], true);
+
     // 7. tool execution error sets isError: true
     let missing_file = rpc(&mut stdin, &mut reader, json!({
         "jsonrpc": "2.0",

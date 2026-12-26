@@ -19,7 +19,7 @@ use soloveyko_core::lyrics::plain::to_plain_text;
 use soloveyko_core::lyrics::ttml::serialize_ttml;
 use soloveyko_core::lyrics::{self, LyricsDoc, Timing};
 use soloveyko_core::models::{self, Role};
-use soloveyko_core::pipeline::{Pipeline, Request, Stage};
+use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::system::{self, Fit};
 
 use crate::integrations::{self, McpClientId};
@@ -193,6 +193,23 @@ enum ConvertFormat {
     Json,
 }
 
+/// Separate recordings of the voices. Both must start when the song does.
+#[derive(Args, Debug)]
+struct StemArgs {
+    /// The song's acapella, used instead of separating the vocals from the song.
+    #[arg(long, value_name = "AUDIO")]
+    vocals: Option<PathBuf>,
+    /// The song's adlibs on their own; the (backing vocals) in the lyrics are timed from them.
+    #[arg(long, value_name = "AUDIO")]
+    adlibs: Option<PathBuf>,
+}
+
+impl From<StemArgs> for Stems {
+    fn from(args: StemArgs) -> Self {
+        Stems { vocals: args.vocals, adlibs: args.adlibs }
+    }
+}
+
 #[derive(Args, Debug)]
 struct SyncArgs {
     audio: PathBuf,
@@ -214,6 +231,8 @@ struct SyncArgs {
     aligner: Option<String>,
     #[arg(long)]
     separator: Option<String>,
+    #[command(flatten)]
+    stems: StemArgs,
     #[arg(long)]
     title: Option<String>,
     #[arg(long = "artist")]
@@ -285,6 +304,8 @@ struct RealignArgs {
     aligner: Option<String>,
     #[arg(long)]
     separator: Option<String>,
+    #[command(flatten)]
+    stems: StemArgs,
     #[arg(long, default_value = "en")]
     lang: String,
     #[arg(long)]
@@ -352,6 +373,8 @@ struct ManifestItem {
     songwriters: Option<Vec<String>>,
     #[serde(default)]
     guessed: bool,
+    #[serde(flatten)]
+    stems: Stems,
 }
 
 #[derive(Deserialize)]
@@ -680,6 +703,11 @@ fn cmd_match(paths: &[PathBuf], max_depth: usize, json: bool) -> Result<()> {
             let lyr = p.lyrics.as_ref().map_or("(none)".to_string(), |l| l.display().to_string());
             let flag = if p.guessed { " [guessed]" } else { "" };
             println!("{} -> {lyr}{flag}", p.audio.display());
+            for (what, stem) in [("vocals", &p.stems.vocals), ("adlibs", &p.stems.adlibs)] {
+                if let Some(stem) = stem {
+                    println!("  {what}: {}", stem.display());
+                }
+            }
         }
     }
     if !disc.unpaired_lyrics.is_empty() {
@@ -705,8 +733,9 @@ fn default_sync_output(audio: &Path, format: SyncOutputFormat) -> PathBuf {
 fn cmd_sync(args: SyncArgs) -> Result<()> {
     let system = system::detect();
     let format: SyncOutputFormat = args.format.into();
-    let (aligner_id, separator_id) =
-        resolve_models_with(&system, args.aligner.as_deref(), parse_separator_arg(args.separator.as_deref()), !args.dry_run)?;
+    let stems = Stems::from(args.stems);
+    let separator = stems.separator(parse_separator_arg(args.separator.as_deref()));
+    let (aligner_id, separator_id) = resolve_models_with(&system, args.aligner.as_deref(), separator, !args.dry_run)?;
 
     let lyrics_source = if let Some(p) = args.lyrics {
         SyncSource::File(p)
@@ -744,6 +773,7 @@ fn cmd_sync(args: SyncArgs) -> Result<()> {
         language: args.lang,
         aligner_id,
         separator_id,
+        stems,
         overwrite: args.overwrite,
         dry_run: args.dry_run,
         include_transcript: args.transcript,
@@ -881,6 +911,7 @@ fn cmd_batch(args: BatchArgs) -> Result<i32> {
                 output,
                 language: item.language,
                 info_patch: (!info_patch.is_empty()).then_some(info_patch),
+                stems: item.stems,
             });
         }
     }
@@ -898,6 +929,7 @@ fn cmd_batch(args: BatchArgs) -> Result<i32> {
             output,
             language: None,
             info_patch: None,
+            stems: Stems::default(),
         });
     }
 
@@ -915,12 +947,16 @@ fn cmd_batch(args: BatchArgs) -> Result<i32> {
                 output,
                 language: None,
                 info_patch: None,
+                stems: pair.stems,
             });
         }
     }
 
     let system = system::detect();
-    let sep_opt: Option<Option<&str>> = separator_override.as_ref().map(|o| o.as_deref());
+    let mut sep_opt: Option<Option<&str>> = separator_override.as_ref().map(|o| o.as_deref());
+    if !jobs.is_empty() && jobs.iter().all(|j| j.stems.vocals.is_some()) {
+        sep_opt = Some(None);
+    }
     let (aligner_id, separator_id) = resolve_models_with(&system, aligner_override.as_deref(), sep_opt, !dry_run)?;
 
     let opts = BatchOptions {
@@ -1012,8 +1048,9 @@ fn cmd_batch(args: BatchArgs) -> Result<i32> {
 
 fn cmd_realign(args: RealignArgs) -> Result<()> {
     let system = system::detect();
-    let (aligner_id, separator_id) =
-        resolve_models_with(&system, args.aligner.as_deref(), parse_separator_arg(args.separator.as_deref()), !args.dry_run)?;
+    let stems = Stems::from(args.stems);
+    let separator = stems.separator(parse_separator_arg(args.separator.as_deref()));
+    let (aligner_id, separator_id) = resolve_models_with(&system, args.aligner.as_deref(), separator, !args.dry_run)?;
 
     let explicit_range = match (args.from, args.to) {
         (Some(f), Some(t)) => Some((f, t)),
@@ -1041,6 +1078,7 @@ fn cmd_realign(args: RealignArgs) -> Result<()> {
         language: args.lang,
         aligner_id,
         separator_id,
+        stems,
         explicit_range,
         dry_run: args.dry_run,
     };
@@ -1267,6 +1305,7 @@ fn cmd_transcribe(audio: &Path, aligner: Option<&str>, separator: Option<&str>, 
         audio: audio.to_path_buf(),
         aligner: aligner_id.clone(),
         separator: separator_id.clone(),
+        stems: Stems::default(),
     };
     let cancel = AtomicBool::new(false);
     let em_res = pipeline

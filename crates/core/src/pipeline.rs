@@ -3,16 +3,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use ort::environment::Environment;
 use ort::session::Session;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::aligner::{self, Aligner, Emissions};
 use crate::audio::{self, Audio};
 use crate::engine::{self, Device};
 use crate::models::{self, Kind, Role};
 use crate::separate;
+use crate::sync::{self, LineText, LineTimes};
 use crate::system::SystemInfo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -25,11 +26,74 @@ pub enum Stage {
     Aligning,
 }
 
+/// Separate recordings of the voices, for songs whose makers have them. Both start when the song does.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stems {
+    /// The lead on its own (an acapella), heard instead of vocals separated from the song.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocals: Option<PathBuf>,
+    /// The adlibs on their own. Only backing vocals are looked for in them, and nowhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adlibs: Option<PathBuf>,
+}
+
+impl Stems {
+    pub fn is_empty(&self) -> bool {
+        *self == Stems::default()
+    }
+
+    /// The separator to ask for: supplied vocals need none.
+    pub fn separator<'a>(&self, chosen: Option<Option<&'a str>>) -> Option<Option<&'a str>> {
+        if self.vocals.is_some() { Some(None) } else { chosen }
+    }
+
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        [&self.vocals, &self.adlibs].into_iter().flatten().map(PathBuf::as_path)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub audio: PathBuf,
     pub aligner: String,
+    /// Unused when the stems include the vocals.
     pub separator: Option<String>,
+    pub stems: Stems,
+}
+
+/// What the aligner listens to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Source {
+    Mix,
+    /// Vocals separated from the mix with this model.
+    Separated(String),
+    Stem(PathBuf),
+}
+
+/// What a set of emissions was computed from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Heard {
+    audio: PathBuf,
+    source: Source,
+    aligner: String,
+}
+
+impl Request {
+    fn voice(&self) -> Heard {
+        self.heard(match (&self.stems.vocals, &self.separator) {
+            (Some(path), _) => Source::Stem(path.clone()),
+            (None, Some(separator)) => Source::Separated(separator.clone()),
+            (None, None) => Source::Mix,
+        })
+    }
+
+    fn adlibs(&self) -> Option<Heard> {
+        self.stems.adlibs.clone().map(|path| self.heard(Source::Stem(path)))
+    }
+
+    fn heard(&self, source: Source) -> Heard {
+        Heard { audio: self.audio.clone(), source, aligner: self.aligner.clone() }
+    }
 }
 
 pub struct Pipeline {
@@ -41,7 +105,9 @@ pub struct Pipeline {
     vocals: Option<((PathBuf, String), Audio)>,
     /// The loaded aligner: catalog id, the device it runs on, and the model.
     aligner: Option<(String, Device, Aligner)>,
-    emissions: Option<(Request, Emissions)>,
+    emissions: Option<(Heard, Emissions)>,
+    /// Emissions of the adlib stem, when the last request had one.
+    adlibs: Option<(Heard, Emissions)>,
     /// Things the user should know about the last run, such as a GPU fallback.
     notices: Vec<String>,
 }
@@ -53,7 +119,7 @@ impl Pipeline {
             Ok("gpu") => Some(Device::Gpu),
             _ => None,
         };
-        Ok(Pipeline { env: engine::environment()?, system, force, mix: None, vocals: None, aligner: None, emissions: None, notices: Vec::new() })
+        Ok(Pipeline { env: engine::environment()?, system, force, mix: None, vocals: None, aligner: None, emissions: None, adlibs: None, notices: Vec::new() })
     }
 
     fn device_for(&self, m: &models::Model) -> Device {
@@ -91,63 +157,92 @@ impl Pipeline {
         self.mix(path)
     }
 
-    /// Emissions for `req`, recomputing only the stages whose inputs changed.
+    /// The vocals `separator` finds in the song at `path`. The last song's are kept.
+    pub fn vocals(&mut self, path: &Path, separator: &str, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<&Audio> {
+        let key = (path.to_path_buf(), separator.to_string());
+        if self.vocals.as_ref().is_none_or(|(k, _)| *k != key) {
+            let model = models::get(separator).context("unknown separator")?;
+            let Kind::Separator(arch) = model.kind else { bail!("{} is not a separator", model.name) };
+            ensure_installed(model)?;
+            let mix = self.mix(path)?.clone();
+            progress(Stage::LoadingModel, 0.0);
+            // Free the aligner's memory first so large aligners and the separator never share the GPU.
+            self.aligner = None;
+            let (mut session, device) = self.load(model, self.device_for(model))?;
+            let mut step = |p| {
+                ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
+                progress(Stage::Separating, p);
+                Ok(())
+            };
+            let vocals = match separate::separate(&mut session, arch, &mix, &mut step) {
+                Err(e) if device == Device::Gpu && !cancel.load(Ordering::Relaxed) => {
+                    drop(session);
+                    self.gpu_failed(model, &e);
+                    let (mut session, _) = self.load(model, Device::Cpu)?;
+                    separate::separate(&mut session, arch, &mix, &mut step)?
+                }
+                result => result?,
+            };
+            self.vocals = Some((key, vocals));
+        }
+        Ok(&self.vocals.as_ref().unwrap().1)
+    }
+
+    /// Emissions for the lead of `req`, recomputing only the stages whose inputs changed. An adlib stem is
+    /// heard along with it, for [`Pipeline::align`].
     pub fn emissions(
         &mut self,
         req: &Request,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(Stage, f32),
     ) -> Result<&Emissions> {
-        if self.emissions.as_ref().is_some_and(|(r, _)| r == req) {
-            return Ok(&self.emissions.as_ref().unwrap().1);
+        let (voice, adlibs) = (req.voice(), req.adlibs());
+        self.emissions.take_if(|(heard, _)| *heard != voice);
+        self.adlibs.take_if(|(heard, _)| Some(&*heard) != adlibs.as_ref());
+        if self.emissions.is_none() {
+            let emissions = self.hear(&voice, cancel, progress)?;
+            self.emissions = Some((voice, emissions));
         }
-        self.emissions = None;
-        let aligner_model = models::get(&req.aligner).context("unknown aligner")?;
+        if let Some(adlibs) = adlibs.filter(|_| self.adlibs.is_none()) {
+            let emissions = self.hear(&adlibs, cancel, progress)?;
+            self.adlibs = Some((adlibs, emissions));
+        }
+        Ok(&self.emissions.as_ref().unwrap().1)
+    }
+
+    fn hear(&mut self, heard: &Heard, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<Emissions> {
+        const RATE: u32 = aligner::SAMPLE_RATE as u32;
+        let aligner_model = models::get(&heard.aligner).context("unknown aligner")?;
         if aligner_model.role != Role::Aligner {
             bail!("{} is not an aligner", aligner_model.name);
         }
         progress(Stage::Decoding, 0.0);
-        self.mix(&req.audio)?;
-        progress(Stage::Decoding, 1.0);
-
-        let source = match &req.separator {
-            None => self.mix.as_ref().unwrap().1.clone(),
-            Some(sep_id) => {
-                let key = (req.audio.clone(), sep_id.clone());
-                if self.vocals.as_ref().is_none_or(|(k, _)| *k != key) {
-                    let sep = models::get(sep_id).context("unknown separator")?;
-                    let Kind::Separator(arch) = sep.kind else { bail!("{} is not a separator", sep.name) };
-                    ensure_installed(sep)?;
-                    progress(Stage::LoadingModel, 0.0);
-                    // Free the aligner's memory first so large aligners and the separator never share the GPU.
-                    self.aligner = None;
-                    let (mut session, device) = self.load(sep, self.device_for(sep))?;
-                    let mix = self.mix.as_ref().unwrap().1.clone();
-                    let vocals = match separate::separate(&mut session, arch, &mix, &mut |p| progress(Stage::Separating, p)) {
-                        Err(e) if device == Device::Gpu && !cancel.load(Ordering::Relaxed) => {
-                            drop(session);
-                            self.gpu_failed(sep, &e);
-                            let (mut session, _) = self.load(sep, Device::Cpu)?;
-                            separate::separate(&mut session, arch, &mix, &mut |p| progress(Stage::Separating, p))?
-                        }
-                        result => result?,
-                    };
-                    self.vocals = Some((key, vocals));
-                }
-                self.vocals.as_ref().unwrap().1.clone()
+        let duration = self.mix(&heard.audio)?.duration();
+        let source = match &heard.source {
+            Source::Mix => self.mix(&heard.audio)?.clone(),
+            Source::Separated(separator) => self.vocals(&heard.audio, separator, cancel, progress)?.clone(),
+            Source::Stem(path) => {
+                let stem = audio::decode(path).with_context(|| format!("reading {}", path.display()))?;
+                self.notices.extend(length_notice(path, stem.duration(), duration));
+                stem
             }
         };
-        let wav = source.resampled(aligner::SAMPLE_RATE as u32)?.to_mono();
+        progress(Stage::Decoding, 1.0);
+        let mut wav = source.resampled(RATE)?.to_mono();
+        if let Source::Stem(_) = heard.source {
+            // Exports often stop at the last word; the lyrics' times cover the whole song.
+            wav.resize((duration * f64::from(RATE)).ceil() as usize, 0.0);
+        }
 
-        if self.aligner.as_ref().is_none_or(|(k, _, _)| *k != req.aligner) {
+        if self.aligner.as_ref().is_none_or(|(k, _, _)| *k != heard.aligner) {
             ensure_installed(aligner_model)?;
             progress(Stage::LoadingModel, 0.0);
             self.aligner = None;
             let (session, device) = self.load(aligner_model, self.device_for(aligner_model))?;
-            self.aligner = Some((req.aligner.clone(), device, Aligner::new(aligner_model, session)?));
+            self.aligner = Some((heard.aligner.clone(), device, Aligner::new(aligner_model, session)?));
         }
         let (_, device, aligner) = self.aligner.as_mut().unwrap();
-        let em = match aligner.emissions(&wav, cancel, &mut |p| progress(Stage::Analyzing, p)) {
+        match aligner.emissions(&wav, cancel, &mut |p| progress(Stage::Analyzing, p)) {
             Err(e) if *device == Device::Gpu && !cancel.load(Ordering::Relaxed) => {
                 self.aligner = None;
                 self.gpu_failed(aligner_model, &e);
@@ -155,13 +250,19 @@ impl Pipeline {
                 let (session, device) = self.load(aligner_model, Device::Cpu)?;
                 let mut aligner = Aligner::new(aligner_model, session)?;
                 let em = aligner.emissions(&wav, cancel, &mut |p| progress(Stage::Analyzing, p))?;
-                self.aligner = Some((req.aligner.clone(), device, aligner));
-                em
+                self.aligner = Some((heard.aligner.clone(), device, aligner));
+                Ok(em)
             }
-            result => result?,
-        };
-        self.emissions = Some((req.clone(), em));
-        Ok(&self.emissions.as_ref().unwrap().1)
+            result => result,
+        }
+    }
+
+    /// Word times for `lines` within `range` (the whole song when `None`), from the last
+    /// [`Pipeline::emissions`] call.
+    pub fn align(&self, lines: &[LineText], range: Option<(f64, f64)>, progress: &mut dyn FnMut(f32)) -> Result<Vec<LineTimes>> {
+        let voice = self.cached().context("emissions missing after computation")?;
+        let adlibs = self.adlibs.as_ref().map(|(_, e)| e);
+        sync::sync_lines(voice, adlibs, &|w| self.tokenize(w), lines, range, progress)
     }
 
     /// The audio `req`'s emissions came from: the separated vocals, or the mix when there is no separator.
@@ -193,4 +294,37 @@ fn ensure_installed(m: &models::Model) -> Result<()> {
         bail!("{} is not downloaded yet", m.name);
     }
     Ok(())
+}
+
+/// A stem cut to another length than the song often starts at another moment too, and then every word is late or early.
+fn length_notice(stem: &Path, stem_secs: f64, song_secs: f64) -> Option<String> {
+    let off = stem_secs - song_secs;
+    let name = stem.file_name().unwrap_or(stem.as_os_str()).to_string_lossy();
+    let than = if off > 0.0 { "longer" } else { "shorter" };
+    (off.abs() > 1.0).then(|| format!("{name} is {:.0} s {than} than the song. Check that both start at the same moment.", off.abs()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supplied_vocals_replace_separation() {
+        let mut req = Request { audio: "song.flac".into(), aligner: "a".into(), separator: Some("sep".into()), stems: Stems::default() };
+        assert_eq!(req.voice().source, Source::Separated("sep".into()));
+        assert_eq!(req.adlibs(), None);
+        let voice = req.voice();
+        req.stems.adlibs = Some("adlibs.wav".into());
+        assert_eq!(req.voice(), voice, "adding adlibs keeps what was heard of the lead");
+        assert_eq!(req.adlibs().unwrap().source, Source::Stem("adlibs.wav".into()));
+        req.stems.vocals = Some("acapella.wav".into());
+        assert_eq!(req.voice().source, Source::Stem("acapella.wav".into()));
+    }
+
+    #[test]
+    fn a_stem_of_another_length_is_pointed_out() {
+        assert_eq!(length_notice(Path::new("/m/lead.wav"), 180.4, 180.0), None);
+        let notice = length_notice(Path::new("/m/lead.wav"), 168.0, 180.0).unwrap();
+        assert!(notice.starts_with("lead.wav is 12 s shorter than the song"), "{notice}");
+    }
 }

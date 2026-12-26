@@ -20,7 +20,7 @@ use soloveyko_core::lyrics::plain::to_plain_text;
 use soloveyko_core::lyrics::ttml::serialize_ttml;
 use soloveyko_core::lyrics::{self, Timing};
 use soloveyko_core::models::{self, Role};
-use soloveyko_core::pipeline::{Pipeline, Request, Stage};
+use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::system::{self, SystemInfo};
 
 use crate::cli::build_model_entries;
@@ -37,6 +37,8 @@ struct CachedInfo {
     audio: PathBuf,
     aligner_id: String,
     separator_id: Option<String>,
+    #[serde(flatten)]
+    stems: Stems,
     duration: f64,
     frames: usize,
 }
@@ -63,7 +65,7 @@ impl ServerState {
         Ok(self.pipeline.as_mut().unwrap())
     }
 
-    fn update_cache_info(&mut self, audio: &Path, aligner_id: &str, separator_id: &Option<String>) {
+    fn update_cache_info(&mut self, audio: &Path, aligner_id: &str, separator_id: &Option<String>, stems: &Stems) {
         if let Some(p) = &self.pipeline
             && let Some(em) = p.cached()
         {
@@ -71,6 +73,7 @@ impl ServerState {
                 audio: audio.to_path_buf(),
                 aligner_id: aligner_id.to_string(),
                 separator_id: separator_id.clone(),
+                stems: stems.clone(),
                 duration: em.duration(),
                 frames: em.frames,
             });
@@ -233,6 +236,7 @@ fn handle_message(state: &mut ServerState, writer: &StdoutWriter, msg: Value, ca
                     "instructions": concat!(
                         "Soloveyko turns plain or LRC lyrics into word-synced Apple Music TTML using local AI alignment. ",
                         "Call `system_info` and `list_models` to check installed models and hardware fit. ",
+                        "When the user has the song's acapella or a track of only its adlibs, pass them as `vocals` and `adlibs`: they beat separating the vocals. ",
                         "For folders of songs, call `match_batch` first to inspect auto-paired and guessed matches, then `batch_sync`. ",
                         "To QA a synced song, pass `includeTranscript: true` to `sync_song` (or call `transcribe_audio`), check `lowConfidence` words, ",
                         "and refine with `realign_lines` or `edit_lyrics`. Emissions stay cached across calls for the last processed song."
@@ -557,6 +561,8 @@ fn dispatch_tool(
                 aligner_id: Option<String>,
                 #[serde(default, deserialize_with = "deserialize_optional_nullable")]
                 separator_id: Option<Option<String>>,
+                #[serde(flatten)]
+                stems: Stems,
                 #[serde(default)]
                 overwrite: bool,
                 #[serde(default)]
@@ -570,7 +576,7 @@ fn dispatch_tool(
             let p: P = serde_json::from_value(args)?;
             let format = p.format.unwrap_or(SyncOutputFormat::Ttml);
             let sep = sep_override(p.separator_id);
-            let sep_ref: Option<Option<&str>> = sep.as_ref().map(|o| o.as_deref());
+            let sep_ref: Option<Option<&str>> = p.stems.separator(sep.as_ref().map(|o| o.as_deref()));
             let (aligner_id, separator_id) =
                 resolve_models_with(&state.system, p.aligner_id.as_deref(), sep_ref, !p.dry_run)?;
 
@@ -598,6 +604,7 @@ fn dispatch_tool(
                 language: p.language.unwrap_or_else(|| "en".to_string()),
                 aligner_id: aligner_id.clone(),
                 separator_id: separator_id.clone(),
+                stems: p.stems.clone(),
                 overwrite: p.overwrite,
                 dry_run: p.dry_run,
                 include_transcript: p.include_transcript,
@@ -632,7 +639,7 @@ fn dispatch_tool(
                 )?
             };
             if !p.dry_run && !res.skipped {
-                state.update_cache_info(&p.audio, &aligner_id, &separator_id);
+                state.update_cache_info(&p.audio, &aligner_id, &separator_id, &p.stems);
             }
             Ok(serde_json::to_value(res)?)
         }
@@ -648,6 +655,8 @@ fn dispatch_tool(
                 songwriters: Option<Vec<String>>,
                 #[serde(default)]
                 guessed: bool,
+                #[serde(flatten)]
+                stems: Stems,
             }
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -677,11 +686,6 @@ fn dispatch_tool(
             if p.paths.is_empty() && p.pairs.is_empty() {
                 bail!("provide `paths` or explicit `pairs`");
             }
-            let sep = sep_override(p.separator_id);
-            let sep_ref: Option<Option<&str>> = sep.as_ref().map(|o| o.as_deref());
-            let (aligner_id, separator_id) =
-                resolve_models_with(&state.system, p.aligner_id.as_deref(), sep_ref, !p.dry_run)?;
-
             let mut jobs: Vec<BatchJob> = Vec::new();
             for item in p.pairs {
                 let out = item.output.unwrap_or_else(|| output_path(&item.audio, p.out_dir.as_deref()));
@@ -696,6 +700,7 @@ fn dispatch_tool(
                     output: out,
                     language: item.language,
                     info_patch: (!patch.is_empty()).then_some(patch),
+                    stems: item.stems,
                 });
             }
             if !p.paths.is_empty() {
@@ -709,9 +714,18 @@ fn dispatch_tool(
                         output: out,
                         language: None,
                         info_patch: None,
+                        stems: pair.stems,
                     });
                 }
             }
+
+            let sep = sep_override(p.separator_id);
+            let mut sep_ref: Option<Option<&str>> = sep.as_ref().map(|o| o.as_deref());
+            if !jobs.is_empty() && jobs.iter().all(|j| j.stems.vocals.is_some()) {
+                sep_ref = Some(None);
+            }
+            let (aligner_id, separator_id) =
+                resolve_models_with(&state.system, p.aligner_id.as_deref(), sep_ref, !p.dry_run)?;
 
             let opts = BatchOptions {
                 default_language: p.language.unwrap_or_else(|| "en".to_string()),
@@ -726,7 +740,7 @@ fn dispatch_tool(
 
             let total_jobs = jobs.len().max(1);
             let mut last = Instant::now();
-            let mut last_song: Option<PathBuf> = None;
+            let mut last_song: Option<usize> = None;
             let report = {
                 let pipeline = state.pipeline()?;
                 batch::batch_sync(pipeline, &jobs, &opts, cancel, &mut |ev| match ev {
@@ -752,9 +766,9 @@ fn dispatch_tool(
                             );
                         }
                     }
-                    BatchEvent::SongFinished { result, .. } => {
+                    BatchEvent::SongFinished { index, result } => {
                         if result.status == batch::BatchSongStatus::Synced {
-                            last_song = Some(result.audio);
+                            last_song = Some(index);
                         }
                     }
                     BatchEvent::Finished { .. } => {
@@ -763,8 +777,8 @@ fn dispatch_tool(
                     _ => {}
                 })
             };
-            if let Some(audio) = last_song {
-                state.update_cache_info(&audio, &aligner_id, &separator_id);
+            if let Some(job) = last_song.map(|i| &jobs[i]) {
+                state.update_cache_info(&job.audio, &aligner_id, &separator_id, &job.stems);
             }
             Ok(serde_json::to_value(report)?)
         }
@@ -807,6 +821,8 @@ fn dispatch_tool(
                 aligner_id: Option<String>,
                 #[serde(default, deserialize_with = "deserialize_optional_nullable")]
                 separator_id: Option<Option<String>>,
+                #[serde(flatten)]
+                stems: Stems,
                 #[serde(default)]
                 dry_run: bool,
             }
@@ -817,7 +833,7 @@ fn dispatch_tool(
                 _ => bail!("provide both `from` and `to`, or omit both"),
             };
             let sep = sep_override(p.separator_id);
-            let sep_ref: Option<Option<&str>> = sep.as_ref().map(|o| o.as_deref());
+            let sep_ref: Option<Option<&str>> = p.stems.separator(sep.as_ref().map(|o| o.as_deref()));
             let (aligner_id, separator_id) =
                 resolve_models_with(&state.system, p.aligner_id.as_deref(), sep_ref, !p.dry_run)?;
             let output = if p.dry_run {
@@ -832,6 +848,7 @@ fn dispatch_tool(
                 language: p.language.unwrap_or_else(|| "en".to_string()),
                 aligner_id: aligner_id.clone(),
                 separator_id: separator_id.clone(),
+                stems: p.stems.clone(),
                 explicit_range,
                 dry_run: p.dry_run,
             };
@@ -853,7 +870,7 @@ fn dispatch_tool(
                 )?
             };
             if !p.dry_run {
-                state.update_cache_info(&p.audio, &aligner_id, &separator_id);
+                state.update_cache_info(&p.audio, &aligner_id, &separator_id, &p.stems);
             }
             Ok(serde_json::to_value(res)?)
         }
@@ -905,18 +922,21 @@ fn dispatch_tool(
                 aligner_id: Option<String>,
                 #[serde(default, deserialize_with = "deserialize_optional_nullable")]
                 separator_id: Option<Option<String>>,
+                vocals: Option<PathBuf>,
             }
             let p: P = serde_json::from_value(args)?;
             if !p.audio.exists() {
                 bail!("audio file does not exist: {}", p.audio.display());
             }
+            let stems = Stems { vocals: p.vocals, adlibs: None };
             let sep = sep_override(p.separator_id);
-            let sep_ref: Option<Option<&str>> = sep.as_ref().map(|o| o.as_deref());
+            let sep_ref: Option<Option<&str>> = stems.separator(sep.as_ref().map(|o| o.as_deref()));
             let (aligner_id, separator_id) = resolve_models_with(&state.system, p.aligner_id.as_deref(), sep_ref, true)?;
             let req = Request {
                 audio: p.audio.clone(),
                 aligner: aligner_id.clone(),
                 separator: separator_id.clone(),
+                stems: stems.clone(),
             };
             let mut last = Instant::now();
             let (duration, notices, transcript) = {
@@ -933,7 +953,7 @@ fn dispatch_tool(
                 let dur = em_res?;
                 (dur, notices, pipeline.transcript().unwrap_or_default())
             };
-            state.update_cache_info(&p.audio, &aligner_id, &separator_id);
+            state.update_cache_info(&p.audio, &aligner_id, &separator_id, &stems);
             Ok(json!({
                 "audio": p.audio,
                 "alignerId": aligner_id,
@@ -1031,7 +1051,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "match_batch",
-            "description": "Scan files and folders and pair audio files with lyrics files using Soloveyko's name matcher (flags fuzzy guesses, lists unmatched audio and unpaired lyrics).",
+            "description": "Scan files and folders and pair audio files with lyrics files using Soloveyko's name matcher (flags fuzzy guesses, lists unmatched audio and unpaired lyrics). Files named like `Song (Acapella).wav` or `Song (Adlibs).wav` become the `vocals` and `adlibs` of `Song`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1059,6 +1079,8 @@ fn tool_definitions() -> Value {
                     "language": { "type": "string", "description": "BCP-47 language code (default en)" },
                     "alignerId": { "type": "string", "description": "Aligner model id (defaults to machine recommendation)" },
                     "separatorId": { "type": ["string", "null"], "description": "Separator model id, or null / \"none\" to disable separation" },
+                    "vocals": { "type": "string", "description": "Path to the song's own acapella, starting when the song does; used instead of separating the vocals" },
+                    "adlibs": { "type": "string", "description": "Path to a track of only the adlibs, starting when the song does; (parenthesised) backing vocals are timed from it" },
                     "overwrite": { "type": "boolean" },
                     "dryRun": { "type": "boolean" },
                     "includeTranscript": { "type": "boolean", "description": "Include CTC greedy transcript of separated vocals for QA" },
@@ -1097,6 +1119,8 @@ fn tool_definitions() -> Value {
                                 "output": { "type": "string" },
                                 "language": { "type": "string" },
                                 "guessed": { "type": "boolean" },
+                                "vocals": { "type": "string", "description": "Path to the song's own acapella, starting when the song does; used instead of separating the vocals" },
+                                "adlibs": { "type": "string", "description": "Path to a track of only the adlibs, starting when the song does; (parenthesised) backing vocals are timed from it" },
                                 "songwriters": { "type": "array", "items": { "type": "string" } },
                                 "info": { "type": "object" }
                             },
@@ -1149,6 +1173,8 @@ fn tool_definitions() -> Value {
                     "language": { "type": "string" },
                     "alignerId": { "type": "string" },
                     "separatorId": { "type": ["string", "null"] },
+                    "vocals": { "type": "string", "description": "Path to the song's own acapella, starting when the song does; used instead of separating the vocals" },
+                    "adlibs": { "type": "string", "description": "Path to a track of only the adlibs, starting when the song does; (parenthesised) backing vocals are timed from it" },
                     "dryRun": { "type": "boolean" }
                 },
                 "required": ["audio", "lyricsPath", "lineIds"],
@@ -1188,7 +1214,8 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "audio": { "type": "string" },
                     "alignerId": { "type": "string" },
-                    "separatorId": { "type": ["string", "null"] }
+                    "separatorId": { "type": ["string", "null"] },
+                    "vocals": { "type": "string", "description": "Path to the song's own acapella, starting when the song does; used instead of separating the vocals" }
                 },
                 "required": ["audio"],
                 "additionalProperties": false

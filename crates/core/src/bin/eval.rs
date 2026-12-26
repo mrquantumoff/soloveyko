@@ -55,6 +55,7 @@ fn main() -> Result<()> {
         audio: PathBuf::from(audio_path),
         aligner: aligner_id.clone(),
         separator: (sep != "none").then(|| sep.clone()),
+        stems: Default::default(),
     };
     let t = Instant::now();
     let cancel = AtomicBool::new(false);
@@ -70,7 +71,7 @@ fn main() -> Result<()> {
     let times: Vec<Vec<Option<aligner::WordTime>>> = match stars {
         Stars::Word => {
             let texts: Vec<LineText> = lines.iter().map(|(_, l)| LineText::parse(l)).collect();
-            sync::sync_lines(em, &|w| pipeline.tokenize(w), &texts, None, &mut |_| {})?
+            sync::sync_lines(em, None, &|w| pipeline.tokenize(w), &texts, None, &mut |_| {})?
                 .into_iter()
                 .map(|t| if t.words.is_empty() { t.background } else { t.words })
                 .collect()
@@ -127,7 +128,7 @@ fn main() -> Result<()> {
             let lead_in = parts.next().map_or(Ok(1.0), str::parse)?;
             let opts = Background { lead_penalty: penalty.parse()?, contiguous: flags.contains('c'), lead_in };
             let fed: Vec<LineText> = texts.iter().map(|t| if flags.contains('w') { LineText { groups: Vec::new(), ..t.clone() } } else { t.clone() }).collect();
-            let synced = sync::sync_lines_with(em, &|w| pipeline.tokenize(w), &fed, None, opts, &mut |_| {})?;
+            let synced = sync::sync_lines_with(em, None, &|w| pipeline.tokenize(w), &fed, None, opts, &mut |_| {})?;
             out.insert(v.to_string(), score_background(&texts, &synced, std::env::var("VERBOSE").is_ok()));
         }
         result["background"] = serde_json::Value::Object(out);

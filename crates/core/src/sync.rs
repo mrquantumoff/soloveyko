@@ -109,19 +109,24 @@ pub fn fill_short_gaps(words: &mut [Option<WordTime>]) {
 /// Lead words are aligned in one sequential pass. Backing vocals overlap the lead, so each line's
 /// background gets its own pass, from its first lead word to 3 s after its last (see [`Background`]).
 /// A line that is all background is sung on its own, so it joins the sequential pass instead.
+///
+/// With `adlibs`, emissions of the backing vocals recorded on their own, all background words are looked
+/// for there and none in `em`.
 pub fn sync_lines(
     em: &Emissions,
+    adlibs: Option<&Emissions>,
     tokenize: &dyn Fn(&str) -> Vec<u32>,
     lines: &[LineText],
     range: Option<(f64, f64)>,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<LineTimes>> {
-    sync_lines_with(em, tokenize, lines, range, Background::default(), progress)
+    sync_lines_with(em, adlibs, tokenize, lines, range, Background::default(), progress)
 }
 
 /// [`sync_lines`] with backing-vocal settings other than the defaults (the eval tool sweeps them).
 pub fn sync_lines_with(
     em: &Emissions,
+    adlibs: Option<&Emissions>,
     tokenize: &dyn Fn(&str) -> Vec<u32>,
     lines: &[LineText],
     range: Option<(f64, f64)>,
@@ -131,16 +136,38 @@ pub fn sync_lines_with(
     let (from, to) = range.map_or((0.0, em.duration()), |(a, b)| (a.max(0.0), b.min(em.duration())));
     let tok = |words: &[String]| words.iter().map(|w| tokenize(w)).collect::<Vec<_>>();
     let only_background = |l: &LineText| l.words.is_empty() && !l.background.is_empty();
-    let sequential: Vec<_> = lines.iter().map(|l| tok(if only_background(l) { &l.background } else { &l.words })).collect();
+    let sequential: Vec<_> = lines.iter().map(|l| tok(if only_background(l) && adlibs.is_none() { &l.background } else { &l.words })).collect();
     let mut main = aligner::align(em, &sequential, from, to, Stars::Word)?;
     for words in &mut main {
         fill_short_gaps(words);
     }
     let lead: Vec<(f64, f64)> =
         lines.iter().zip(&main).filter(|(l, _)| !only_background(l)).flat_map(|(_, w)| w.iter().flatten().map(|w| (w.start, w.end))).collect();
-    let mut out = Vec::with_capacity(lines.len());
-    for (i, (line, words)) in lines.iter().zip(main).enumerate() {
-        let times = if only_background(line) {
+    // Nothing of the lead is on a track of the adlibs' own.
+    let (bg_em, bg_opts) = adlibs.map_or((em, bg_opts), |a| (a, Background { lead_penalty: 0.0, ..bg_opts }));
+    let mut out: Vec<LineTimes> = Vec::with_capacity(lines.len());
+    for (i, (line, words)) in lines.iter().zip(&main).enumerate() {
+        if i < out.len() {
+            continue;
+        }
+        let words = words.clone();
+        let times = if let (true, Some(adlibs)) = (only_background(line), adlibs) {
+            let run: Vec<_> = lines[i..].iter().take_while(|l| only_background(l)).map(|l| tok(&l.background)).collect();
+            // Adlibs reach into the lines around them, but come after the ones before.
+            const OVERLAP: f64 = 1.0;
+            let before = main[..i].iter().flatten().flatten().next_back().map_or(from, |w| w.end - OVERLAP);
+            let sung = out.iter().flat_map(|l| &l.background).flatten().next_back().map_or(from, |w| w.end);
+            let after = main[i + run.len()..].iter().flatten().flatten().next().map_or(to, |w| w.start + OVERLAP);
+            let times = aligner::align(adlibs, &run, before.max(sung).max(from), after.min(to), Stars::Line);
+            // Too little time for the words leaves them untimed, as in any other line.
+            let times = times.unwrap_or_else(|_| run.iter().map(|l| vec![None; l.len()]).collect());
+            out.extend(times.into_iter().map(|mut background| {
+                fill_short_gaps(&mut background);
+                LineTimes { words: Vec::new(), background }
+            }));
+            progress(out.len() as f32 / lines.len() as f32);
+            continue;
+        } else if only_background(line) {
             LineTimes { words: Vec::new(), background: words }
         } else {
             let mut background = vec![None; line.background.len()];
@@ -149,7 +176,7 @@ pub fn sync_lines_with(
             if let (false, Some(s), Some(e)) = (line.background.is_empty(), start, end) {
                 let lead_in = if line.background_first { 1.0 } else { bg_opts.lead_in };
                 let window = ((s - lead_in).max(from), (e + 3.0).min(to));
-                if let Ok(bg) = align_background(em, &tok(&line.background), &line.groups, window, &lead, bg_opts) {
+                if let Ok(bg) = align_background(bg_em, &tok(&line.background), &line.groups, window, &lead, bg_opts) {
                     background = bg;
                     fill_short_gaps(&mut background);
                 }
@@ -244,7 +271,7 @@ mod tests {
         let em = emissions(&[(2, 10..13, -0.05), (1, 20..23, -0.05), (1, 40..43, -1.0)]);
         let tokenize = |w: &str| vec![if w == "a" { 1 } else { 2 }];
         let line = LineText { words: vec!["b".into(), "a".into()], background: vec!["a".into()], ..Default::default() };
-        let times = sync_lines(&em, &tokenize, &[line], None, &mut |_| {}).unwrap();
+        let times = sync_lines(&em, None, &tokenize, &[line], None, &mut |_| {}).unwrap();
         let echo = times[0].background[0].unwrap();
         assert!((0.8..0.96).contains(&echo.start), "the echo starts at {}", echo.start);
     }
@@ -257,9 +284,24 @@ mod tests {
         let after = LineText::parse("b (a)");
         let first = LineText::parse("(a) b");
         assert!(first.background_first && !after.background_first);
-        let start = |line: LineText| sync_lines(&em, &tokenize, &[line], None, &mut |_| {}).unwrap()[0].background[0].unwrap().start;
+        let start = |line: LineText| sync_lines(&em, None, &tokenize, &[line], None, &mut |_| {}).unwrap()[0].background[0].unwrap().start;
         assert!(start(after) >= 1.2);
         assert!(start(first) < 0.2);
+    }
+
+    #[test]
+    fn adlibs_with_a_track_of_their_own_are_timed_from_it() {
+        // The lead sings "b" at 0.4 s and 1.6 s, and an "a" of its own at 0.6 s. The adlibs are at 0.5 s, under
+        // the lead, and at 1.0 s.
+        let lead = emissions(&[(2, 20..21, -0.05), (1, 30..33, -0.05), (2, 80..81, -0.05)]);
+        let adlibs = emissions(&[(1, 25..28, -0.05), (1, 50..53, -0.05)]);
+        let tokenize = |w: &str| vec![if w == "a" { 1 } else { 2 }];
+        let lines = ["b (a)", "(a)", "b"].map(LineText::parse);
+        let times = sync_lines(&lead, Some(&adlibs), &tokenize, &lines, None, &mut |_| {}).unwrap();
+        let start = |w: &[Option<WordTime>]| w[0].unwrap().start;
+        assert!((start(&times[0].words) - 0.4).abs() < 0.03 && (start(&times[2].words) - 1.6).abs() < 0.03);
+        assert!((start(&times[0].background) - 0.5).abs() < 0.03, "{:?}", times[0]);
+        assert!(times[1].words.is_empty() && (start(&times[1].background) - 1.0).abs() < 0.03, "{:?}", times[1]);
     }
 
     #[test]
