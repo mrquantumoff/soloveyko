@@ -11,26 +11,27 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::Selectable as _;
+use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Axis, Bounds, Context, CursorStyle, Entity, HitboxBehavior, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation,
-    Pixels, Point, Role, ScrollEvent, Window, canvas, div, px, size,
+    Pixels, Point, Role, ScrollEvent, WeakEntity, Window, canvas, div, px, size,
 };
 use soloveyko_core::lyrics::ops::{all_lines, find_line, lane_words};
 use soloveyko_core::lyrics::{LyricsDoc, Seconds, WordRef};
 
 use self::map::{Area, Part, Shapes, View, boxed, line_span, snap_time};
 use self::paint::Scene;
-use crate::backend::{Song, SpectrogramImage, blocking, load_spectrogram};
+use crate::backend::{Sound, SpectrogramImage, blocking, load_spectrogram};
 use crate::editor::{Edge, word_at};
 use crate::format::minutes;
 use crate::layout::{LaneEdge, Lanes, RULER, TimelineView, lane_handle_at, lane_handles, lane_rows};
 use crate::lyrics_list::click_selection;
 use crate::prefs;
-use crate::session::Session;
+use crate::session::{Mix, Session};
 use crate::theme::palette;
 use crate::ui::{ScrollArea, arrow_step, icon_button};
+use crate::workspace::Workspace;
 
 /// The shortest a word can be stretched or squeezed to by dragging an end.
 const MIN_WORD: Seconds = 0.02;
@@ -71,11 +72,12 @@ enum Drag {
 
 enum Spectrogram {
     None,
-    Computing(Arc<Song>),
-    Ready(Arc<Song>, Arc<SpectrogramImage>),
+    Computing(Arc<Sound>),
+    Ready(Arc<Sound>, Arc<SpectrogramImage>),
 }
 
 pub struct Timeline {
+    workspace: WeakEntity<Workspace>,
     session: Entity<Session>,
     /// Pixels per second the user asked for; the whole song always fills the width at least.
     zoom: f64,
@@ -95,7 +97,7 @@ fn toggles(modifiers: &Modifiers) -> bool {
 }
 
 impl Timeline {
-    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: WeakEntity<Workspace>, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_in(&session, window, |this, _, window, cx| {
             this.reveal_selection(cx);
             this.drop_old_spectrogram(window, cx);
@@ -103,6 +105,7 @@ impl Timeline {
         })
         .detach();
         Timeline {
+            workspace,
             session,
             zoom: DEFAULT_SCALE,
             area: ScrollArea::default(),
@@ -169,8 +172,8 @@ impl Timeline {
     // ---- spectrogram ----
 
     fn drop_old_spectrogram(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let song = self.session.read(cx).song.clone();
-        let same = |of: &Arc<Song>| song.as_ref().is_some_and(|s| Arc::ptr_eq(s, of));
+        let sound = self.session.read(cx).sound();
+        let same = |of: &Arc<Sound>| sound.as_ref().is_some_and(|s| Arc::ptr_eq(s, of));
         match &self.spectrogram {
             Spectrogram::Ready(of, image) if !same(of) => {
                 for tile in &image.tiles {
@@ -183,17 +186,17 @@ impl Timeline {
         }
     }
 
-    fn compute_spectrogram(&mut self, song: &Arc<Song>, cx: &mut Context<Self>) {
-        self.spectrogram = Spectrogram::Computing(song.clone());
-        let song = song.clone();
+    fn compute_spectrogram(&mut self, sound: &Arc<Sound>, cx: &mut Context<Self>) {
+        self.spectrogram = Spectrogram::Computing(sound.clone());
+        let sound = sound.clone();
         cx.spawn(async move |this, cx| {
-            let pcm = song.pcm.clone();
+            let pcm = sound.pcm.clone();
             let image = blocking(move || Ok(load_spectrogram(&pcm))).await;
             this.update(cx, |this, cx| {
-                if matches!(&this.spectrogram, Spectrogram::Computing(of) if Arc::ptr_eq(of, &song))
+                if matches!(&this.spectrogram, Spectrogram::Computing(of) if Arc::ptr_eq(of, &sound))
                     && let Ok(image) = image
                 {
-                    this.spectrogram = Spectrogram::Ready(song, Arc::new(image));
+                    this.spectrogram = Spectrogram::Ready(sound, Arc::new(image));
                     cx.notify();
                 }
             })
@@ -533,9 +536,21 @@ impl Timeline {
         })
     }
 
+    /// Switches between the whole song and one part of it.
+    fn part_toggle(&self, part: Mix, label: &'static str, tooltip: &'static str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let session = self.session.read(cx);
+        let on = session.part == part;
+        let waits = session.sync.is_some() && !on && session.voice(part, None).is_none();
+        toggle(label, label, on).tooltip(tooltip).disabled(waits).on_click(cx.listener(move |this, _, window, cx| {
+            let part = if on { Mix::Song } else { part };
+            this.workspace.update(cx, |w, cx| w.listen(part, window, cx)).ok();
+        }))
+    }
+
     fn tools(&self, view: TimelineView, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
         let spectrogram = view == TimelineView::Spectrogram;
+        let has_adlibs = self.session.read(cx).stems.adlibs.is_some();
         div()
             .absolute()
             .top(px(RULER + 6.0))
@@ -564,19 +579,22 @@ impl Timeline {
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_to(0.0, None, cx))),
             )
             .child(crate::ui::divider(cx))
+            .child(self.part_toggle(Mix::Vocals, "Vocals", "Hear and see only the vocals", cx))
+            .when(has_adlibs, |d| d.child(self.part_toggle(Mix::Adlibs, "Adlibs", "Hear and see only the adlibs", cx)))
+            .child(crate::ui::divider(cx))
             .child(
-                Button::new("spectrogram")
-                    .rounded_full()
-                    .map(|b| if spectrogram { b.primary() } else { b.ghost() })
-                    .selected(spectrogram)
-                    .toggled(spectrogram)
-                    .label("Spectrogram")
+                toggle("spectrogram", "Spectrogram", spectrogram)
                     .tooltip("Show the spectrogram instead of the waveform")
                     .on_click(move |_, window, cx| {
                         prefs::set_layout(window, cx, |l| l.view = if spectrogram { TimelineView::Waveform } else { TimelineView::Spectrogram });
                     }),
             )
     }
+}
+
+fn toggle(id: &'static str, label: &'static str, on: bool) -> Button {
+    let button = Button::new(id).rounded_full().label(label).selected(on).toggled(on);
+    if on { button.primary() } else { button.ghost() }
 }
 
 /// The times of the words on both sides of one, in its own lane.
@@ -589,9 +607,9 @@ fn neighbour_times(doc: &LyricsDoc, word: &WordRef) -> impl Iterator<Item = Seco
 impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = prefs::get(cx).layout;
-        let Some(song) = self.session.read(cx).song.clone() else { return div() };
+        let Some(sound) = self.session.read(cx).sound() else { return div() };
         if layout.view == TimelineView::Spectrogram && matches!(self.spectrogram, Spectrogram::None) {
-            self.compute_spectrogram(&song, cx);
+            self.compute_spectrogram(&sound, cx);
         }
         self.fit_area(cx);
         let session = self.session.read(cx);
@@ -630,7 +648,7 @@ impl Render for Timeline {
             shapes: self.shapes.clone(),
             palette: palette(cx),
             doc,
-            song,
+            sound,
             rows,
             view,
             now,

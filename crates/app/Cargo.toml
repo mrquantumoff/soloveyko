@@ -3,6 +3,7 @@ name = "soloveyko"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+default-run = "soloveyko"
 description = "Word-sync lyrics into Apple Music TTML with local AI alignment"
 
 [dependencies]

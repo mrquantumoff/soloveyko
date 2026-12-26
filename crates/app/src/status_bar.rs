@@ -90,7 +90,7 @@ impl Render for StatusBar {
             .child(word_stats(session))
             .children(sync)
             .child(div().flex_1())
-            .child(self.models.read(cx).label(cx))
+            .child(self.models.read(cx).label(session.stems.vocals.is_some(), cx))
             .child(audio)
     }
 }

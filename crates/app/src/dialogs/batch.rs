@@ -14,10 +14,11 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, ExternalPaths, FontWeight, SharedString, UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list};
-use soloveyko_core::batch::{DEFAULT_MAX_DEPTH, FileKind, atomic_write_text, base_name, expand_paths, kind_of, match_files, output_path};
+use soloveyko_core::batch::{DEFAULT_MAX_DEPTH, FileKind, atomic_write_text, base_name, expand_paths, kind_of, match_files, match_stems, output_path};
 use soloveyko_core::lyrics::ops::{align_lines_input, all_lines, lane_words};
 use soloveyko_core::lyrics::ttml::serialize_ttml;
 use soloveyko_core::lyrics::{Lane, LyricsDoc, parse_lyrics};
+use soloveyko_core::pipeline::Stems;
 use soloveyko_core::remote::Track;
 
 use super::{buttons, layout, note, spacer};
@@ -63,6 +64,8 @@ struct Song {
     /// The song behind a link.
     track: Option<Track>,
     lyrics: Lyrics,
+    /// Its own vocals and adlibs, found by name.
+    stems: Stems,
     status: Status,
 }
 
@@ -90,6 +93,18 @@ fn pairs(songs: &[Song], lyrics: &[PathBuf]) -> Vec<Pair> {
         Lyrics::Matched => matched.next().map_or((None, false), |m| (m.lyrics, m.guessed)),
     };
     songs.iter().map(pair).collect()
+}
+
+/// Takes the acapellas and adlib tracks out of the list and gives them to their songs.
+fn attach_stems(songs: &mut Vec<Song>, lyrics: &[PathBuf]) {
+    let files: Vec<_> = songs.iter().map(Song::file).collect();
+    let matched = match_stems(&files, lyrics);
+    songs.retain_mut(|song| {
+        let Some((_, stems)) = matched.iter().find(|(file, _)| *file == song.file()) else { return false };
+        song.stems.vocals = stems.vocals.clone().or(song.stems.vocals.take());
+        song.stems.adlibs = stems.adlibs.clone().or(song.stems.adlibs.take());
+        true
+    });
 }
 
 struct Links {
@@ -143,6 +158,7 @@ struct Job {
     language: String,
     aligner: String,
     separator: Option<String>,
+    stems: Stems,
     out_dir: Option<PathBuf>,
     overwrite: bool,
 }
@@ -174,6 +190,7 @@ fn sync_song(job: Job, cancel: &Cancel, progress: &mut dyn FnMut(&'static str, f
         audio: audio.clone(),
         aligner: job.aligner,
         separator: job.separator,
+        stems: job.stems,
         lines: align_lines_input(editor.doc(), None),
         range: None,
     };
@@ -247,6 +264,7 @@ impl Batch {
                     }
                 }
                 this.sort();
+                attach_stems(&mut this.songs, &this.lyrics);
                 cx.notify();
             })
             .ok();
@@ -256,7 +274,7 @@ impl Batch {
 
     fn add_song(&mut self, source: String, track: Option<Track>) {
         if !self.songs.iter().any(|s| s.source == source) {
-            self.songs.push(Song { source, track, lyrics: Lyrics::Matched, status: Status::Waiting });
+            self.songs.push(Song { source, track, lyrics: Lyrics::Matched, stems: Stems::default(), status: Status::Waiting });
         }
     }
 
@@ -334,9 +352,14 @@ impl Batch {
         .detach();
     }
 
+    /// Whether none of these songs needs its vocals separated.
+    fn own_vocals(&self, todo: &[usize]) -> bool {
+        !todo.is_empty() && todo.iter().all(|&i| self.songs[i].stems.vocals.is_some())
+    }
+
     /// Why the batch can't start, or None.
     fn blocker(&self, todo: &[usize], cx: &App) -> Option<String> {
-        self.models.read(cx).blocker(cx).or_else(|| {
+        self.models.read(cx).blocker(self.own_vocals(todo), cx).or_else(|| {
             let no_folder = self.out_dir.is_none() && todo.iter().any(|&i| self.songs[i].track.is_some());
             no_folder.then(|| "Choose a folder for the TTML of songs from links".into())
         })
@@ -364,6 +387,7 @@ impl Batch {
                 language: language.clone(),
                 aligner: aligner.clone(),
                 separator: separator.clone(),
+                stems: song.stems.clone(),
                 out_dir: self.out_dir.clone(),
                 overwrite: self.overwrite,
             })
@@ -420,8 +444,9 @@ impl Batch {
         cx.notify();
     }
 
-    fn open_result(&self, synced: Synced, window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace.update(cx, |workspace, cx| workspace.open_synced(synced.audio, synced.output, synced.doc, window, cx)).ok();
+    fn open_result(&self, index: usize, synced: Synced, window: &mut Window, cx: &mut Context<Self>) {
+        let stems = self.songs[index].stems.clone();
+        self.workspace.update(cx, |workspace, cx| workspace.open_synced(synced.audio, stems, synced.output, synced.doc, window, cx)).ok();
     }
 
     fn summary(&self) -> Option<String> {
@@ -450,7 +475,7 @@ impl Batch {
             .border_color(p.border_strong)
             .text_color(p.muted)
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(p.accent).bg(p.accent_soft))
-            .child(div().flex_1().child("Drop audio and lyrics files or folders here, or add song links. Files are paired by name."))
+            .child(div().flex_1().min_w_0().child("Drop audio, lyrics and stems here, or add song links. Files are paired by name, like Song.flac, Song.txt and Song (Acapella).wav."))
             .child(button("batch-folder", IconName::FolderOpen, "Add folder…").on_click(cx.listener(|this, _, _, cx| this.pick(true, cx))))
             .child(button("batch-files", IconName::Plus, "Add files…").on_click(cx.listener(|this, _, _, cx| this.pick(false, cx))))
             .child(
@@ -548,7 +573,7 @@ impl Batch {
                     .disabled(self.running)
                     .on_click({
                         let synced = synced.clone();
-                        cx.listener(move |this, _, window, cx| this.open_result(Synced::clone(&synced), window, cx))
+                        cx.listener(move |this, _, window, cx| this.open_result(index, Synced::clone(&synced), window, cx))
                     }),
             ),
             Status::Skipped(reason) => status.text_color(p.muted).child(div().truncate().child(format!("Skipped: {reason}"))),
@@ -562,9 +587,17 @@ impl Batch {
             }),
         };
         let source = song.source.clone();
+        let stems = match (&song.stems.vocals, &song.stems.adlibs) {
+            (None, None) => None,
+            (Some(_), None) => Some("+ vocals"),
+            (None, Some(_)) => Some("+ adlibs"),
+            (Some(_), Some(_)) => Some("+ vocals, adlibs"),
+        }
+        .map(|text| div().flex_none().text_color(p.muted).child(text));
         columns(
-            div().id(("batch-song", index)).truncate().child(name.clone()).tooltip({
-                let source = SharedString::from(source.clone());
+            div().id(("batch-song", index)).flex().gap(px(8.0)).child(div().truncate().child(name.clone())).children(stems).tooltip({
+                let paths = std::iter::once(source.clone()).chain(song.stems.paths().map(|p| p.display().to_string()));
+                let source = SharedString::from(paths.collect::<Vec<_>>().join("\n"));
                 move |window, cx| Tooltip::new(source.clone()).build(window, cx)
             }),
             picker,
@@ -607,7 +640,7 @@ impl Render for Batch {
         let blocker = self.blocker(&todo, cx);
         let paired: HashSet<_> = pairs.iter().filter_map(|(l, _)| l.as_ref()).collect();
         let unpaired: Vec<_> = self.lyrics.iter().filter(|l| !paired.contains(l)).map(|l| base_name(l)).collect();
-        let summary = blocker.clone().or_else(|| self.summary()).unwrap_or_else(|| self.models.read(cx).label(cx));
+        let summary = blocker.clone().or_else(|| self.summary()).unwrap_or_else(|| self.models.read(cx).label(self.own_vocals(&todo), cx));
         let count = self.songs.len();
         layout()
             .child(self.add_bar(cx))
@@ -709,7 +742,7 @@ mod tests {
     use super::*;
 
     fn song(source: &str, lyrics: Lyrics) -> Song {
-        Song { source: source.into(), track: None, lyrics, status: Status::Waiting }
+        Song { source: source.into(), track: None, lyrics, stems: Stems::default(), status: Status::Waiting }
     }
 
     #[test]
@@ -720,6 +753,18 @@ mod tests {
         let picked = [song("/a/Alpha.mp3", Lyrics::Matched), song("/a/Gamma.mp3", Lyrics::Picked(Some(lyrics[0].clone())))];
         assert_ne!(pairs(&picked, &lyrics)[0].0, Some(lyrics[0].clone()));
         assert_eq!(pairs(&picked, &lyrics)[1], (Some(lyrics[0].clone()), false));
+    }
+
+    #[test]
+    fn stems_added_later_join_their_song() {
+        let mut songs = vec![song("/a/Alpha.mp3", Lyrics::Matched)];
+        for (file, count) in [("/a/Alpha (Acapella).wav", 1), ("/a/Alpha (Adlibs).wav", 1), ("/a/Beta (Adlibs).wav", 2)] {
+            songs.push(song(file, Lyrics::Matched));
+            attach_stems(&mut songs, &[]);
+            assert_eq!(songs.len(), count);
+        }
+        let stems = Stems { vocals: Some("/a/Alpha (Acapella).wav".into()), adlibs: Some("/a/Alpha (Adlibs).wav".into()) };
+        assert_eq!(songs[0].stems, stems);
     }
 
     #[test]

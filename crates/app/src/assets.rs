@@ -6,7 +6,7 @@ use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::{AssetSource, Result, SharedString};
 
 icon_assets!(ExtraIcons, [
-    AudioLines, Captions, Download, FileMusic, FileOutput, Link, ListMusic, Merge, Music, Pencil, Pointer, Save,
+    AudioLines, Captions, Download, FileMusic, FileOutput, Link, ListMusic, Merge, MicVocal, Music, Pencil, Pointer, Save,
     SeparatorHorizontal, Sparkles, Split, Trash, Upload, ZoomIn, ZoomOut,
 ]);
 

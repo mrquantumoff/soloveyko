@@ -96,20 +96,23 @@ impl Models {
         cx.notify();
     }
 
-    /// Why a sync can't start with the chosen models, or None.
-    pub fn blocker(&self, cx: &App) -> Option<String> {
+    /// Why a sync can't start with the chosen models, or None. Songs with `own_vocals` need no separator.
+    pub fn blocker(&self, own_vocals: bool, cx: &App) -> Option<String> {
         if self.system.is_none() {
             return Some("Checking which models are installed…".into());
         }
         if !self.aligner(cx).is_some_and(|e| e.installed) {
             return Some("Download an aligner model first".into());
         }
-        let missing = self.separator(cx).filter(|e| !e.installed)?;
+        let missing = self.separator(cx).filter(|e| !e.installed && !own_vocals)?;
         Some(format!("Download {} or choose no separation", missing.model.name))
     }
 
-    pub fn label(&self, cx: &App) -> String {
+    pub fn label(&self, own_vocals: bool, cx: &App) -> String {
         let aligner = self.aligner(cx).map_or("No aligner", |e| e.model.name);
+        if own_vocals {
+            return format!("{aligner} + your vocals");
+        }
         self.separator(cx).map_or(aligner.to_string(), |s| format!("{aligner} + {}", s.model.name))
     }
 

@@ -11,7 +11,7 @@ use soloveyko_core::lyrics::ops::{all_lines, lane_words, overlapping};
 use soloveyko_core::lyrics::{Lane, LyricsDoc, Seconds, WordRef};
 
 use super::map::{Area, Shapes, View, line_span, tick_label, tick_step};
-use crate::backend::{PEAKS_PER_SECOND, Song, SpectrogramImage};
+use crate::backend::{PEAKS_PER_SECOND, Sound, SpectrogramImage};
 use crate::layout::{LANE_GAP, LaneRows, RULER, WAVE_TOP};
 use crate::theme::{FONT, Palette};
 use crate::ui::even_digits;
@@ -19,7 +19,7 @@ use crate::ui::even_digits;
 /// Everything one frame shows.
 pub struct Scene {
     pub doc: Arc<LyricsDoc>,
-    pub song: Arc<Song>,
+    pub sound: Arc<Sound>,
     /// Drawn in place of the waveform.
     pub spectrogram: Option<Arc<SpectrogramImage>>,
     pub shapes: std::rc::Rc<Shapes>,
@@ -116,7 +116,7 @@ impl Scene {
             return;
         }
         let (middle, reach) = ((top + bottom) / 2.0, (bottom - top) / 2.0);
-        let peaks = &self.song.peaks;
+        let peaks = &self.sound.peaks;
         let per_second = f64::from(PEAKS_PER_SECOND);
         for x in 0..view.width as usize {
             let t = view.time(x as f32);

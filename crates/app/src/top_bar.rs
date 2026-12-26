@@ -134,8 +134,8 @@ impl Render for TopBar {
         let p = palette(cx);
         let width = window.viewport_size().width;
         let shown = |need: Need| match need {
-            Need::Minor => width >= px(1500.0),
-            Need::Main => width >= px(1130.0),
+            Need::Minor => width >= px(1600.0),
+            Need::Main => width >= px(1240.0),
         };
         let button = |id: &'static str, icon: IconName, label: &'static str, need: Need, tooltip: &'static str| {
             let button = Button::new(id).ghost().icon(icon).tooltip(tooltip).accessibility_label(label);
@@ -182,6 +182,10 @@ impl Render for TopBar {
             .child(
                 button("open-link", IconName::Download, "Open link…", Need::Main, "Download a song from a Spotify track link or any link yt-dlp reads")
                     .on_click(self.act(|w, window, cx| w.open_link(None, window, cx))),
+            )
+            .child(
+                button("stems", IconName::MicVocal, "Stems…", Need::Main, "Add the song's own acapella or adlib track")
+                    .on_click(self.act(|w, window, cx| w.edit_stems(window, cx))),
             )
             .child(
                 button("import", IconName::Captions, "Import lyrics", Need::Main, "Paste or open plain lyrics, LRC or TTML")

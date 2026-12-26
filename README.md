@@ -19,6 +19,7 @@ Words the model was unsure of are flagged on the timeline.
 - **Snapping.** Words snap to their neighbours and the playhead, not to where the drag started. Hold Shift to turn snapping off.
 - **Overlaps.** Lines that overlap, such as a second singer starting before the first finishes, split their rows in two and light up together in the preview.
 - **Playback.** Click the ruler or empty timeline to seek. Clicking empty timeline also clears the selection, unless you hold Shift or Ctrl. For fast passages, pick a slower speed or a lower volume next to the clock. **Spectrogram** swaps the waveform for a spectrogram, which shows where each syllable starts.
+- **Vocals only.** **Vocals** above the waveform plays and draws only the voices, from where the song was. The app separates them with the chosen separator the first time, or uses your own acapella. **Adlibs** does the same for an adlib track you added.
 - **Layout.** Drag the borders between panels to resize them. In the timeline, the line under the waveform sizes the main lane, the line under the main lane sizes the gap, and the line above the adlib lane sizes that lane. Double-click a border or line to reset it.
 - **Song info** sets the title, artists, album, ISRC, songwriters and singer names written into the TTML.
 
@@ -31,9 +32,18 @@ Everything works from the keyboard, and Tab reaches every control.
 - On a panel border or lane line, the arrow keys resize it.
 - Enter on a line in the preview jumps to it. Escape closes the Models panel.
 
+## Your own stems
+
+If you have the song's voices on their own, add them under **Stems…**. Both are optional.
+
+- **Vocals**, the acapella, is used instead of separating the vocals from the song, so no separator model is needed.
+- **Adlibs**, a track of only the adlibs, is where the `(parentheses)` in the lyrics are timed.
+
+Both files must start when the song does. The app shows a notice when their length differs from the song's by more than a second.
+
 ## Batch sync
 
-**Batch…** syncs many songs in one go. Add an audio folder and a lyrics folder, pick several files, or drop files and folders on the window. The app pairs files by name and ignores video ids, "(Official Video)" tags, track numbers, accents and case. Pairs found by similar names get a **?**, and you can change any pair. Songs sync one after another with the models picked in the Models panel. Each TTML goes next to its audio file or into a folder you choose. Existing TTML files are skipped unless you tick **Overwrite**. You can stop the queue at any time, and **Open** loads a finished song into the editor.
+**Batch…** syncs many songs in one go. Add an audio folder and a lyrics folder, pick several files, or drop files and folders on the window. The app pairs files by name and ignores video ids, "(Official Video)" tags, track numbers, accents and case. Pairs found by similar names get a **?**, and you can change any pair. Songs sync one after another with the models picked in the Models panel. Each TTML goes next to its audio file or into a folder you choose. Existing TTML files are skipped unless you tick **Overwrite**. Acapellas and adlib tracks named after their song, such as `Song (Acapella).wav` and `Song (Adlibs).wav`, are used as its stems. You can stop the queue at any time, and **Open** loads a finished song into the editor.
 
 Dropping one audio or lyrics file on the window opens it in the editor.
 
@@ -60,6 +70,7 @@ soloveyko models download --recommended                 # download default align
 soloveyko match ~/Music/album --json                    # preview audio/lyrics pairings and guesses
 soloveyko batch ~/Music/album --jsonl                   # batch-sync folders (streams NDJSON events)
 soloveyko sync song.mp3 --lyrics song.txt --transcript  # sync one file and print what the model heard
+soloveyko sync song.mp3 --lyrics song.txt --vocals acapella.wav --adlibs adlibs.wav  # with your own stems
 soloveyko inspect song.ttml --words --json              # word timings, metadata, and overlap checks
 soloveyko realign song.mp3 song.ttml --lines L3,L4      # re-align specific lines in place
 soloveyko edit song.ttml --title "Track" --offset -0.1  # edit metadata, timings, or apply JSON patches
@@ -68,11 +79,11 @@ soloveyko transcribe song.mp3 --json                    # greedy CTC transcript 
 soloveyko open song.mp3 song.ttml                       # open synced files in the desktop editor
 ```
 
-`batch` also takes `--pair AUDIO=LYRICS`, `--out-dir`, `--overwrite`, `--skip-guessed`, `--dry-run` and `--manifest file.json`. A manifest is an array of `{ audio, lyrics, output, language, info, songwriters }`, or an object with `pairs`, `outDir`, `overwrite`, `skipGuessed`, `failFast`, `dryRun`, `alignerId` and `separatorId`.
+`batch` also takes `--pair AUDIO=LYRICS`, `--out-dir`, `--overwrite`, `--skip-guessed`, `--dry-run` and `--manifest file.json`. A manifest is an array of `{ audio, lyrics, vocals, adlibs, output, language, info, songwriters }`, or an object with `pairs`, `outDir`, `overwrite`, `skipGuessed`, `failFast`, `dryRun`, `alignerId` and `separatorId`.
 
 ### MCP server
 
-`soloveyko mcp` (or `soloveyko-cli mcp`) runs the server over stdio. It offers these tools: `system_info`, `list_models`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio` and `convert_lyrics`. It also offers the resources `soloveyko://system`, `soloveyko://models` and `soloveyko://cache`, plus workflow prompts. The server keeps models loaded between calls. It also keeps the last song's acoustic emissions, so follow-up `transcribe_audio` and `realign_lines` calls skip the neural network.
+`soloveyko mcp` (or `soloveyko-cli mcp`) runs the server over stdio. It offers these tools: `system_info`, `list_models`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio` and `convert_lyrics`. It also offers the resources `soloveyko://system`, `soloveyko://models` and `soloveyko://cache`, plus workflow prompts. Agents can pass `vocals` and `adlibs` files to `sync_song`, `realign_lines` and the pairs of `batch_sync`, and `vocals` to `transcribe_audio`. The server keeps models loaded between calls. It also keeps the last song's acoustic emissions, so follow-up `transcribe_audio` and `realign_lines` calls skip the neural network.
 
 In the desktop app, **Settings** adds the server to Claude Code, Claude Desktop and Codex. Turn on auto-enable to add it to every detected client and keep its path current at each start. The same works from the terminal:
 

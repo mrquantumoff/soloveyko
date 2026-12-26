@@ -16,10 +16,11 @@ use soloveyko_core::batch::{FileKind, atomic_write_text, base_name, kind_of};
 use soloveyko_core::lyrics::ops::new_doc;
 use soloveyko_core::lyrics::ttml::{parse_ttml, serialize_ttml};
 use soloveyko_core::lyrics::{LyricsDoc, parse_lyrics};
+use soloveyko_core::pipeline::Stems;
 use soloveyko_core::remote::Track;
 
 use crate::backend::{self, blocking};
-use crate::dialogs::{batch, import, link, settings, song_info};
+use crate::dialogs::{batch, import, link, settings, song_info, stems};
 use crate::editor::Edge;
 use crate::files;
 use crate::karaoke::Karaoke;
@@ -30,7 +31,7 @@ use crate::models::Models;
 use crate::models_panel::ModelsPanel;
 use crate::prefs;
 use crate::remote::{self, RemoteAudio};
-use crate::session::{Notice, Session};
+use crate::session::{Notice, Mix, Session};
 use crate::status_bar::StatusBar;
 use crate::theme::{self, palette};
 use crate::timeline::Timeline;
@@ -117,7 +118,7 @@ impl Workspace {
             lyrics: cx.new(|cx| LyricsList::new(session.clone(), window, cx)),
             karaoke: cx.new(|cx| Karaoke::new(session.clone(), cx)),
             transport: cx.new(|cx| Transport::new(this.clone(), session.clone(), window, cx)),
-            timeline: cx.new(|cx| Timeline::new(session.clone(), window, cx)),
+            timeline: cx.new(|cx| Timeline::new(this.clone(), session.clone(), window, cx)),
             status_bar: cx.new(|cx| StatusBar::new(session.clone(), models.clone(), cx)),
             update: cx.new(|cx| UpdateNotice::new(this.clone(), cx)),
             batch: cx.new(|cx| batch::Batch::new(this, session.clone(), models.clone(), cx)),
@@ -239,7 +240,7 @@ impl Workspace {
     }
 
     /// Opens a song a batch synced: its lyrics, and the file or exact upload they were timed against.
-    pub fn open_synced(&mut self, audio: String, ttml: PathBuf, doc: LyricsDoc, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_synced(&mut self, audio: String, stems: Stems, ttml: PathBuf, doc: LyricsDoc, window: &mut Window, cx: &mut Context<Self>) {
         self.when_discardable(window, cx, move |this, window, cx| {
             window.close_all_dialogs(cx);
             this.batch.update(cx, |batch, _| batch.open = false);
@@ -250,8 +251,14 @@ impl Workspace {
             // The audio goes first, so the previous song's title isn't written into these lyrics.
             let opened = this.open_song(audio.into(), None, cx);
             cx.spawn(async move |this, cx| {
-                opened.await;
-                this.update(cx, |this, cx| this.open_doc(doc, Some(ttml), cx)).ok();
+                let opened = opened.await;
+                this.update(cx, |this, cx| {
+                    if opened {
+                        this.session.update(cx, |s, _| s.stems = stems);
+                    }
+                    this.open_doc(doc, Some(ttml), cx);
+                })
+                .ok();
             })
             .detach();
         });
@@ -367,6 +374,29 @@ impl Workspace {
         }
     }
 
+    pub fn edit_stems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        stems::open(self.session.clone(), window, cx);
+    }
+
+    /// Plays and draws the whole song, or only its voices.
+    pub fn listen(&mut self, part: Mix, window: &mut Window, cx: &mut Context<Self>) {
+        let separator = self.models.read(cx).separator(cx).map(|e| (e.model, e.installed));
+        if part == Mix::Vocals && self.session.read(cx).stems.vocals.is_none() {
+            let blocker = match separator {
+                None => Some("Choose a vocal separator first, or add the song's own vocals under Stems".to_string()),
+                Some((model, false)) => Some(format!("Download {} first, or add the song's own vocals under Stems", model.name)),
+                Some(_) => None,
+            };
+            if let Some(blocker) = blocker {
+                if !window.has_active_sheet(cx) {
+                    self.toggle_models(window, cx);
+                }
+                return self.notice(blocker, cx);
+            }
+        }
+        self.session.update(cx, |s, cx| s.listen(part, separator.map(|(m, _)| m.id.into()), cx));
+    }
+
     /// Why the song can't be synced yet, or None.
     pub fn sync_blocker(session: &Session, models: &Models, cx: &App) -> Option<String> {
         if session.song.is_none() {
@@ -374,7 +404,7 @@ impl Workspace {
         } else if !session.has_lyrics() {
             Some("Import the lyrics first".into())
         } else {
-            models.blocker(cx)
+            models.blocker(session.stems.vocals.is_some(), cx)
         }
     }
 

@@ -172,7 +172,7 @@ pub fn sync_lines_with(
         } else {
             let mut background = vec![None; line.background.len()];
             let start = words.iter().flatten().map(|w| w.start).next();
-            let end = words.iter().flatten().map(|w| w.end).last();
+            let end = words.iter().flatten().map(|w| w.end).next_back();
             if let (false, Some(s), Some(e)) = (line.background.is_empty(), start, end) {
                 let lead_in = if line.background_first { 1.0 } else { bg_opts.lead_in };
                 let window = ((s - lead_in).max(from), (e + 3.0).min(to));

@@ -5,6 +5,7 @@ pub mod import;
 pub mod link;
 pub mod settings;
 pub mod song_info;
+pub mod stems;
 
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;

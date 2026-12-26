@@ -52,8 +52,7 @@ impl Audio {
         let n_ch = self.channels.len();
         let mut resampler =
             Fft::<f32>::new(self.sample_rate as usize, rate as usize, 4096, 1, n_ch, FixedSync::Input)?;
-        let out_len = (frames as f64 * rate as f64 / self.sample_rate as f64).ceil() as usize;
-        let mut out = vec![vec![0f32; out_len + 8192]; n_ch];
+        let mut out = vec![vec![0f32; resampler.process_all_needed_output_len(frames)]; n_ch];
         let input = SequentialSliceOfVecs::new(&self.channels, n_ch, frames)?;
         let cap = out[0].len();
         let mut output = SequentialSliceOfVecs::new_mut(&mut out, n_ch, cap)?;

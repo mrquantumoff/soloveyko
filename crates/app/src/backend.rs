@@ -11,9 +11,9 @@ use futures::channel::{mpsc, oneshot};
 use gpui_kit::RenderImage;
 use image::{Frame, ImageBuffer, Rgba};
 use soloveyko_core::audio::{self, Audio};
-use soloveyko_core::pipeline::{Pipeline, Request, Stage};
+use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::spectrogram::{self, BINS};
-use soloveyko_core::sync::{self, LineText, LineTimes};
+use soloveyko_core::sync::{LineText, LineTimes};
 use soloveyko_core::system::{self, SystemInfo};
 
 use crate::player::{self, Pcm};
@@ -91,21 +91,62 @@ impl Engine {
 
 pub const PEAKS_PER_SECOND: u32 = 100;
 
-/// A decoded song, ready to play and draw.
-pub struct Song {
-    pub path: PathBuf,
-    pub duration: f64,
+/// Audio ready to play and draw.
+pub struct Sound {
     pub peaks: Vec<f32>,
     pub pcm: Arc<Pcm>,
 }
 
+impl Sound {
+    fn new(audio: &Audio) -> Self {
+        Sound { peaks: peaks(audio), pcm: Arc::new(player::pcm(audio)) }
+    }
+}
+
+/// A decoded song.
+pub struct Song {
+    pub path: PathBuf,
+    pub duration: f64,
+    pub sound: Arc<Sound>,
+}
+
 pub fn load_song(path: PathBuf) -> Result<Song> {
-    let song = |audio: &Audio, path| Song { path, duration: audio.duration(), peaks: peaks(audio), pcm: Arc::new(player::pcm(audio)) };
+    let song = |audio: &Audio, path| Song { path, duration: audio.duration(), sound: Arc::new(Sound::new(audio)) };
     // Decoding through the pipeline keeps the audio for the sync that usually follows. A running sync
     // holds the pipeline, and opening a song shouldn't wait for it.
     match PIPELINE.try_lock() {
         Ok(guard) => Ok(song(Engine::from(guard)?.pipeline().decode(&path)?, path)),
         Err(_) => Ok(song(&audio::decode(&path)?, path)),
+    }
+}
+
+/// Where the voices of a song come from when they are played on their own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VoiceSource {
+    /// Separated from the song with this model.
+    Separated(String),
+    Stem(PathBuf),
+}
+
+/// The voices of `song`, as long as the song itself and at its sample rate.
+pub fn load_voice(song: &Song, source: &VoiceSource, cancel: &Cancel, progress: &mut dyn FnMut(Stage, f32)) -> Result<(Sound, Vec<String>)> {
+    let fit = |audio: &Audio| -> Result<Sound> {
+        let mix = &song.sound.pcm;
+        let mut audio = audio.to_stereo().resampled(mix.sample_rate)?;
+        audio.channels.iter_mut().for_each(|c| c.resize(mix.frames.len(), 0.0));
+        Ok(Sound::new(&audio))
+    };
+    match source {
+        VoiceSource::Stem(path) => {
+            progress(Stage::Decoding, 0.0);
+            Ok((fit(&audio::decode(path)?)?, Vec::new()))
+        }
+        VoiceSource::Separated(separator) => {
+            let mut engine = Engine::lock()?;
+            let pipeline = engine.pipeline();
+            let sound = fit(pipeline.vocals(&song.path, separator, cancel.flag(), progress)?)?;
+            Ok((sound, pipeline.take_notices()))
+        }
     }
 }
 
@@ -169,6 +210,7 @@ pub struct AlignJob {
     pub audio: PathBuf,
     pub aligner: String,
     pub separator: Option<String>,
+    pub stems: Stems,
     pub lines: Vec<(String, LineText)>,
     /// Only this part of the song, in seconds.
     pub range: Option<(f64, f64)>,
@@ -183,13 +225,12 @@ pub struct Aligned {
 pub fn align(job: AlignJob, cancel: &Cancel, progress: &mut dyn FnMut(Stage, f32)) -> Result<Aligned> {
     let mut engine = Engine::lock()?;
     let pipeline = engine.pipeline();
-    let request = Request { audio: job.audio, aligner: job.aligner, separator: job.separator };
+    let request = Request { audio: job.audio, aligner: job.aligner, separator: job.separator, stems: job.stems };
     pipeline.emissions(&request, cancel.flag(), progress)?;
     let notices = pipeline.take_notices();
     progress(Stage::Aligning, 0.0);
-    let emissions = pipeline.cached().expect("emissions were just computed");
     let (ids, texts): (Vec<String>, Vec<LineText>) = job.lines.into_iter().unzip();
-    let times = sync::sync_lines(emissions, &|w| pipeline.tokenize(w), &texts, job.range, &mut |p| progress(Stage::Aligning, p))?;
+    let times = pipeline.align(&texts, job.range, &mut |p| progress(Stage::Aligning, p))?;
     Ok(Aligned { lines: ids.into_iter().zip(times).collect(), notices })
 }
 
@@ -224,6 +265,24 @@ mod tests {
         let peaks = peaks(&audio);
         assert_eq!(peaks.len(), 10);
         assert_eq!((peaks[2], peaks[0]), (1.0, 0.2));
+    }
+
+    #[test]
+    fn a_stem_is_fitted_to_its_song() {
+        let song = Audio { sample_rate: 48_000, channels: vec![vec![0.5; 48_000 * 2]; 2] };
+        let song = Song { path: "song.wav".into(), duration: 2.0, sound: Arc::new(Sound::new(&song)) };
+        // One second of 16-bit mono at 8 kHz.
+        let path = std::env::temp_dir().join(format!("soloveyko-stem-{}.wav", std::process::id()));
+        let (rate, bytes) = (8_000u32, 16_000u32);
+        let mut wav = [b"RIFF".as_slice(), &(36 + bytes).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &1u16.to_le_bytes()].concat();
+        wav.extend([&rate.to_le_bytes()[..], &(rate * 2).to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &bytes.to_le_bytes()].concat());
+        wav.extend(std::iter::repeat_n(8_000i16.to_le_bytes(), rate as usize).flatten());
+        std::fs::write(&path, wav).unwrap();
+        let stem = load_voice(&song, &VoiceSource::Stem(path.clone()), &Cancel::default(), &mut |_, _| {});
+        std::fs::remove_file(path).unwrap();
+        let pcm = stem.unwrap().0.pcm;
+        assert_eq!((pcm.sample_rate, pcm.frames.len()), (48_000, 96_000));
+        assert!(pcm.frames[24_000][1] > 7_000 && pcm.frames[90_000] == [0, 0]);
     }
 
     #[test]

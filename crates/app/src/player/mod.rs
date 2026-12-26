@@ -109,6 +109,21 @@ impl Player {
         state.hold(0.0);
     }
 
+    /// Goes on with another version of the song, from the same moment.
+    pub fn swap(&self, pcm: Arc<Pcm>) {
+        let mut state = lock(&self.state);
+        let time = state.time_at(Instant::now());
+        let mut song = Reader::new(pcm);
+        song.seek(time);
+        state.song = Some(song);
+        state.hold(time);
+        if state.playing {
+            // The stream is opened again if it runs at another rate.
+            drop(state);
+            self.commands.send(Command::Play).ok();
+        }
+    }
+
     pub fn time(&self) -> f64 {
         lock(&self.state).time_at(Instant::now())
     }
@@ -285,7 +300,8 @@ impl Output {
 
     fn build<T: SizedSample + FromSample<f32>>(&self, device: &cpal::Device, config: StreamConfig) -> Result<cpal::Stream> {
         let channels = usize::from(config.channels);
-        let ramp = 1.0 / (RAMP * config.sample_rate as f32);
+        let rate = config.sample_rate;
+        let ramp = 1.0 / (RAMP * rate as f32);
         let (state, events, commands) = (self.state.clone(), self.events.clone(), self.commands.clone());
         let on_error = move |e: cpal::Error| match e.kind() {
             ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged => {}
@@ -298,7 +314,12 @@ impl Output {
             move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
                 let stamp = info.timestamp();
                 let latency = stamp.playback.duration_since(stamp.callback);
-                if fill(&mut lock(&state), out, channels, ramp, Instant::now() + latency) {
+                let mut state = lock(&state);
+                if state.song.as_ref().is_some_and(|s| s.pcm().sample_rate != rate) {
+                    // Another song took over; its own stream is about to open.
+                    return out.fill(T::from_sample(0.0));
+                }
+                if fill(&mut state, out, channels, ramp, Instant::now() + latency) {
                     events.unbounded_send(PlayerEvent::Ended).ok();
                 }
             },
@@ -378,6 +399,17 @@ mod tests {
         fill(&mut s, &mut [0.0f32; 40], 2, 1.0, start + Duration::from_millis(100));
         assert_eq!(s.time_at(start + Duration::from_millis(50)), 5.0);
         assert!((s.time_at(start + Duration::from_millis(200)) - 5.1).abs() < 0.001);
+    }
+
+    #[test]
+    fn swapping_versions_keeps_the_place() {
+        let (player, _events) = Player::new(1.0);
+        let version = |level| Arc::new(Pcm { sample_rate: 1000, frames: vec![[level; 2]; 5000] });
+        player.load(version(1));
+        player.seek(3.0);
+        player.swap(version(2));
+        assert_eq!((player.time(), player.playing()), (3.0, false));
+        assert_eq!(lock(&player.state).song.as_ref().unwrap().pcm().frames[0], [2, 2]);
     }
 
     #[test]
