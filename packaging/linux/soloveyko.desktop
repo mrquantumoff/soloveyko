@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Soloveyko
+Comment=Word-synced Apple Music lyrics with local AI
+Exec=soloveyko
+Icon=soloveyko
+Terminal=false
+Categories=AudioVideo;Audio;AudioVideoEditing;
+Keywords=lyrics;karaoke;TTML;LRC;
+StartupWMClass=soloveyko

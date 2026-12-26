@@ -5,7 +5,7 @@ mod give_way;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use soloveyko_core::aligner::WordTime;

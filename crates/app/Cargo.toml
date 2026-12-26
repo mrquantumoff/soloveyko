@@ -23,6 +23,9 @@ soloveyko-core = { path = "../core" }
 unicode-segmentation = "1"
 ureq = "3"
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
 [features]
 webgpu = ["soloveyko-core/webgpu", "soloveyko-cli/webgpu"]
 directml = ["soloveyko-core/directml", "soloveyko-cli/directml"]
@@ -30,3 +33,21 @@ coreml = ["soloveyko-core/coreml", "soloveyko-cli/coreml"]
 cuda = ["soloveyko-core/cuda", "soloveyko-cli/cuda"]
 # Lets a script click, type and take screenshots: see tools/drive/drive.sh.
 driver = ["gpui-kit/driver"]
+
+# tools/release/package.py adds the version and the files, which depend on the GPU backend.
+[package.metadata.generate-rpm]
+summary = "Word-synced Apple Music lyrics with local AI"
+release = "1"
+# A scan would ask for the libraries the package carries.
+auto-req = "no"
+
+[package.metadata.generate-rpm.requires]
+"libasound.so.2()(64bit)" = "*"
+"libxcb.so.1()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"
+xkeyboard-config = "*"
+
+[package.metadata.generate-rpm.recommends]
+vulkan-loader = "*"
+xdg-desktop-portal = "*"

@@ -25,7 +25,7 @@ serde_json = "1"
 
 # GPU backends. ONNX Runtime's prebuilt binaries come in fixed combinations, so a build picks one set:
 # webgpu (Linux), directml (Windows), coreml (macOS), or cuda (NVIDIA; on Windows it combines with directml).
-# The app's tauri.<platform>.conf.json selects the default per platform.
+# tools/release/package.py builds the installers of each set.
 [features]
 webgpu = ["ort/webgpu"]
 directml = ["ort/directml"]

@@ -1,4 +1,4 @@
-"""Builds the Tauri `latest.json` for a release from its signed installer assets.
+"""Builds the updater's `latest.json` for a release from its signed installer assets.
 
 Each build flavor gets its own variant key, `{os}-{arch}-{flavor}{bundle}` (for example
 `linux-x86_64-cudadeb`), matching the `?variant=` the app sends to the Quadrant updates API.

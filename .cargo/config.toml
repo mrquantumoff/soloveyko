@@ -1,13 +1,17 @@
+# Where the Linux packages put the libraries the app carries. An rpath rather than a runpath, so that it also
+# covers what those libraries load themselves.
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "link-args=-Wl,-rpath,$ORIGIN:$ORIGIN/../lib/soloveyko"]
+rustflags = ["-C", "link-args=-Wl,--disable-new-dtags,-rpath,$ORIGIN:$ORIGIN/../lib/soloveyko"]
 
 [target.aarch64-unknown-linux-gnu]
-rustflags = ["-C", "link-args=-Wl,-rpath,$ORIGIN:$ORIGIN/../lib/soloveyko"]
+rustflags = ["-C", "link-args=-Wl,--disable-new-dtags,-rpath,$ORIGIN:$ORIGIN/../lib/soloveyko"]
 
-# Plain cargo builds pick the GPU backend explicitly (the app gets it from tauri.<platform>.conf.json):
+# Every build picks its GPU backend explicitly:
+#   cargo app               run the app with WebGPU (Linux)
 #   cargo eval-build        WebGPU (Linux)
 #   cargo eval-build-cuda   CUDA (NVIDIA, needs CUDA 13 and cuDNN 9)
 [alias]
+app = "run -p soloveyko --features webgpu"
 eval-build = "build --release -p soloveyko-core --features webgpu"
 eval-build-cuda = "build --release -p soloveyko-core --features cuda"
 cli-build = "build --release -p soloveyko-cli --features webgpu"
