@@ -12,10 +12,14 @@ A desktop app that turns plain lyrics into word-synced Apple Music TTML. The ali
 
 ## Install
 
-On Arch Linux and distributions based on it, Soloveyko is in the `[qdrnt]` repository that [qdrnt](https://github.com/mrquantumoff/qdrnt-linux) sets up. With the repository enabled:
+On Arch Linux and distributions based on it, Soloveyko is in the `[qdrnt]` repository that [qdrnt](https://github.com/mrquantumoff/qdrnt-linux) sets up. With the repository enabled, install one of these packages:
+
+- `soloveyko-gpu` runs on any GPU with Vulkan.
+- `soloveyko-cuda` runs on NVIDIA GPUs with CUDA, about twice as fast, and needs the large `cuda` package.
+- `soloveyko-cpu` uses only the processor.
 
 ```sh
-sudo pacman -Syu soloveyko
+sudo pacman -Syu soloveyko-gpu
 ```
 
 Installers for Windows and other Linux distributions are on the [releases page](https://github.com/mrquantumoff/soloveyko/releases).
@@ -195,7 +199,7 @@ tools/drive/drive.sh stop
 
 ### Status
 
-The Linux WebGPU and CUDA builds are tested in the real app and from the command line. The Windows app has been type-checked but not run, and its setup has not been built yet. The macOS build has not been compiled or run since the app moved to GPUI.
+The Linux WebGPU and CUDA builds are tested in the real app and from the command line. The Windows app and its setup are built and unit-tested in CI but have not been run. The macOS build has not been compiled or run since the app moved to GPUI.
 
 ## Evaluation tools
 
