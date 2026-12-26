@@ -12,6 +12,7 @@ cpal = "0.18"
 dirs = "6"
 futures = "0.3"
 gpui-kit = "1.1.0"
+image = { version = "0.25", default-features = false }
 minisign-verify = "0.2"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 semver = "1"
