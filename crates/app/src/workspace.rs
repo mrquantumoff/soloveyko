@@ -9,7 +9,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent, StyleRefinement, Task, Window, div, px,
+    App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent, StyleRefinement, Subscription, Task, Window, div, px,
     relative,
 };
 use soloveyko_core::batch::{FileKind, atomic_write_text, base_name, kind_of};
@@ -76,6 +76,7 @@ pub struct Workspace {
     /// The focused control was reached with the Tab key, so Space belongs to it. After a click, Space plays.
     keyboard_focus: bool,
     title: String,
+    _tab: Subscription,
 }
 
 impl Workspace {
@@ -101,7 +102,17 @@ impl Workspace {
             this.register_mcp(cx);
         });
 
+        // The Tab key binding moves focus before any key listener runs, so listen ahead of it.
+        let tab = {
+            let this = this.clone();
+            cx.intercept_keystrokes(move |event, _, cx| {
+                if event.keystroke.key == "tab" {
+                    this.update(cx, |w, _| w.keyboard_focus = true).ok();
+                }
+            })
+        };
         Workspace {
+            _tab: tab,
             top_bar: cx.new(|cx| TopBar::new(this.clone(), session.clone(), models.clone(), window, cx)),
             lyrics: cx.new(|cx| LyricsList::new(session.clone(), window, cx)),
             karaoke: cx.new(|cx| Karaoke::new(session.clone(), cx)),
@@ -386,12 +397,20 @@ impl Workspace {
         self.session.read(cx).editor.tap().is_some()
     }
 
-    /// While tapping, Space and J mark words whatever has focus.
-    fn tap_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "tab" {
-            self.keyboard_focus = true;
+    /// Keys that count whatever has focus: Space and J while tapping, and Space to play. A button that was
+    /// clicked still has focus, and must not take Space as a second click.
+    fn capture_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_focused_input(cx) || event.keystroke.modifiers.modified() {
+            return;
         }
-        if !self.tapping(cx) || window.has_focused_input(cx) || event.keystroke.modifiers.modified() {
+        if !self.tapping(cx) {
+            let focus_owns_space = self.keyboard_focus && !self.focus.is_focused(window);
+            if event.keystroke.key == "space" && !focus_owns_space {
+                if !event.is_held {
+                    self.session.update(cx, |s, cx| s.toggle_play(cx));
+                }
+                cx.stop_propagation();
+            }
             return;
         }
         match event.keystroke.key.as_str() {
@@ -424,13 +443,7 @@ impl Workspace {
         if window.has_focused_input(cx) || modifiers.control || modifiers.platform {
             return;
         }
-        let focus_owns_space = self.keyboard_focus && !self.focus.is_focused(window);
         self.session.update(cx, |s, cx| match event.keystroke.key.as_str() {
-            "space" if !focus_owns_space => {
-                if !event.is_held {
-                    s.toggle_play(cx);
-                }
-            }
             key @ ("left" | "right") => {
                 let step = if modifiers.shift { 0.1 } else { 0.01 };
                 let edge = if modifiers.alt { Edge::End } else { Edge::Begin };
@@ -563,7 +576,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.session.update(cx, |s, cx| s.edit(cx, |e| e.undo()))))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.session.update(cx, |s, cx| s.edit(cx, |e| e.redo()))))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keyboard_focus = false))
-            .capture_key_down(cx.listener(Self::tap_key_down))
+            .capture_key_down(cx.listener(Self::capture_key_down))
             .capture_key_up(cx.listener(Self::tap_key_up))
             .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.open_dropped(paths.paths().to_vec(), window, cx)))
