@@ -18,7 +18,7 @@ use crate::theme::{FONT, palette};
 /// A button that shows only an icon, named by its tooltip.
 pub fn icon_button(id: impl Into<ElementId>, icon: IconName, tooltip: impl Into<SharedString>) -> Button {
     let tooltip = tooltip.into();
-    Button::new(id).ghost().small().icon(icon).tooltip(tooltip.clone()).accessibility_label(tooltip)
+    Button::new(id).ghost().icon(icon).tooltip(tooltip.clone()).accessibility_label(tooltip)
 }
 
 pub fn divider(cx: &App) -> Div {

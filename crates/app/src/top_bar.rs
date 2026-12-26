@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{Selectable as _, Sizable as _};
+use gpui_kit::component::Selectable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, Entity, SharedString, Subscription, WeakEntity, Window, div, img, px};
 
@@ -134,11 +134,11 @@ impl Render for TopBar {
         let p = palette(cx);
         let width = window.viewport_size().width;
         let shown = |need: Need| match need {
-            Need::Minor => width >= px(1470.0),
+            Need::Minor => width >= px(1500.0),
             Need::Main => width >= px(1130.0),
         };
         let button = |id: &'static str, icon: IconName, label: &'static str, need: Need, tooltip: &'static str| {
-            let button = Button::new(id).ghost().small().icon(icon).tooltip(tooltip).accessibility_label(label);
+            let button = Button::new(id).ghost().icon(icon).tooltip(tooltip).accessibility_label(label);
             if shown(need) { button.label(label) } else { button }
         };
         let session = self.session.read(cx);
@@ -146,7 +146,6 @@ impl Render for TopBar {
         let blocker = Workspace::sync_blocker(session, self.models.read(cx), cx);
         let sync = Button::new("sync")
             .primary()
-            .small()
             .rounded(px(999.0))
             .px(px(14.0))
             .loading(syncing)
@@ -202,7 +201,7 @@ impl Render for TopBar {
                 div()
                     .w(px(150.0))
                     .mr(px(4.0))
-                    .child(Select::new(&self.language).small().accessibility_label("Lyrics language").search_placeholder("Find a language").menu_width(px(210.0))),
+                    .child(Select::new(&self.language).accessibility_label("Lyrics language").search_placeholder("Find a language").menu_width(px(210.0))),
             )
             .child(
                 button("batch", IconName::ListMusic, "Batch…", Need::Main, "Sync many songs at once: pick or drop folders of audio and lyrics")

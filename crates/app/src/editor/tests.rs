@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use soloveyko_core::lyrics::plain::parse_plain_lyrics;
 use soloveyko_core::lyrics::ttml::serialize_ttml;
 

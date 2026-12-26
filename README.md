@@ -172,7 +172,7 @@ tools/drive/drive.sh stop
 
 ### Status
 
-@@STATUS@@
+The Linux WebGPU and CUDA builds are tested in the real app and from the command line. The Windows app has been type-checked but not run, and its setup has not been built yet. The macOS build has not been compiled or run since the app moved to GPUI.
 
 ## Evaluation tools
 

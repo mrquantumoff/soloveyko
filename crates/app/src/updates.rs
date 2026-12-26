@@ -15,7 +15,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Role, WeakEntity, Window, div, px};
 use minisign_verify::{PublicKey, Signature};
@@ -225,7 +225,7 @@ impl Render for UpdateNotice {
                         workspace.update(cx, |w, cx| w.when_discardable(window, cx, install)).ok();
                     });
                 });
-                d.child(Button::new("install-update").primary().small().label("Install and restart").on_click(install)).child(
+                d.child(Button::new("install-update").primary().label("Install and restart").on_click(install)).child(
                     icon_button("skip-update", IconName::Close, "Not now").on_click(cx.listener(|this, _, _, cx| {
                         this.state = State::Quiet;
                         cx.notify();

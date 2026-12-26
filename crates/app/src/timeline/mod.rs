@@ -11,7 +11,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{Selectable as _, Sizable as _};
+use gpui_kit::component::Selectable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Axis, Bounds, Context, CursorStyle, Entity, HitboxBehavior, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation,
@@ -558,7 +558,6 @@ impl Timeline {
             .child(
                 Button::new("zoom-fit")
                     .ghost()
-                    .small()
                     .rounded_full()
                     .label("Fit")
                     .tooltip("Fit whole song")
@@ -567,7 +566,6 @@ impl Timeline {
             .child(crate::ui::divider(cx))
             .child(
                 Button::new("spectrogram")
-                    .small()
                     .rounded_full()
                     .map(|b| if spectrogram { b.primary() } else { b.ghost() })
                     .selected(spectrogram)

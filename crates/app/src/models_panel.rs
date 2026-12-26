@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, FontWeight, SharedString, Window, div, px};
 use soloveyko_core::models::{Model, Role};
@@ -107,7 +107,7 @@ impl ModelsPanel {
         let id = |what: &str| SharedString::from(format!("{what}-{}", m.id));
         let models = self.models.clone();
         let action = if download.is_some() {
-            Button::new(id("cancel")).outline().small().label("Cancel").accessibility_label(format!("Cancel downloading {}", m.name)).on_click(
+            Button::new(id("cancel")).outline().label("Cancel").accessibility_label(format!("Cancel downloading {}", m.name)).on_click(
                 move |_, _, cx| {
                     cx.stop_propagation();
                     models.read(cx).cancel_download(m.id);
@@ -116,7 +116,6 @@ impl ModelsPanel {
         } else if entry.installed {
             Button::new(id("delete"))
                 .ghost()
-                .small()
                 .icon(IconName::Trash)
                 .label("Delete")
                 .accessibility_label(format!("Delete {}", m.name))
@@ -128,7 +127,6 @@ impl ModelsPanel {
         } else {
             Button::new(id("download"))
                 .primary()
-                .small()
                 .icon(IconName::Download)
                 .label("Download")
                 .accessibility_label(format!("Download {}", m.name))

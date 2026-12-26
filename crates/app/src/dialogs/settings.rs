@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::collapsible::Collapsible;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, FontWeight, Role, SharedString, Window, div, px};
 use soloveyko_cli::integrations::{self, McpClientStatus, McpIntegrationsStatus};
@@ -121,7 +121,6 @@ impl Settings {
         let button = |action: &'static str, on: bool, cx: &mut Context<Self>| {
             let client = client.clone();
             Button::new(SharedString::from(format!("{action}-{}", client.name)))
-                .small()
                 .label(action)
                 .accessibility_label(format!("{action} {}", client.name))
                 .disabled(self.busy)
@@ -206,7 +205,6 @@ impl Render for Settings {
                         .child(
                             Button::new("mcp-manual")
                                 .text()
-                                .small()
                                 .label("Manual config (other MCP clients)")
                                 .dropdown_caret(true)
                                 .on_click(cx.listener(|this, _, _, cx| {

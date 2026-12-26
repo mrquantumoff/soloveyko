@@ -42,7 +42,7 @@ use crate::updates::UpdateNotice;
 gpui_kit::actions!(soloveyko, [NewDoc, Save, SaveAs, Undo, Redo]);
 
 const CONTEXT: &str = "Workspace";
-const TOP_BAR: f32 = 48.0;
+const TOP_BAR: f32 = 50.0;
 const TRANSPORT: f32 = 52.0;
 const STATUS_BAR: f32 = 28.0;
 

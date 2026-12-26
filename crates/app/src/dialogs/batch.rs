@@ -437,7 +437,7 @@ impl Batch {
 
     fn add_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
-        let button = |id, icon, label| Button::new(id).outline().small().icon(icon).label(label).disabled(self.running);
+        let button = |id, icon, label| Button::new(id).outline().icon(icon).label(label).disabled(self.running);
         div()
             .id("batch-drop")
             .flex()
@@ -460,7 +460,7 @@ impl Batch {
                     .on_click(cx.listener(|this, _, window, cx| this.paste_links(window, cx))),
             )
             .when(!self.songs.is_empty() || !self.lyrics.is_empty(), |d| {
-                d.child(Button::new("batch-clear").ghost().small().label("Clear").disabled(self.running).on_click(cx.listener(|this, _, _, cx| {
+                d.child(Button::new("batch-clear").ghost().label("Clear").disabled(self.running).on_click(cx.listener(|this, _, _, cx| {
                     this.songs.clear();
                     this.lyrics.clear();
                     cx.notify();
@@ -482,7 +482,7 @@ impl Batch {
             .child(
                 buttons()
                     .child(spacer())
-                    .child(Button::new("links-cancel").outline().small().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                    .child(Button::new("links-cancel").outline().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
                         if this.links.as_ref().is_some_and(|l| l.resolving) {
                             this.cancel.cancel();
                         } else {
@@ -493,7 +493,6 @@ impl Batch {
                     .child(
                         Button::new("links-add")
                             .primary()
-                            .small()
                             .label(label)
                             .loading(links.resolving)
                             .disabled(count == 0 || links.resolving)
@@ -511,7 +510,6 @@ impl Batch {
         let picked = lyrics.clone();
         let picker = Button::new(("batch-lyrics", index))
             .outline()
-            .small()
             .w_full()
             .justify_between()
             .dropdown_caret(true)
@@ -544,7 +542,6 @@ impl Batch {
             Status::Done(synced) => status.text_color(p.ok).child(format!("{}/{} words", synced.timed, synced.total)).child(
                 Button::new(("batch-open", index))
                     .link()
-                    .small()
                     .label("Open")
                     .accessibility_label(format!("Open {name}"))
                     .tooltip(format!("Open {} in the editor", synced.output.display()))
@@ -676,7 +673,6 @@ impl Render for Batch {
                         d.child(
                             Button::new("out-change")
                                 .link()
-                                .small()
                                 .label("Change folder…")
                                 .disabled(self.running)
                                 .on_click(cx.listener(|this, _, _, cx| this.pick_out_dir(cx))),

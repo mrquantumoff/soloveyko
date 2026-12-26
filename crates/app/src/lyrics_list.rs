@@ -193,7 +193,7 @@ impl LyricsList {
     fn agent_menu(&self, id: SharedString, label: SharedString, shown: SharedString, lines: Vec<String>, current: Option<String>) -> impl IntoElement {
         let options = agent_options(&self.doc.agents);
         let session = self.session.clone();
-        Button::new(id).ghost().xsmall().label(shown).dropdown_caret(true).accessibility_label(label).dropdown_menu(move |menu, _, _| {
+        Button::new(id).ghost().xsmall().h(px(22.0)).label(shown).dropdown_caret(true).accessibility_label(label).dropdown_menu(move |menu, _, _| {
             options.iter().fold(menu.min_w(px(80.0)), |menu, agent| {
                 let (session, lines, agent) = (session.clone(), lines.clone(), agent.clone());
                 let item = PopupMenuItem::new(agent.clone()).checked(current.as_ref() == Some(&agent));
@@ -213,6 +213,7 @@ impl LyricsList {
         let part_menu = Button::new((id, index))
             .ghost()
             .xsmall()
+            .h(px(22.0))
             .label(part.as_deref().unwrap_or("Section").to_uppercase())
             .font_weight(FontWeight::EXTRA_BOLD)
             .text_color(p.muted)
@@ -272,6 +273,7 @@ impl LyricsList {
             Button::new(SharedString::from(format!("number-{id}")))
                 .text()
                 .xsmall()
+                .h(px(22.0))
                 .w(px(30.0))
                 .justify_end()
                 .font(even_digits())
@@ -305,6 +307,7 @@ impl LyricsList {
             let id = line.id.clone();
             icon_button(SharedString::from(format!("action-{i}-{id}")), icon, label)
                 .xsmall()
+                .size(px(26.0))
                 .disabled(!enabled)
                 .on_click(cx.listener(move |this, _, window, cx| this.act(action, &id, window, cx)))
         });
@@ -504,7 +507,7 @@ impl Render for LyricsList {
                 .gap(px(12.0))
                 .text_color(p.muted)
                 .child("No lyrics yet.")
-                .child(Button::new("add-line").secondary().small().icon(IconName::Plus).label("Add a line").on_click(cx.listener(|this, _, window, cx| this.add_line(None, window, cx))))
+                .child(Button::new("add-line").secondary().icon(IconName::Plus).label("Add a line").on_click(cx.listener(|this, _, window, cx| this.add_line(None, window, cx))))
                 .into_any_element();
         }
         let header = self.top_section().map(|s| div().absolute().top_0().left_0().right_0().occlude().child(self.section_header(s, "top-section", cx)));

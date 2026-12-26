@@ -97,10 +97,11 @@ fn start(program: &Path) -> Result<()> {
 fn private_dir() -> Result<PathBuf> {
     let dir = env::temp_dir().join(format!("soloveyko-update-{}", std::process::id()));
     fs::remove_dir_all(&dir).ok();
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&dir).with_context(|| format!("couldn't create {}", dir.display()))?;
+    let created = std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(&dir);
+    #[cfg(not(unix))]
+    let created = fs::create_dir(&dir);
+    created.with_context(|| format!("couldn't create {}", dir.display()))?;
     Ok(dir)
 }
 

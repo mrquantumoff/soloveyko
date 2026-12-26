@@ -6,7 +6,7 @@ use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, Focusable as _, FontWeight, WeakEntity, Window, div, px};
 use soloveyko_core::lyrics::WordRef;
@@ -148,7 +148,7 @@ impl Transport {
 
     fn number(&self, field: Field, cx: &Context<Self>) -> impl IntoElement {
         div().w(px(66.0)).child(
-            NumberInput::new(&self.inputs[field as usize]).small().stepper(false).accessibility_label(field.label()).disabled(self.value(field, cx).is_none()),
+            NumberInput::new(&self.inputs[field as usize]).stepper(false).accessibility_label(field.label()).disabled(self.value(field, cx).is_none()),
         )
     }
 
@@ -177,7 +177,7 @@ impl Render for Transport {
         let clock_text = div()
             .font(even_digits())
             .text_size(px(12.5))
-            .min_w(px(116.0))
+            .min_w(px(108.0))
             .flex()
             .gap(px(5.0))
             .whitespace_nowrap()
@@ -188,7 +188,6 @@ impl Render for Transport {
             let session = self.session.clone();
             Button::new("speed")
                 .ghost()
-                .small()
                 .label(format!("{rate}×"))
                 .dropdown_caret(true)
                 .tooltip("Playback speed; pitch stays the same")
@@ -213,27 +212,27 @@ impl Render for Transport {
             .text_size(px(11.0))
             .text_color(p.muted)
             .child("Vol")
-            .child(div().w(px(72.0)).child(Slider::new(&self.volume).accessibility_label("Volume")))
+            .child(div().w(px(56.0)).child(Slider::new(&self.volume).accessibility_label("Volume")))
             .tooltip(move |window, cx| Tooltip::new(format!("Volume {volume}%")).build(window, cx));
         let label = |text: &'static str| div().text_size(px(11.0)).text_color(p.muted).font_weight(FontWeight::MEDIUM).child(text);
         let tool = || div().flex().flex_none().items_center().gap(px(5.0));
-        let small = |id: &'static str, text: String, tooltip: &'static str| Button::new(id).secondary().small().label(text).tooltip(tooltip);
+        let small = |id: &'static str, text: String, tooltip: &'static str| Button::new(id).secondary().px(px(7.0)).label(text).tooltip(tooltip);
         let no_offset = self.offset_ms == 0.0;
 
-        div()
+        // On a narrow window these scroll sideways; undo and redo stay in view.
+        let tools = div()
             .id("transport")
-            .size_full()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
             .items_center()
             .gap(px(6.0))
-            .px(px(12.0))
-            .border_b_1()
-            .border_color(p.border)
             .overflow_x_scroll()
             .child(
                 Button::new("play")
                     .primary()
-                    .size(px(34.0))
+                    .size(px(36.0))
                     .rounded(px(999.0))
                     .icon(if playing { IconName::Pause } else { IconName::Play })
                     .accessibility_label(if playing { "Pause" } else { "Play" })
@@ -248,7 +247,6 @@ impl Render for Transport {
             .child(
                 Button::new("tap")
                     .secondary()
-                    .small()
                     .icon(IconName::Pointer)
                     .label(if tapping { "Stop tapping" } else { "Tap sync" })
                     .selected(tapping)
@@ -298,8 +296,17 @@ impl Render for Transport {
                         this.session.update(cx, |s, cx| s.edit(cx, |e| e.fill_gaps(gap)));
                     })),
                 ),
-            )
-            .child(divider(cx))
+            );
+
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(12.0))
+            .border_b_1()
+            .border_color(p.border)
+            .child(tools)
             .child(icon_button("undo", IconName::Undo2, "Undo (Ctrl+Z)").disabled(!can_undo).on_click(|_, window, cx| window.dispatch_action(Box::new(Undo), cx)))
             .child(icon_button("redo", IconName::Redo2, "Redo (Ctrl+Shift+Z)").disabled(!can_redo).on_click(|_, window, cx| window.dispatch_action(Box::new(Redo), cx)))
     }
