@@ -103,6 +103,15 @@ pub fn init(cx: &mut App) {
         eprintln!("couldn't load the app's fonts: {e:#}");
     }
     apply(cx.window_appearance(), cx);
+    // The driver's `appearance` command only changes the Kit's own theme.
+    #[cfg(feature = "driver")]
+    cx.observe_global::<Theme>(|cx| {
+        let dark = Theme::global(cx).mode.is_dark();
+        if dark != (palette(cx).bg == Palette::dark().bg) {
+            apply(if dark { WindowAppearance::Dark } else { WindowAppearance::Light }, cx);
+        }
+    })
+    .detach();
 }
 
 /// Takes on the desktop's light or dark appearance.
@@ -116,7 +125,8 @@ pub fn apply(appearance: WindowAppearance, cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.font_family = FONT.into();
         theme.mono_font_family = mono.into();
-        theme.font_size = px(13.0);
+        // The size of a rem: the Kit sets its controls in 0.875 of it, 13 px like the rest of the app.
+        theme.font_size = px(15.0);
         theme.mono_font_size = px(12.0);
         theme.radius = px(8.0);
         theme.radius_lg = px(18.0);

@@ -475,6 +475,8 @@ impl ChipState {
         let colors = ButtonCustomVariant::new(cx).color(fill).foreground(text).hover_foreground(text).hover(fill).active(fill);
         button
             .custom(colors)
+            // At rest the Kit fills a custom button with a tint of its colour.
+            .bg(fill)
             .small()
             .h(px(if self.backing { 24.0 } else { 26.0 }))
             .px(px(9.0))
