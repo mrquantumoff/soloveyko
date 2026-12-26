@@ -128,11 +128,24 @@ def config(version: str, system: str) -> dict:
     }
 
 
+def cuda_stand_ins() -> Path:
+    """Empty libraries for the parts of the CUDA runtime this system lacks: linuxdeploy fails on a library it
+    can't find, even one it is told to leave out."""
+    folder = STAGE / "stand-ins"
+    folder.mkdir(exist_ok=True)
+    for provider in (STAGE / "bin").glob("*.so"):
+        for name in re.findall(r"^\s*(\S+) => not found", run("ldd", provider, capture_output=True, text=True).stdout, re.M):
+            run("cc", "-shared", "-nostdlib", f"-Wl,-soname,{name}", "-o", folder / name, "-x", "c", "/dev/null")
+    return folder
+
+
 def packager(settings: dict, *formats: str) -> list[Path]:
     # linuxdeploy and its plugins are AppImages, and CI runners have no FUSE. Its strip can't read the
     # libraries of newer distributions, which come stripped. VERSION goes into the AppImage's desktop file.
     env = {**os.environ, "APPIMAGE_EXTRACT_AND_RUN": "1", "NO_STRIP": "1", "VERSION": settings["version"], "XDG_CACHE_HOME": str(TOOLS)}
     env.pop("NSISDIR", None)
+    if "appimage" in formats:
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, [str(cuda_stand_ins()), env.get("LD_LIBRARY_PATH")]))
     # Given as text, because cargo-packager 0.11 can't find a configuration file's folder.
     run("cargo", "packager", "-c", json.dumps(settings), "-f", ",".join(formats), tries=3, env=env)
     return [p for p in (STAGE / "out").iterdir() if p.is_file() or p.suffix == ".app"]
