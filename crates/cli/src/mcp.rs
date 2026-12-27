@@ -18,13 +18,14 @@ use soloveyko_core::lyrics::lrc::to_lrc;
 use soloveyko_core::lyrics::ops::{self, EditOp};
 use soloveyko_core::lyrics::plain::to_plain_text;
 use soloveyko_core::lyrics::ttml::serialize_ttml;
-use soloveyko_core::lyrics::{self, Timing};
+use soloveyko_core::lyrics::{self, LyricsFormat};
 use soloveyko_core::hub;
 use soloveyko_core::models::{self, Model, Role};
 use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::system::{self, SystemInfo};
 
 use crate::cli::build_model_entries;
+use crate::words::{Check, Plan, SEVERAL_ALIGNERS, SEVERAL_TRANSCRIBERS, Song, Write as WriteLyrics, default_output, nullable, render_for, untimed};
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_VERSION: &str = "2025-03-26";
@@ -38,6 +39,8 @@ struct CachedInfo {
     audio: PathBuf,
     aligner_id: String,
     separator_id: Option<String>,
+    /// Those whose transcripts of this song are kept.
+    transcriber_id: Option<String>,
     #[serde(flatten)]
     stems: Stems,
     duration: f64,
@@ -66,7 +69,9 @@ impl ServerState {
         Ok(self.pipeline.as_mut().unwrap())
     }
 
-    fn update_cache_info(&mut self, audio: &Path, aligners: &[String], separator_id: &Option<String>, stems: &Stems) {
+    fn update_cache_info(&mut self, audio: &Path, aligners: &[String], separator_id: &Option<String>, stems: &Stems, transcribers: &[&str]) {
+        let same_voice = |c: &CachedInfo| c.audio == audio && c.separator_id == *separator_id && c.stems.vocals == stems.vocals;
+        let transcribed = self.cached.take().filter(same_voice).and_then(|c| c.transcriber_id);
         if let Some(p) = &self.pipeline
             && let Some(em) = p.cached()
         {
@@ -74,11 +79,17 @@ impl ServerState {
                 audio: audio.to_path_buf(),
                 aligner_id: aligners.join(","),
                 separator_id: separator_id.clone(),
+                transcriber_id: if transcribers.is_empty() { transcribed } else { Some(transcribers.join(",")) },
                 stems: stems.clone(),
                 duration: em.duration(),
                 frames: em.frames,
             });
         }
+    }
+
+    fn cache_plan(&mut self, plan: &Plan) {
+        let req = &plan.req;
+        self.update_cache_info(&req.audio, &req.aligners, &req.separator, &req.stems, &plan.transcribers);
     }
 }
 
@@ -236,9 +247,13 @@ fn handle_message(state: &mut ServerState, writer: &StdoutWriter, msg: Value, ca
                     },
                     "instructions": concat!(
                         "Soloveyko turns plain or LRC lyrics into word-synced Apple Music TTML using local AI alignment. ",
+                        "It can also write lyrics from a song and check existing ones against it. ",
                         "Call `system_info` and `list_models` to check installed models and hardware fit. ",
                         "When the user has the song's acapella or a track of only its adlibs, pass them as `vocals` and `adlibs`: they beat separating the vocals. ",
                         "For folders of songs, call `match_batch` first to inspect auto-paired and guessed matches, then `batch_sync`. ",
+                        "Without lyrics, call `write_lyrics` for a synced draft; to look for mistakes in lyrics, call `check_lyrics` and pass the `edit` of the corrections you agree with to `edit_lyrics`. ",
+                        "Both need a transcriber, an optional model that `download_model` only fetches by id (such as cohere-transcribe): ask the user before downloading one. ",
+                        "`alignerId` and the `transcriberId` of `check_lyrics` take several ids separated by commas, for a settled answer. ",
                         "To QA a synced song, pass `includeTranscript: true` to `sync_song` (or call `transcribe_audio`), check `lowConfidence` words, ",
                         "and refine with `realign_lines` or `edit_lyrics`. Emissions stay cached across calls for the last processed song."
                     )
@@ -256,19 +271,19 @@ fn handle_message(state: &mut ServerState, writer: &StdoutWriter, msg: Value, ca
                     {
                         "uri": "soloveyko://system",
                         "name": "System & Hardware Info",
-                        "description": "Detected OS, CPU threads, RAM, GPUs, ONNX Runtime backend, and model recommendations.",
+                        "description": "Detected OS, CPU threads, RAM, GPUs, ONNX Runtime backend, and recommended aligner, separator and transcriber.",
                         "mimeType": "application/json"
                     },
                     {
                         "uri": "soloveyko://models",
                         "name": "Model Catalog",
-                        "description": "All aligner and vocal separator models with install status, sizes, and hardware fit.",
+                        "description": "All aligner, vocal separator and transcriber models with install status, sizes, and hardware fit.",
                         "mimeType": "application/json"
                     },
                     {
                         "uri": "soloveyko://cache",
                         "name": "Pipeline Cache Status",
-                        "description": "Whether the alignment pipeline is warm and which audio/model emissions are currently cached.",
+                        "description": "Whether the alignment pipeline is warm, which audio/model emissions are currently cached, and which transcribers' transcripts of that audio.",
                         "mimeType": "application/json"
                     }
                 ]
@@ -285,11 +300,13 @@ fn handle_message(state: &mut ServerState, writer: &StdoutWriter, msg: Value, ca
                     "modelsDir": models::models_dir(),
                     "recommendedAligner": state.system.recommended(Role::Aligner),
                     "recommendedSeparator": state.system.recommended(Role::Separator),
+                    "recommendedTranscriber": state.system.recommended(Role::Transcriber),
                 })),
                 "soloveyko://models" => serde_json::to_string_pretty(&build_model_entries(&state.system)),
                 "soloveyko://cache" => serde_json::to_string_pretty(&json!({
                     "warm": state.pipeline.is_some(),
-                    "cached": state.cached,
+                    // A run that failed may have left nothing.
+                    "cached": state.cached.as_ref().filter(|_| state.pipeline.as_ref().is_some_and(|p| p.cached().is_some())),
                 })),
                 _ => {
                     send_error(writer, id, -32602, format!("Unknown resource URI: {uri}"));
@@ -383,7 +400,8 @@ fn handle_message(state: &mut ServerState, writer: &StdoutWriter, msg: Value, ca
                                         1. Call `sync_song` with `includeTranscript: true`.\n\
                                         2. Inspect `report.lowConfidence` and compare flagged words against the greedy `transcript`.\n\
                                         3. Call `inspect_lyrics` on the generated TTML to verify zero overlaps and full coverage.\n\
-                                        4. If lines have typos or mistimed passages, fix text/timings with `edit_lyrics` or `realign_lines` (which reuses cached emissions)."
+                                        4. If words may be wrong and `list_models` shows an installed transcriber, call `check_lyrics` on the generated TTML.\n\
+                                        5. If lines have typos or mistimed passages, fix text/timings with `edit_lyrics` or `realign_lines` (which reuses cached emissions)."
                                     )
                                 }
                             }]
@@ -415,6 +433,8 @@ fn handle_tool_call(state: &mut ServerState, writer: &StdoutWriter, id: Value, p
             | "match_batch"
             | "sync_song"
             | "batch_sync"
+            | "write_lyrics"
+            | "check_lyrics"
             | "inspect_lyrics"
             | "realign_lines"
             | "edit_lyrics"
@@ -442,13 +462,6 @@ fn handle_tool_call(state: &mut ServerState, writer: &StdoutWriter, id: Value, p
     }
 }
 
-fn deserialize_optional_nullable<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Deserialize::deserialize(deserializer).map(Some)
-}
-
 fn default_true() -> bool {
     true
 }
@@ -468,6 +481,17 @@ fn stage_label(stage: Stage) -> &'static str {
     }
 }
 
+fn stage_progress<'a>(writer: &'a StdoutWriter, token: Option<&'a Value>, audio: &Path) -> impl FnMut(Stage, f32) + use<'a> {
+    let name = base_name(audio);
+    let mut last: Option<(Stage, Instant)> = None;
+    move |stage, progress| {
+        if last.is_none_or(|(s, at)| s != stage || at.elapsed().as_millis() >= 200) || progress >= 1.0 {
+            last = Some((stage, Instant::now()));
+            emit_progress(writer, token, progress as f64, Some(1.0), Some(&format!("{name}: {} ({:.0}%)", stage_label(stage), progress * 100.0)));
+        }
+    }
+}
+
 fn dispatch_tool(
     state: &mut ServerState,
     writer: &StdoutWriter,
@@ -482,6 +506,7 @@ fn dispatch_tool(
             "modelsDir": models::models_dir(),
             "recommendedAligner": state.system.recommended(Role::Aligner),
             "recommendedSeparator": state.system.recommended(Role::Separator),
+            "recommendedTranscriber": state.system.recommended(Role::Transcriber),
         })),
         "list_models" => Ok(json!({
             "modelsDir": models::models_dir(),
@@ -564,7 +589,7 @@ fn dispatch_tool(
                 format: Option<SyncOutputFormat>,
                 language: Option<String>,
                 aligner_id: Option<String>,
-                #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+                #[serde(default, deserialize_with = "nullable")]
                 separator_id: Option<Option<String>>,
                 #[serde(flatten)]
                 stems: Stems,
@@ -595,14 +620,7 @@ fn dispatch_tool(
                 bail!("no lyricsPath/lyricsText provided and no matching lyrics file found next to {}", p.audio.display());
             };
 
-            let mut default_out = output_path(&p.audio, None);
-            let ext = match format {
-                SyncOutputFormat::Ttml => "ttml",
-                SyncOutputFormat::Lrc | SyncOutputFormat::EnhancedLrc => "lrc",
-                SyncOutputFormat::Json => "json",
-            };
-            default_out.set_extension(ext);
-            let out = if p.write_file { p.output_path.or(Some(default_out)) } else { None };
+            let out = p.write_file.then(|| p.output_path.unwrap_or_else(|| default_output(&p.audio, format)));
 
             let opts = SyncOptions {
                 format,
@@ -617,8 +635,6 @@ fn dispatch_tool(
                 info_patch: p.info,
             };
 
-            let mut last = Instant::now();
-            let mut last_stage: Option<Stage> = None;
             let res = {
                 let pipeline = state.pipeline()?;
                 batch::sync_song(
@@ -628,23 +644,11 @@ fn dispatch_tool(
                     out.as_deref(),
                     &opts,
                     cancel,
-                    &mut |stage, progress| {
-                        if Some(stage) != last_stage || last.elapsed().as_millis() >= 200 || progress >= 1.0 {
-                            last_stage = Some(stage);
-                            last = Instant::now();
-                            emit_progress(
-                                writer,
-                                token,
-                                progress as f64,
-                                Some(1.0),
-                                Some(&format!("{}: {} ({:.0}%)", base_name(&p.audio), stage_label(stage), progress * 100.0)),
-                            );
-                        }
-                    },
+                    &mut stage_progress(writer, token, &p.audio),
                 )?
             };
             if !p.dry_run && !res.skipped {
-                state.update_cache_info(&p.audio, &aligners, &separator_id, &p.stems);
+                state.update_cache_info(&p.audio, &aligners, &separator_id, &p.stems, &[]);
             }
             Ok(serde_json::to_value(res)?)
         }
@@ -682,7 +686,7 @@ fn dispatch_tool(
                 max_depth: Option<usize>,
                 language: Option<String>,
                 aligner_id: Option<String>,
-                #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+                #[serde(default, deserialize_with = "nullable")]
                 separator_id: Option<Option<String>>,
                 #[serde(default)]
                 include_transcript: bool,
@@ -783,9 +787,63 @@ fn dispatch_tool(
                 })
             };
             if let Some(job) = last_song.map(|i| &jobs[i]) {
-                state.update_cache_info(&job.audio, &aligners, &separator_id, &job.stems);
+                state.update_cache_info(&job.audio, &aligners, &separator_id, &job.stems, &[]);
             }
             Ok(serde_json::to_value(report)?)
+        }
+        "write_lyrics" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P {
+                #[serde(flatten)]
+                song: Song,
+                output_path: Option<PathBuf>,
+                #[serde(default = "default_true")]
+                write_file: bool,
+                format: Option<SyncOutputFormat>,
+                #[serde(default)]
+                overwrite: bool,
+            }
+            let p: P = serde_json::from_value(args)?;
+            let format = p.format.unwrap_or_default();
+            let output = p.write_file.then(|| p.output_path.unwrap_or_else(|| default_output(&p.song.audio, format)));
+            let job = WriteLyrics { song: p.song, output, format, overwrite: p.overwrite };
+            let plan = job.plan(&state.system)?;
+            let mut res = job.run(&plan, state.pipeline()?, cancel, &mut stage_progress(writer, token, &job.song.audio))?;
+            if !res.skipped {
+                state.cache_plan(&plan);
+            }
+            // The words are in `lyrics`, and the times in the file.
+            res.rendered.take_if(|_| res.output.is_some());
+            Ok(serde_json::to_value(res)?)
+        }
+        "check_lyrics" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P {
+                #[serde(flatten)]
+                song: Song,
+                lyrics_path: Option<PathBuf>,
+                lyrics_text: Option<String>,
+                lyrics_file_name: Option<String>,
+                #[serde(default)]
+                min_gain: f32,
+                #[serde(default)]
+                apply: bool,
+                output_path: Option<PathBuf>,
+            }
+            let p: P = serde_json::from_value(args)?;
+            if p.output_path.is_some() && !p.apply {
+                bail!("`outputPath` is where corrected lyrics go, so it needs `apply: true`");
+            }
+            let audio = p.song.audio.clone();
+            let inline = |text| SyncSource::Inline { text, file_name: p.lyrics_file_name };
+            let mut job = Check::of(p.song, p.lyrics_path.map(SyncSource::File).or_else(|| p.lyrics_text.map(inline)))?;
+            (job.min_gain, job.apply, job.output) = (p.min_gain, p.apply, p.output_path);
+            let plan = job.plan(&state.system)?;
+            let res = job.run(&plan, state.pipeline()?, cancel, &mut stage_progress(writer, token, &audio))?;
+            state.cache_plan(&plan);
+            Ok(serde_json::to_value(res)?)
         }
         "inspect_lyrics" => {
             #[derive(Deserialize)]
@@ -824,7 +882,7 @@ fn dispatch_tool(
                 to: Option<f64>,
                 language: Option<String>,
                 aligner_id: Option<String>,
-                #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+                #[serde(default, deserialize_with = "nullable")]
                 separator_id: Option<Option<String>>,
                 #[serde(flatten)]
                 stems: Stems,
@@ -875,7 +933,7 @@ fn dispatch_tool(
                 )?
             };
             if !p.dry_run {
-                state.update_cache_info(&p.audio, &aligners, &separator_id, &p.stems);
+                state.update_cache_info(&p.audio, &aligners, &separator_id, &p.stems, &[]);
             }
             Ok(serde_json::to_value(res)?)
         }
@@ -900,14 +958,15 @@ fn dispatch_tool(
                 (None, None) => bail!("provide `path` or `text`"),
             };
             let (mut doc, format) = lyrics::parse_lyrics(&raw, "", fname.as_deref())?;
+            let timing = doc.timing;
             let applied = ops::apply_edits(&mut doc, &p.ops)?;
             let insp = ops::inspect_doc(&doc, Some(format));
             let out_target = p.output_path.or(default_out);
-            let rendered = match out_target.as_deref().and_then(|x| x.extension()).and_then(|e| e.to_str()) {
-                Some(ext) if ext.eq_ignore_ascii_case("lrc") => to_lrc(&doc, doc.timing == Timing::Word),
-                Some(ext) if ext.eq_ignore_ascii_case("txt") => to_plain_text(&doc),
-                Some(ext) if ext.eq_ignore_ascii_case("json") => serde_json::to_string_pretty(&doc)?,
-                _ => serialize_ttml(&doc),
+            let rendered = render_for(&doc, out_target.as_deref(), timing)?;
+            // Files number their lines anew, and the next call goes by those numbers.
+            let untimed_lines = match lyrics::parse_lyrics(&rendered, "", out_target.as_deref().map(base_name).as_deref())? {
+                (saved, LyricsFormat::Ttml) => untimed(&saved, timing),
+                _ => Vec::new(),
             };
             if let Some(out) = &out_target {
                 atomic_write_text(out, &rendered)?;
@@ -916,6 +975,7 @@ fn dispatch_tool(
                 "applied": applied,
                 "output": out_target,
                 "inspection": insp,
+                "untimedLines": untimed_lines,
                 "rendered": out_target.is_none().then_some(rendered),
             }))
         }
@@ -925,7 +985,7 @@ fn dispatch_tool(
             struct P {
                 audio: PathBuf,
                 aligner_id: Option<String>,
-                #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+                #[serde(default, deserialize_with = "nullable")]
                 separator_id: Option<Option<String>>,
                 vocals: Option<PathBuf>,
             }
@@ -958,7 +1018,7 @@ fn dispatch_tool(
                 let dur = em_res?;
                 (dur, notices, pipeline.transcript().unwrap_or_default())
             };
-            state.update_cache_info(&p.audio, &aligners, &separator_id, &stems);
+            state.update_cache_info(&p.audio, &aligners, &separator_id, &stems, &[]);
             Ok(json!({
                 "audio": p.audio,
                 "alignerId": aligners.join(","),
@@ -1041,24 +1101,24 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "system_info",
-            "description": "Detect OS, RAM, CPU threads, GPUs, ONNX Runtime backend, models directory, and recommended aligner/separator models.",
+            "description": "Detect OS, RAM, CPU threads, GPUs, ONNX Runtime backend, models directory, and recommended aligner, separator and transcriber.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "idempotentHint": true }
         },
         {
             "name": "list_models",
-            "description": "List all aligner and vocal separator models, from the catalog and added by the user, with download size, VRAM/RAM requirements, installed status, and hardware fit.",
+            "description": "List all aligner, vocal separator and transcriber models, from the catalog and added by the user, with download size, VRAM/RAM requirements, installed status, and hardware fit.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "idempotentHint": true }
         },
         {
             "name": "download_model",
-            "description": "Download a model by ID (or set `recommended: true` to download recommended aligner + separator). Resumable and SHA-256 verified.",
+            "description": "Download a model by ID (or set `recommended: true` to download recommended aligner + separator). Transcribers, which `write_lyrics` and `check_lyrics` need, are optional and only come by ID; the first one also brings llama.cpp, which runs them. Resumable and SHA-256 verified.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Model id from `list_models` (e.g. omni-1b, omni-300m, mdx-voc-ft, bs-roformer)" },
-                    "recommended": { "type": "boolean", "description": "If true, download the recommended aligner and separator for this machine" }
+                    "id": { "type": "string", "description": "Model id from `list_models` (e.g. omni-1b, omni-300m, mdx-voc-ft, bs-roformer, cohere-transcribe)" },
+                    "recommended": { "type": "boolean", "description": "If true, download the recommended aligner and separator for this machine, but no transcriber" }
                 },
                 "additionalProperties": false
             },
@@ -1066,7 +1126,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "add_model",
-            "description": "Add a model that isn't in the catalog and download it. Reads its headers first and refuses models that can't run. Aligners must be CTC speech models that write single characters (wav2vec 2.0, HuBERT, w2v-BERT, or an ONNX export); separators must be ONNX exports of MDX-Net or RoFormer models. The returned id works as `alignerId` or `separatorId`.",
+            "description": "Add a model that isn't in the catalog and download it. Reads its headers first and refuses models that can't run. Aligners must be CTC speech models that write single characters (wav2vec 2.0, HuBERT, w2v-BERT, or an ONNX export); separators must be ONNX exports of MDX-Net or RoFormer models; transcribers must be GGUF models with an mmproj file that hears. The returned id works as `alignerId`, `separatorId` or `transcriberId`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1117,7 +1177,7 @@ fn tool_definitions() -> Value {
                     "writeFile": { "type": "boolean", "description": "Whether to write outputPath to disk (default true; set false to only return rendered output)" },
                     "format": { "type": "string", "enum": ["ttml", "lrc", "enhanced-lrc", "json"] },
                     "language": { "type": "string", "description": "BCP-47 language code (default en)" },
-                    "alignerId": { "type": "string", "description": "Aligner model id (defaults to machine recommendation)" },
+                    "alignerId": { "type": "string", "description": SEVERAL_ALIGNERS },
                     "separatorId": { "type": ["string", "null"], "description": "Separator model id, or null / \"none\" to disable separation" },
                     "vocals": { "type": "string", "description": "Path to the song's own acapella, starting when the song does; used instead of separating the vocals" },
                     "adlibs": { "type": "string", "description": "Path to a track of only the adlibs, starting when the song does; (parenthesised) backing vocals are timed from it" },
@@ -1174,10 +1234,58 @@ fn tool_definitions() -> Value {
                     "dryRun": { "type": "boolean" },
                     "maxDepth": { "type": "integer", "minimum": 0 },
                     "language": { "type": "string" },
-                    "alignerId": { "type": "string" },
+                    "alignerId": { "type": "string", "description": SEVERAL_ALIGNERS },
                     "separatorId": { "type": ["string", "null"] },
                     "includeTranscript": { "type": "boolean" }
                 },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false }
+        },
+        {
+            "name": "write_lyrics",
+            "description": "Write the lyrics of a song from what is sung in it, broken into lines and word-synced, and save them as Apple Music TTML (or LRC/JSON). A draft to correct. Needs an installed transcriber. An existing file is only replaced with `overwrite: true`. For the raw characters the aligner hears, use `transcribe_audio`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "audio": { "type": "string", "description": "Path to audio file (mp3, flac, m4a, ogg, opus, wav)" },
+                    "language": { "type": "string", "description": "The language sung, as a code or a name (es, Spanish). Left out, the transcriber works it out" },
+                    "transcriberId": { "type": "string", "description": "Transcriber model id, only one (defaults to the first downloaded one that knows the language)" },
+                    "alignerId": { "type": "string", "description": SEVERAL_ALIGNERS },
+                    "separatorId": { "type": ["string", "null"], "description": "Separator model id, or null / \"none\" to disable separation" },
+                    "vocals": { "type": "string", "description": "Path to the song's own acapella, starting when the song does; used instead of separating the vocals" },
+                    "adlibs": { "type": "string", "description": "Path to a track of only the adlibs, starting when the song does; (parenthesised) backing vocals are timed from it" },
+                    "outputPath": { "type": "string", "description": "Output path (defaults to <audio stem>.ttml next to audio)" },
+                    "writeFile": { "type": "boolean", "description": "Whether to write outputPath to disk (default true; set false to only return rendered output)" },
+                    "format": { "type": "string", "enum": ["ttml", "lrc", "enhanced-lrc", "json"] },
+                    "overwrite": { "type": "boolean" }
+                },
+                "required": ["audio"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false }
+        },
+        {
+            "name": "check_lyrics",
+            "description": "Compare lyrics with what is sung and suggest corrections: words sung differently, missing lines, lines nobody sings. Each one has to fit the voice better than what is there, but some are still wrong, so look them over. Needs an installed transcriber. Every correction has an `edit` that `edit_lyrics` takes in `ops` as it is, in the order given, for the same file or text; `now` is what the line says, `at` when it is sung in seconds, and `gain` how much better the correction fits (5 is slight, 50 is clear). With `apply: true` all of them are made right away.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "audio": { "type": "string", "description": "Path to audio file (mp3, flac, m4a, ogg, opus, wav)" },
+                    "lyricsPath": { "type": "string", "description": "Path to plain text, LRC, or TTML lyrics file (defaults to the matching file next to the audio)" },
+                    "lyricsText": { "type": "string", "description": "Inline lyrics text (plain, LRC, or TTML)" },
+                    "lyricsFileName": { "type": "string", "description": "Optional virtual filename hint when passing lyricsText. Pass the same one to `edit_lyrics`" },
+                    "language": { "type": "string", "description": "The language sung, as a code or a name (es, Spanish). Left out, the lyrics tell" },
+                    "transcriberId": { "type": "string", "description": SEVERAL_TRANSCRIBERS },
+                    "alignerId": { "type": "string", "description": SEVERAL_ALIGNERS },
+                    "separatorId": { "type": ["string", "null"], "description": "Separator model id, or null / \"none\" to disable separation" },
+                    "vocals": { "type": "string", "description": "Path to the song's own acapella, starting when the song does; used instead of separating the vocals" },
+                    "adlibs": { "type": "string", "description": "Path to a track of only the adlibs, starting when the song does; (parenthesised) backing vocals are timed from it" },
+                    "minGain": { "type": "number", "description": "Drop corrections that gain less than this (default 0)" },
+                    "apply": { "type": "boolean", "description": "Make the corrections in the lyrics file. In timed lyrics, lines that get new words are timed again. With lyricsText the result comes back as `rendered` TTML" },
+                    "outputPath": { "type": "string", "description": "With `apply`, write the corrected lyrics here instead" }
+                },
+                "required": ["audio"],
                 "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false }
@@ -1211,7 +1319,7 @@ fn tool_definitions() -> Value {
                     "from": { "type": "number" },
                     "to": { "type": "number" },
                     "language": { "type": "string" },
-                    "alignerId": { "type": "string" },
+                    "alignerId": { "type": "string", "description": SEVERAL_ALIGNERS },
                     "separatorId": { "type": ["string", "null"] },
                     "vocals": { "type": "string", "description": "Path to the song's own acapella, starting when the song does; used instead of separating the vocals" },
                     "adlibs": { "type": "string", "description": "Path to a track of only the adlibs, starting when the song does; (parenthesised) backing vocals are timed from it" },
@@ -1224,7 +1332,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "edit_lyrics",
-            "description": "Apply structured edits to a lyrics/TTML file (edit_line preserving aligned timings, set_song_info, offset, fill_gaps, snap_overlaps, set_word_time, split_line, merge_next, insert_line, delete_line, set_song_part, set_agent, set_language).",
+            "description": "Apply structured edits to a lyrics/TTML file (edit_line preserving aligned timings, set_song_info, offset, fill_gaps, snap_overlaps, set_word_time, split_line, merge_next, insert_line, delete_line, set_song_part, set_agent, set_language). Takes the `edit` of `check_lyrics` corrections as it is. Lines are named by id: the key in TTML, else L1, L2 and so on in order, as `inspect_lyrics` with `includeWords` shows them. Ids change when lines are added or removed, so make all edits in one call, or inspect the result before the next one. New words come without times. In timed TTML, pass the lines in `untimedLines` to `realign_lines`, one call for each run of neighbouring lines.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1234,9 +1342,36 @@ fn tool_definitions() -> Value {
                     "outputPath": { "type": "string" },
                     "ops": {
                         "type": "array",
+                        "description": "Made in this order",
                         "items": {
                             "type": "object",
-                            "properties": { "op": { "type": "string" } },
+                            "properties": {
+                                "op": {
+                                    "type": "string",
+                                    "enum": ["set_language", "set_song_info", "edit_line", "set_word_time", "offset", "fill_gaps", "snap_overlaps", "split_line", "merge_next", "insert_line", "delete_line", "set_song_part", "set_agent"]
+                                },
+                                "lineId": { "type": "string", "description": "The line for edit_line, set_word_time, split_line, merge_next and delete_line. Also accepted as line_id" },
+                                "text": { "type": "string", "description": "The whole line for edit_line and insert_line, with (backing vocals) in parentheses" },
+                                "after": { "type": ["string", "null"], "description": "For insert_line: the id of the line to put the new one after" },
+                                "before": { "type": ["string", "null"], "description": "For insert_line: the id of the line to put the new one before. With neither `after` nor `before`, it goes at the end" },
+                                "at": { "type": "integer", "description": "For split_line: the index of the word that starts the second line" },
+                                "lane": { "type": "string", "enum": ["main", "bg"], "description": "For set_word_time" },
+                                "index": { "type": "integer", "description": "For set_word_time: the word's index in its lane" },
+                                "begin": { "type": ["number", "null"], "description": "For set_word_time, in seconds" },
+                                "end": { "type": ["number", "null"], "description": "For set_word_time, in seconds" },
+                                "delta": { "type": "number", "description": "For offset: seconds to add, negative for earlier" },
+                                "lineIds": { "type": ["array", "null"], "items": { "type": "string" }, "description": "For set_agent, and for offset, which otherwise moves every line" },
+                                "maxGap": { "type": "number", "description": "For fill_gaps: close gaps between words shorter than this many seconds" },
+                                "section": { "type": "integer", "description": "For set_song_part: the section's index from 0" },
+                                "songPart": { "type": ["string", "null"], "description": "For set_song_part, such as Verse or Chorus" },
+                                "agent": { "type": "string", "description": "For set_agent, such as v1 or v2" },
+                                "language": { "type": "string", "description": "For set_language" },
+                                "title": { "type": ["string", "null"], "description": "For set_song_info, like artists, album, isrc and songwriters. Ones left out stay" },
+                                "artists": { "type": ["array", "null"], "items": { "type": "string" } },
+                                "album": { "type": ["string", "null"] },
+                                "isrc": { "type": ["string", "null"] },
+                                "songwriters": { "type": ["array", "null"], "items": { "type": "string" } }
+                            },
                             "required": ["op"]
                         }
                     }
@@ -1248,7 +1383,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "transcribe_audio",
-            "description": "Return the aligner's greedy CTC transcript of what it hears in the audio (after optional vocal separation). Reuses cached emissions when warm.",
+            "description": "Return the raw characters the aligner hears in the audio (greedy CTC, after optional vocal separation): unedited, misspelled and without lines, a check on why words were timed badly. For readable lyrics use `write_lyrics`. Reuses cached emissions when warm.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1281,4 +1416,75 @@ fn tool_definitions() -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": false }
         }
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use soloveyko_core::lyrics::plain::line_to_text;
+    use soloveyko_core::words::Correction;
+
+    use super::*;
+
+    fn call(name: &str, args: Value) -> Result<Value> {
+        let writer = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
+        dispatch_tool(&mut ServerState::new(), &writer, name, args, None, &AtomicBool::new(false))
+    }
+
+    #[test]
+    fn corrections_name_the_lines_edit_lyrics_knows() {
+        let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal"><body><div><p itunes:key="L3">one</p><p>two</p></div><div><p itunes:key="L3">three</p><p itunes:key="x">four</p></div></body></tt>"#;
+        for (text, name) in [
+            ("[Verse]\none\n\ntwo\n[Chorus]\nthree\n(four)\n", None),
+            ("[00:09.00]four\n[00:01.00]one\n[00:02.00]\n[00:03.00][00:04.00]two\n[ar:Somebody]", Some("song.lrc")),
+            (ttml, None),
+        ] {
+            let song = Song { audio: "song.mp3".into(), ..Default::default() };
+            let check = Check::of(song, Some(SyncSource::Inline { text: text.into(), file_name: name.map(String::from) })).unwrap();
+            let lines = ops::align_lines_input(check.doc(), None);
+            assert_eq!(lines.len(), 4);
+            for (id, _) in lines {
+                let edit = EditOp::EditLine { line_id: id.clone(), text: "changed".into() };
+                let correction = Correction { edit, now: None, at: None, gain: 9.0 };
+                let edit = serde_json::to_value(correction).unwrap()["edit"].take();
+                let edited = call("edit_lyrics", json!({ "text": text, "fileName": name, "ops": [edit] })).unwrap();
+                let (after, _) = lyrics::parse_lyrics(edited["rendered"].as_str().unwrap(), "", None).unwrap();
+                let left: Vec<String> = ops::all_lines(&after).into_iter().map(line_to_text).collect();
+                let at = ops::all_lines(check.doc()).iter().position(|l| l.id == id).unwrap();
+                assert_eq!(left[at], "changed", "{id} in {left:?}");
+                assert_eq!(left.iter().filter(|l| *l == "changed").count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn edits_name_the_lines_that_lost_their_times() {
+        let text = "[00:01.00]<00:01.00>one <00:02.00>two <00:03.00>\n[00:04.00]<00:04.00>three <00:05.00>";
+        let edit = |ops: Value| call("edit_lyrics", json!({ "text": text, "ops": ops })).unwrap();
+        let edited = edit(json!([{ "op": "insert_line", "after": null, "before": "L2", "text": "new" }, { "op": "edit_line", "line_id": "L2", "text": "three four" }]));
+        assert_eq!(edited["untimedLines"], json!(["L2", "L3"]), "as the result numbers them");
+        assert_eq!(edit(json!([{ "op": "edit_line", "lineId": "L1", "text": "one too" }]))["untimedLines"], json!([]));
+    }
+
+    #[test]
+    fn every_edit_is_described() {
+        let tools = tool_definitions();
+        let edit = tools.as_array().unwrap().iter().find(|t| t["name"] == "edit_lyrics").unwrap();
+        let ops = &edit["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"];
+        for op in ops.as_array().unwrap() {
+            let error = serde_json::from_value::<EditOp>(json!({ "op": op })).err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(!error.contains("unknown variant"), "{error}");
+        }
+        let error = serde_json::from_value::<EditOp>(json!({ "op": "" })).unwrap_err().to_string();
+        assert_eq!(error.matches('`').count() / 2 - 1, ops.as_array().unwrap().len(), "{error}");
+    }
+
+    #[test]
+    fn songs_tell_no_separation_from_none_said() {
+        let song = |args: Value| serde_json::from_value::<Song>(args).unwrap();
+        assert_eq!(song(json!({ "audio": "a.mp3" })).separator_id, None);
+        assert_eq!(song(json!({ "audio": "a.mp3", "separatorId": null })).separator_id, Some(None));
+        let all = song(json!({ "audio": "a.mp3", "separatorId": "mdx-voc-ft", "vocals": "v.wav", "transcriberId": "a,b" }));
+        assert_eq!((all.separator_id, all.transcriber_id), (Some(Some("mdx-voc-ft".into())), Some("a,b".into())));
+        assert_eq!(all.stems.vocals, Some("v.wav".into()));
+    }
 }

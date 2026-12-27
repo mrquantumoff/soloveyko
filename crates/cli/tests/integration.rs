@@ -24,6 +24,7 @@ fn cli_system_models_and_match() {
     let sys_json: Value = serde_json::from_slice(&sys.stdout).unwrap();
     assert!(sys_json.get("os").is_some());
     assert!(sys_json.get("modelsDir").is_some());
+    assert_eq!(sys_json["recommendedTranscriber"], "cohere-transcribe");
     assert!(sys_json.get("fits").unwrap().as_array().unwrap().len() >= 5);
 
     let models = Command::new(bin()).args(["models", "list", "--json"]).output().unwrap();
@@ -181,6 +182,7 @@ fn mcp_stdio_lifecycle_tools_resources_prompts_and_errors() {
 
     let mut child = Command::new(bin())
         .arg("mcp")
+        .env("SOLOVEYKO_MODELS", dir.join("models"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -236,6 +238,8 @@ fn mcp_stdio_lifecycle_tools_resources_prompts_and_errors() {
         "match_batch",
         "sync_song",
         "batch_sync",
+        "write_lyrics",
+        "check_lyrics",
         "inspect_lyrics",
         "realign_lines",
         "edit_lyrics",
@@ -359,6 +363,20 @@ fn mcp_stdio_lifecycle_tools_resources_prompts_and_errors() {
     let missing_stem = rpc(&mut stdin, &mut reader, stem_sync(17, &dir.join("missing.wav")));
     assert_eq!(missing_stem["result"]["isError"], true);
 
+    // write_lyrics and check_lyrics say what is wrong before any model is loaded.
+    let mut tool_error = |id: u64, name: &str, arguments: Value| {
+        let reply = rpc(&mut stdin, &mut reader, json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}}));
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    assert!(tool_error(18, "write_lyrics", json!({"audio": audio_path, "language": "klingon"})).contains("klingon"));
+    assert!(tool_error(19, "write_lyrics", json!({"audio": dir.join("missing.wav")})).contains("does not exist"));
+    assert!(tool_error(20, "write_lyrics", json!({"audio": audio_path, "transcriberId": "omni-1b"})).contains("not a transcriber"));
+    assert!(tool_error(21, "check_lyrics", json!({"audio": audio_path, "outputPath": dir.join("fixed.txt")})).contains("apply"));
+    assert!(tool_error(22, "check_lyrics", json!({"audio": audio_path, "language": "tr", "transcriberId": "cohere-transcribe"})).contains("doesn't know Turkish"));
+    let missing_model = tool_error(23, "check_lyrics", json!({"audio": audio_path, "lyricsText": "hello world", "language": "tr"}));
+    assert!(missing_model.contains("models download qwen3-asr"), "{missing_model}");
+
     // 7. tool execution error sets isError: true
     let missing_file = rpc(&mut stdin, &mut reader, json!({
         "jsonrpc": "2.0",
@@ -383,6 +401,27 @@ fn mcp_stdio_lifecycle_tools_resources_prompts_and_errors() {
     drop(stdin);
     let status = child.wait().unwrap();
     assert!(status.success());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_write_and_check_explain_what_is_missing() {
+    let dir = temp_dir("words");
+    let audio = dir.join("song.wav");
+    fs::write(&audio, b"").unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(bin()).args(args).arg(&audio).env("SOLOVEYKO_MODELS", dir.join("models")).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    assert!(run(&["write"]).contains("models download cohere-transcribe"));
+    assert!(run(&["write", "--lang", "tr"]).contains("models download qwen3-asr"));
+    assert!(run(&["write", "--lang", "klingon"]).contains("Turkish (tr)"));
+    assert!(run(&["check"]).contains("no lyrics"));
+    fs::write(dir.join("song.txt"), "hello world").unwrap();
+    assert!(run(&["check"]).contains("models download"));
+    assert!(run(&["check", "--transcriber", "cohere-transcribe,mdx-voc-ft"]).contains("cohere-transcribe"));
 
     let _ = fs::remove_dir_all(&dir);
 }

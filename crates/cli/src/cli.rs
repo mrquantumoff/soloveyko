@@ -18,12 +18,14 @@ use soloveyko_core::hub;
 use soloveyko_core::lyrics::ops::{self, EditOp};
 use soloveyko_core::lyrics::plain::to_plain_text;
 use soloveyko_core::lyrics::ttml::serialize_ttml;
-use soloveyko_core::lyrics::{self, LyricsDoc, Timing};
+use soloveyko_core::lyrics::{self, LyricsDoc};
 use soloveyko_core::models::{self, Model, Role};
 use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::system::{self, Fit};
+use soloveyko_core::words::Correction;
 
 use crate::integrations::{self, McpClientId};
+use crate::words::{self, Check, SEVERAL_ALIGNERS, SEVERAL_TRANSCRIBERS, Song, default_output, nullable, render_for};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -60,6 +62,10 @@ enum Command {
     Batch(BatchArgs),
     /// Re-align specific lines in an existing lyrics/TTML file.
     Realign(RealignArgs),
+    /// Write the lyrics of a song from what is sung in it, with word times. A draft to correct.
+    Write(WriteArgs),
+    /// Suggest corrections to a song's lyrics: words sung differently, missing lines, lines nobody sings.
+    Check(CheckArgs),
     /// Inspect timing, metadata, word counts and overlaps in a lyrics file (use - for stdin).
     Inspect {
         lyrics: String,
@@ -82,7 +88,7 @@ enum Command {
         #[arg(long, default_value = "")]
         lang: String,
     },
-    /// Print what the CTC aligner hears in an audio file (useful for QA).
+    /// Print the raw characters the aligner hears in an audio file (useful for QA). `write` gives readable lyrics.
     Transcribe {
         audio: PathBuf,
         #[arg(long)]
@@ -148,8 +154,12 @@ enum ModelsAction {
         json: bool,
     },
     /// Download models (or recommended defaults with --recommended).
+    ///
+    /// Transcribers, which `write` and `check` need, are optional and only downloaded by name, for example
+    /// `models download cohere-transcribe`.
     Download {
         ids: Vec<String>,
+        /// The aligner and separator recommended for this computer. Not a transcriber: name one as well if you want it.
         #[arg(long)]
         recommended: bool,
         #[arg(long, conflicts_with = "jsonl")]
@@ -159,7 +169,7 @@ enum ModelsAction {
     },
     /// Add models that aren't in the catalog and download them.
     Add {
-        /// Hugging Face models (owner/name), Hugging Face or ModelScope links, direct .onnx links, or files and folders.
+        /// Hugging Face models (owner/name), Hugging Face or ModelScope links, direct .onnx links, or files and folders. Transcribers are GGUF models that come with an mmproj file.
         #[arg(required = true)]
         sources: Vec<String>,
         /// Only list the models; download them later with `models download`.
@@ -241,7 +251,7 @@ struct SyncArgs {
     format: OutputFormatArg,
     #[arg(long, default_value = "en")]
     lang: String,
-    #[arg(long)]
+    #[arg(long, value_name = "ID,...", help = SEVERAL_ALIGNERS)]
     aligner: Option<String>,
     #[arg(long)]
     separator: Option<String>,
@@ -270,6 +280,82 @@ struct SyncArgs {
 }
 
 #[derive(Args, Debug)]
+struct SongArgs {
+    audio: PathBuf,
+    /// Aligner model, or several separated by commas (see `sync --help`).
+    #[arg(long, value_name = "ID,...")]
+    aligner: Option<String>,
+    /// Separator model, or `none` to listen to the song as it is.
+    #[arg(long, value_name = "ID")]
+    separator: Option<String>,
+    #[command(flatten)]
+    stems: StemArgs,
+}
+
+impl SongArgs {
+    fn song(self, language: Option<String>, transcriber: Option<String>) -> Song {
+        Song {
+            audio: self.audio,
+            language,
+            transcriber_id: transcriber,
+            aligner_id: self.aligner,
+            separator_id: self.separator.map(Some),
+            stems: self.stems.into(),
+        }
+    }
+}
+
+#[derive(Args, Debug)]
+struct WriteArgs {
+    #[command(flatten)]
+    song: SongArgs,
+    /// The language sung, as a code or a name (`es`, `Spanish`). Left out, the transcriber works it out.
+    #[arg(long)]
+    lang: Option<String>,
+    /// Transcriber model [default: the first downloaded one that knows the language].
+    #[arg(long, value_name = "ID")]
+    transcriber: Option<String>,
+    /// Where to write the lyrics [default: next to the audio].
+    #[arg(short, long, conflicts_with = "stdout")]
+    output: Option<PathBuf>,
+    /// Print the lyrics instead of writing a file.
+    #[arg(long, conflicts_with = "json")]
+    stdout: bool,
+    #[arg(long, value_enum, default_value_t = OutputFormatArg::Ttml)]
+    format: OutputFormatArg,
+    /// Replace a file that is already there. Without it, the song is skipped.
+    #[arg(long)]
+    overwrite: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct CheckArgs {
+    #[command(flatten)]
+    song: SongArgs,
+    /// The lyrics to check [default: the matching file next to the audio].
+    #[arg(short, long)]
+    lyrics: Option<PathBuf>,
+    /// The language sung, as a code or a name (`es`, `Spanish`). Left out, the lyrics tell.
+    #[arg(long)]
+    lang: Option<String>,
+    #[arg(long, value_name = "ID,...", help = SEVERAL_TRANSCRIBERS)]
+    transcriber: Option<String>,
+    /// Make the corrections in the lyrics file. Lines with times get new ones where words were added.
+    #[arg(long)]
+    apply: bool,
+    /// Write the corrected lyrics here and leave the lyrics file alone.
+    #[arg(short, long, requires = "apply")]
+    output: Option<PathBuf>,
+    /// Drop corrections that gain less than this. 5 is a slight gain, 50 a clear one.
+    #[arg(long, value_name = "N", default_value_t = 0.0)]
+    min_gain: f32,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
 struct BatchArgs {
     paths: Vec<PathBuf>,
     #[arg(long)]
@@ -286,7 +372,7 @@ struct BatchArgs {
     max_depth: usize,
     #[arg(long, default_value = "en")]
     lang: String,
-    #[arg(long)]
+    #[arg(long, value_name = "ID,...", help = SEVERAL_ALIGNERS)]
     aligner: Option<String>,
     #[arg(long)]
     separator: Option<String>,
@@ -314,7 +400,7 @@ struct RealignArgs {
     to: Option<f64>,
     #[arg(short, long)]
     output: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, value_name = "ID,...", help = SEVERAL_ALIGNERS)]
     aligner: Option<String>,
     #[arg(long)]
     separator: Option<String>,
@@ -363,17 +449,11 @@ struct EditArgs {
     set_lines: Vec<String>,
     #[arg(long = "set-agent", value_name = "IDS=AGENT")]
     set_agents: Vec<String>,
-    #[arg(long, value_name = "JSON_OR_-")]
+    /// Edits as a JSON list, such as the `edit` of the corrections `check --json` prints.
+    #[arg(long, value_name = "JSON_FILE_OR_-")]
     patch: Option<String>,
     #[arg(long)]
     json: bool,
-}
-
-fn deserialize_optional_nullable<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Deserialize::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -402,7 +482,7 @@ struct ManifestObject {
     dry_run: Option<bool>,
     language: Option<String>,
     aligner_id: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    #[serde(default, deserialize_with = "nullable")]
     separator_id: Option<Option<String>>,
 }
 
@@ -450,6 +530,8 @@ fn dispatch(cmd: Command) -> Result<i32> {
         Command::Sync(args) => cmd_sync(args).map(|_| 0),
         Command::Batch(args) => cmd_batch(args),
         Command::Realign(args) => cmd_realign(args).map(|_| 0),
+        Command::Write(args) => cmd_write(args).map(|_| 0),
+        Command::Check(args) => cmd_check(args).map(|_| 0),
         Command::Inspect { lyrics, lang, words, json } => cmd_inspect(&lyrics, &lang, words, json).map(|_| 0),
         Command::Edit(args) => cmd_edit(args).map(|_| 0),
         Command::Convert { input, to, output, lang } => cmd_convert(&input, to, output.as_deref(), &lang).map(|_| 0),
@@ -506,6 +588,7 @@ fn cmd_system(json: bool) -> Result<()> {
     let models_dir = models::models_dir();
     let rec_aligner = info.recommended(Role::Aligner);
     let rec_separator = info.recommended(Role::Separator);
+    let rec_transcriber = info.recommended(Role::Transcriber);
     let fits = system::fits(&info);
 
     if json {
@@ -527,6 +610,7 @@ fn cmd_system(json: bool) -> Result<()> {
             models_dir: PathBuf,
             recommended_aligner: Option<&'a str>,
             recommended_separator: Option<&'a str>,
+            recommended_transcriber: Option<&'a str>,
             fits: Vec<FitEntry<'a>>,
         }
         let payload = Payload {
@@ -534,6 +618,7 @@ fn cmd_system(json: bool) -> Result<()> {
             models_dir,
             recommended_aligner: rec_aligner,
             recommended_separator: rec_separator,
+            recommended_transcriber: rec_transcriber,
             fits: fits
                 .into_iter()
                 .map(|(m, fit, reason)| FitEntry {
@@ -558,11 +643,16 @@ fn cmd_system(json: bool) -> Result<()> {
     }
     println!("Models dir: {}", models_dir.display());
     println!("Recommendation: {}", info.recommendation);
+    if let Some(m) = rec_transcriber.and_then(models::get).filter(|m| !m.installed()) {
+        println!("To write or check lyrics: soloveyko models download {} ({:.2} GB)", m.id, m.download_bytes() as f64 / 1e9);
+    }
     println!();
+    let width = fits.iter().map(|(m, ..)| m.id.len()).max().unwrap_or(0);
     for (m, fit, reason) in fits {
         println!(
-            "{:<14} {:<12} installed={:<5} {reason}",
+            "{:<width$} {:<11} {:<11} installed={:<5} {reason}",
             m.id,
+            m.role.name(),
             fit_label(fit),
             m.installed()
         );
@@ -760,15 +850,23 @@ fn cmd_match(paths: &[PathBuf], max_depth: usize, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn default_sync_output(audio: &Path, format: SyncOutputFormat) -> PathBuf {
-    let mut out = output_path(audio, None);
-    let ext = match format {
-        SyncOutputFormat::Ttml => "ttml",
-        SyncOutputFormat::Lrc | SyncOutputFormat::EnhancedLrc => "lrc",
-        SyncOutputFormat::Json => "json",
-    };
-    out.set_extension(ext);
-    out
+/// Prints how far along a song is, a few times a second at most.
+fn report_progress(audio: &Path) -> impl FnMut(Stage, f32) + use<> {
+    let name = base_name(audio);
+    let mut last: Option<(Stage, Instant)> = None;
+    move |stage, progress| {
+        if last.is_none_or(|(s, at)| s != stage || at.elapsed().as_millis() >= 250) || progress >= 1.0 {
+            last = Some((stage, Instant::now()));
+            eprintln!("{name}: {} ({:.0}%)", stage_label(stage), progress * 100.0);
+        }
+    }
+}
+
+fn print_ending_line(text: &str) {
+    print!("{text}");
+    if !text.ends_with('\n') {
+        println!();
+    }
 }
 
 fn cmd_sync(args: SyncArgs) -> Result<()> {
@@ -798,7 +896,7 @@ fn cmd_sync(args: SyncArgs) -> Result<()> {
     let output = if args.stdout {
         None
     } else {
-        Some(args.output.unwrap_or_else(|| default_sync_output(&args.audio, format)))
+        Some(args.output.unwrap_or_else(|| default_output(&args.audio, format)))
     };
 
     let info_patch = SongInfoPatch {
@@ -824,8 +922,6 @@ fn cmd_sync(args: SyncArgs) -> Result<()> {
 
     let mut pipeline = Pipeline::new(system)?;
     let cancel = AtomicBool::new(false);
-    let mut last_stage: Option<Stage> = None;
-    let mut last_emit = Instant::now();
     let mut res = batch::sync_song(
         &mut pipeline,
         &args.audio,
@@ -833,13 +929,7 @@ fn cmd_sync(args: SyncArgs) -> Result<()> {
         output.as_deref(),
         &opts,
         &cancel,
-        &mut |stage, progress| {
-            if Some(stage) != last_stage || last_emit.elapsed().as_millis() >= 250 || progress >= 1.0 {
-                last_stage = Some(stage);
-                last_emit = Instant::now();
-                eprintln!("{}: {} ({:.0}%)", base_name(&args.audio), stage_label(stage), progress * 100.0);
-            }
-        },
+        &mut report_progress(&args.audio),
     )?;
 
     for notice in &res.notices {
@@ -848,10 +938,7 @@ fn cmd_sync(args: SyncArgs) -> Result<()> {
 
     if args.stdout {
         if let Some(rendered) = res.rendered.take() {
-            print!("{rendered}");
-            if !rendered.ends_with('\n') {
-                println!();
-            }
+            print_ending_line(&rendered);
         }
         return Ok(());
     }
@@ -888,6 +975,69 @@ fn cmd_sync(args: SyncArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn cmd_write(args: WriteArgs) -> Result<()> {
+    let format = args.format.into();
+    let output = if args.stdout { None } else { Some(args.output.unwrap_or_else(|| default_output(&args.song.audio, format))) };
+    let job = words::Write { song: args.song.song(args.lang, args.transcriber), output, format, overwrite: args.overwrite };
+    let system = system::detect();
+    let plan = job.plan(&system)?;
+    let mut res = job.run(&plan, &mut Pipeline::new(system)?, &AtomicBool::new(false), &mut report_progress(&job.song.audio))?;
+    for notice in &res.notices {
+        eprintln!("notice: {notice}");
+    }
+    if args.stdout {
+        print_ending_line(&res.rendered.unwrap_or_default());
+    } else if args.json {
+        res.rendered = None;
+        println!("{}", serde_json::to_string_pretty(&res)?);
+    } else if res.skipped {
+        println!("Skipped: {}", res.skip_reason.unwrap_or_default());
+    } else {
+        let output = res.output.unwrap_or_default();
+        println!("Wrote {} lines, {}/{} words timed -> {}", res.line_count, res.timed_words, res.total_words, output.display());
+    }
+    Ok(())
+}
+
+fn cmd_check(args: CheckArgs) -> Result<()> {
+    let audio = args.song.audio.clone();
+    let mut job = Check::of(args.song.song(args.lang, args.transcriber), args.lyrics.map(SyncSource::File))?;
+    (job.min_gain, job.apply, job.output) = (args.min_gain, args.apply, args.output);
+    let system = system::detect();
+    let plan = job.plan(&system)?;
+    let res = job.run(&plan, &mut Pipeline::new(system)?, &AtomicBool::new(false), &mut report_progress(&audio))?;
+    for notice in &res.notices {
+        eprintln!("notice: {notice}");
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&res)?);
+        return Ok(());
+    }
+    for correction in &res.corrections {
+        println!("{}", correction_text(correction));
+    }
+    match (res.corrections.len(), &res.output) {
+        (0, _) => println!("Nothing to correct."),
+        (n, Some(path)) => println!("Made {n} correction(s) -> {}", path.display()),
+        (n, None) => println!("{n} correction(s) suggested. Pass --apply to make them, or --min-gain to keep only the surer ones."),
+    }
+    Ok(())
+}
+
+/// Such as `1:02.5 L12: "hold me closet" -> "hold me closer" (gain 23)`.
+fn correction_text(correction: &Correction) -> String {
+    let at = correction.at.map(|t| (t * 10.0).round() as u32).map_or("-".into(), |t| format!("{}:{:02}.{}", t / 600, t / 10 % 60, t % 10));
+    let now = correction.now.as_deref().unwrap_or_default();
+    let change = match &correction.edit {
+        EditOp::EditLine { line_id, text } => format!("{line_id}: \"{now}\" -> \"{text}\""),
+        EditOp::DeleteLine { line_id } => format!("{line_id}: remove \"{now}\""),
+        EditOp::InsertLine { after: Some(line), text, .. } => format!("after {line}: add \"{text}\""),
+        EditOp::InsertLine { before: Some(line), text, .. } => format!("before {line}: add \"{text}\""),
+        other => format!("{other:?}"),
+    };
+    format!("{at} {change} (gain {:.0})", correction.gain)
 }
 
 fn cmd_batch(args: BatchArgs) -> Result<i32> {
@@ -1213,20 +1363,6 @@ fn cmd_inspect(lyrics_arg: &str, lang: &str, words: bool, json: bool) -> Result<
     Ok(())
 }
 
-fn serialize_for_path(doc: &LyricsDoc, path: &Path) -> Result<String> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    match ext.as_str() {
-        "lrc" => Ok(to_lrc(doc, doc.timing == Timing::Word)),
-        "txt" => Ok(to_plain_text(doc)),
-        "json" => Ok(serde_json::to_string_pretty(doc)?),
-        _ => Ok(serialize_ttml(doc)),
-    }
-}
-
 fn cmd_edit(args: EditArgs) -> Result<()> {
     if args.lyrics == "-" && args.output.is_none() && !args.stdout {
         bail!("use -o <path> or --stdout when editing lyrics from stdin");
@@ -1281,20 +1417,18 @@ fn cmd_edit(args: EditArgs) -> Result<()> {
         edit_ops.push(EditOp::SnapOverlaps);
     }
 
+    let timing = doc.timing;
     let applied = ops::apply_edits(&mut doc, &edit_ops)?;
     let insp = ops::inspect_doc(&doc, Some(format));
 
     if args.stdout {
         let rendered = serialize_ttml(&doc);
-        print!("{rendered}");
-        if !rendered.ends_with('\n') {
-            println!();
-        }
+        print_ending_line(&rendered);
         return Ok(());
     }
 
     let out_path = args.output.unwrap_or_else(|| PathBuf::from(&args.lyrics));
-    let rendered = serialize_for_path(&doc, &out_path)?;
+    let rendered = render_for(&doc, Some(&out_path), timing)?;
     atomic_write_text(&out_path, &rendered)?;
 
     if args.json {
@@ -1470,6 +1604,37 @@ mod tests {
         assert_eq!(parse_separator_arg(Some("none")), Some(None));
         assert_eq!(parse_separator_arg(Some("NONE")), Some(None));
         assert_eq!(parse_separator_arg(Some("mdx-voc-ft")), Some(Some("mdx-voc-ft")));
+    }
+
+    #[test]
+    fn write_and_check_take_the_models_and_stems_of_a_song() {
+        let cli = Cli::try_parse_from(["soloveyko", "write", "a.mp3", "--lang", "Spanish", "--separator", "none", "--vocals", "v.wav", "--format", "lrc", "--overwrite"]).unwrap();
+        let Command::Write(w) = cli.command else { panic!("expected write") };
+        assert!(w.overwrite && w.output.is_none());
+        let song = w.song.song(w.lang, w.transcriber);
+        assert_eq!((song.language.as_deref(), song.separator_id, song.transcriber_id), (Some("Spanish"), Some(Some("none".into())), None));
+        assert_eq!(song.stems.vocals, Some("v.wav".into()));
+
+        let cli = Cli::try_parse_from(["soloveyko", "check", "a.mp3", "-l", "a.txt", "--transcriber", "x,y", "--aligner", "p,q", "--min-gain", "7.5", "--apply", "-o", "b.txt"]).unwrap();
+        let Command::Check(c) = cli.command else { panic!("expected check") };
+        assert_eq!((c.min_gain, c.apply, c.output), (7.5, true, Some("b.txt".into())));
+        let song = c.song.song(c.lang, c.transcriber);
+        assert_eq!((song.transcriber_id.as_deref(), song.aligner_id.as_deref()), (Some("x,y"), Some("p,q")));
+
+        for wrong in [&["check", "a.mp3", "-o", "b.txt"][..], &["write", "a.mp3", "--stdout", "--json"], &["write", "a.mp3", "--stdout", "-o", "b.ttml"]] {
+            assert!(Cli::try_parse_from([&["soloveyko"], wrong].concat()).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn corrections_read_well() {
+        let correction = |edit, now: Option<&str>, at| correction_text(&Correction { edit, now: now.map(String::from), at, gain: 21.4 });
+        let edit = EditOp::EditLine { line_id: "L2".into(), text: "hold on".into() };
+        assert_eq!(correction(edit, Some("told on"), Some(59.96)), "1:00.0 L2: \"told on\" -> \"hold on\" (gain 21)");
+        let insert = EditOp::InsertLine { after: None, before: Some("L1".into()), text: "hey you".into() };
+        assert_eq!(correction(insert, None, Some(3.0)), "0:03.0 before L1: add \"hey you\" (gain 21)");
+        let delete = EditOp::DeleteLine { line_id: "L9".into() };
+        assert_eq!(correction(delete, Some("bye"), None), "- L9: remove \"bye\" (gain 21)");
     }
 
     #[test]

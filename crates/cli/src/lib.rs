@@ -4,5 +4,6 @@
 pub mod cli;
 pub mod integrations;
 pub mod mcp;
+pub mod words;
 
 pub use cli::run_from_args;
