@@ -25,7 +25,7 @@ use self::paint::Scene;
 use crate::backend::{Sound, SpectrogramImage, blocking, load_spectrogram};
 use crate::editor::{Edge, word_at};
 use crate::format::minutes;
-use crate::layout::{LaneEdge, Lanes, RULER, TimelineView, lane_handle_at, lane_handles, lane_rows};
+use crate::layout::{LaneEdge, Lanes, RULER, TimelineView, lane_handle_at, lane_handles, lane_rows, timeline_height};
 use crate::lyrics_list::click_selection;
 use crate::prefs;
 use crate::session::{Mix, Session};
@@ -319,7 +319,7 @@ impl Timeline {
         }
         let (x, y) = self.local(event.position);
         let Some(mut drag) = self.drag.take() else {
-            let hover = if over { self.hover_at(x, y, cx) } else { (None, CursorStyle::Arrow) };
+            let hover = if over && !cx.has_active_drag() { self.hover_at(x, y, cx) } else { (None, CursorStyle::Arrow) };
             if hover != self.hover {
                 self.hover = hover;
                 cx.notify();
@@ -608,7 +608,7 @@ fn neighbour_times(doc: &LyricsDoc, word: &WordRef) -> impl Iterator<Item = Seco
 
 impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = prefs::get(cx).layout;
+        let layout = prefs::get(cx).layout.clamped(window.viewport_size().height.into());
         let Some(sound) = self.session.read(cx).sound() else { return div() };
         if layout.view == TimelineView::Spectrogram && matches!(self.spectrogram, Spectrogram::None) {
             self.compute_spectrogram(&sound, cx);
@@ -624,7 +624,8 @@ impl Render for Timeline {
                 view = self.view(cx);
             }
         }
-        let height = f32::from(self.bounds.get().size.height);
+        // Not the measured height: that is the last frame's, and would shake the rows during a resize.
+        let height = timeline_height(layout.wave_height, &layout.lanes);
         let rows = lane_rows(height, &layout.lanes);
         let editor = &self.session.read(cx).editor;
         let doc = editor.doc().clone();

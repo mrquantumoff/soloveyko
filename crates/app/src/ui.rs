@@ -7,9 +7,9 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::base::ResizeHandle;
+use gpui_kit::base::{ResizeHandle, ResizeHandleState, resize_handle};
 use gpui_kit::component::scroll::ScrollbarHandle;
-use gpui_kit::component::{InteractiveElementExt as _, Sizable as _, resize_handle};
+use gpui_kit::component::{InteractiveElementExt as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Axis, Bounds, Div, Empty, ElementId, Font, FontFeatures, FontWeight, Hsla, KeyDownEvent, Orientation, Pixels, Point, Role, SharedString, Size, Window, div, font, point, px};
 
@@ -56,8 +56,12 @@ pub fn splitter(
         Resize::Panes => ("panes-splitter", Axis::Horizontal, Orientation::Vertical),
         Resize::Wave => ("wave-splitter", Axis::Vertical, Orientation::Horizontal),
     };
-    let accent = palette(cx).accent;
+    let (accent, border) = (palette(cx).accent, palette(cx).border);
     resize_handle(id, axis)
+        .with_appearance(Rc::new(move |handle, _, _| {
+            let color = if handle.state() == ResizeHandleState::Idle { border } else { accent };
+            Some(div().flex_none().size_full().bg(color).into_any_element())
+        }))
         .on_drag(ResizeDrag(what), |_, _, _, cx| cx.new(|_| Empty))
         .on_double_click(move |_, window, cx| on_reset(window, cx))
         .role(Role::Splitter)
