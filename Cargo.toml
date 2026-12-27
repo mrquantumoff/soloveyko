@@ -9,3 +9,7 @@ license = "MIT"
 
 [profile.release]
 strip = "symbols"
+
+# Unoptimized, a frame takes about 16 ms to draw. The dependencies are built once; the app's own crates stay quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 3

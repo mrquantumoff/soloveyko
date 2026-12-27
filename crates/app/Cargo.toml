@@ -34,6 +34,8 @@ coreml = ["soloveyko-core/coreml", "soloveyko-cli/coreml"]
 cuda = ["soloveyko-core/cuda", "soloveyko-cli/cuda"]
 # Lets a script click, type and take screenshots: see tools/drive/drive.sh.
 driver = ["gpui-kit/driver"]
+# Prints frame times once a second while the app draws.
+profiler = ["gpui-kit/profiler"]
 
 # tools/release/package.py adds the version and the files, which depend on the GPU backend.
 [package.metadata.generate-rpm]

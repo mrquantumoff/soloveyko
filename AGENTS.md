@@ -25,6 +25,7 @@ cargo test -p soloveyko-core --features webgpu
 cargo test -p soloveyko-cli --features webgpu
 python3 -m unittest discover tools/release
 
+cargo run -p soloveyko --features webgpu,profiler     # print frame times and the slowest views every second
 tools/drive/drive.sh start song.flac song.ttml       # look at a change in the real app
 python3 tools/release/package.py webgpu              # installers in dist/
 ```

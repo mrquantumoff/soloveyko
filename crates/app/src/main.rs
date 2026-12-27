@@ -8,6 +8,8 @@ mod dialogs;
 mod editor;
 mod files;
 mod format;
+#[cfg(feature = "profiler")]
+mod frames;
 mod karaoke;
 mod layout;
 mod links;
@@ -71,6 +73,8 @@ fn run_gui(paths: Vec<PathBuf>) {
         prefs::init(cx);
         theme::init(cx);
         workspace::init(cx);
+        #[cfg(feature = "profiler")]
+        frames::init(cx);
         std::thread::spawn(|| {
             if let Err(e) = remote::open_downloads() {
                 eprintln!("couldn't prepare the downloads folder: {e:#}");
@@ -92,6 +96,8 @@ fn run_gui(paths: Vec<PathBuf>) {
             titlebar: Some(TitlebarOptions { title: Some("Soloveyko".into()), ..Default::default() }),
             // The name of the package's desktop file, which gives the window its icon.
             app_id: Some("soloveyko".into()),
+            // Playback is often watched beside another window, so it keeps the screen's refresh rate without focus too.
+            inactive_frame_interval: None,
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(paths, window, cx))).detach_and_log_err(cx);
