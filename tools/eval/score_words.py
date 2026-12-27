@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Scores word starts against the human word times of the JamendoLyrics songs (see fetch_jamendo.py).
+
+    score_words.py <dir> <aligner-id> <separator-id|none>
+"""
+import json, os, pathlib, statistics as st, subprocess, sys, tempfile
+
+root, aligner, separator = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+EVAL = pathlib.Path(__file__).resolve().parents[2] / "target/release/eval"
+
+rows = []
+for truth in sorted((root / "truth").glob("*.json")):
+    want = json.loads(truth.read_text())
+    with tempfile.NamedTemporaryFile(suffix=".json") as words:
+        song = truth.stem
+        run = subprocess.run(
+            [EVAL, aligner, separator, "word", root / f"{song}.mp3", root / "lyrics" / f"{song}.lrc"],
+            env=os.environ | {"WORDS": words.name}, capture_output=True, text=True,
+        )
+        if run.returncode:
+            print(f"FAILED {song}: {run.stderr[-300:]}", file=sys.stderr)
+            continue
+        got = [w for line in json.loads(pathlib.Path(words.name).read_text()) for w in line]
+    assert len(got) == len(want["starts"]), f"{song}: {len(got)} words timed of {len(want['starts'])}"
+    errors = [g[0] - t if g else float("inf") for g, t in zip(got, want["starts"])]
+    rows.append((want["language"], errors, json.loads(run.stdout.splitlines()[-1])))
+
+
+def show(name: str, some: list) -> None:
+    within = lambda s: 100 * st.mean(st.mean(abs(e) <= s for e in errors) for _, errors, _ in some)
+    timed = [e for _, errors, _ in some for e in errors if e != float("inf")]
+    print(f"{name:9} songs={len(some):2} words={sum(len(e) for _, e, _ in some):5}  <=50ms {within(0.05):4.1f}%  <=100ms {within(0.1):4.1f}%  "
+          f"<=300ms {within(0.3):4.1f}%  <=1s {within(1):4.1f}%  median {1000 * st.median(map(abs, timed)):3.0f}ms  "
+          f"mean {1000 * st.mean(map(abs, timed)):4.0f}ms  bias {1000 * st.median(timed):+4.0f}ms  "
+          f"cer {st.mean(r['cer'] for *_, r in some):4.1f}%  {st.mean(r['secs'] for *_, r in some):4.1f}s/song")
+
+
+print(f"== {aligner} + {separator}")
+for language in sorted({l for l, *_ in rows}):
+    show(language, [r for r in rows if r[0] == language])
+show("all", rows)
