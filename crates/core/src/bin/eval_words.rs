@@ -260,19 +260,23 @@ impl Scores {
         for p in planted {
             let entry = self.planted.entry(p.kind).or_default();
             entry[0] += 1;
-            for (i, f) in found.iter().enumerate().filter(|(_, f)| place(&f.edit) == (p.kind == "missing line", p.line.clone())) {
-                let text = match &f.edit {
-                    EditOp::EditLine { text, .. } | EditOp::InsertLine { text, .. } => text.as_str(),
-                    _ => "",
-                };
-                let right = tokens(text) == tokens(p.was.as_deref().unwrap_or_default());
-                if !used[i] {
-                    entry[1] += 1;
-                    entry[2] += usize::from(right);
-                }
+            let was = tokens(p.was.as_deref().unwrap_or_default());
+            let text = |i: usize| match &found[i].edit {
+                EditOp::EditLine { text, .. } | EditOp::InsertLine { text, .. } => text.as_str(),
+                _ => "",
+            };
+            let there: Vec<usize> = (0..found.len()).filter(|&i| !used[i] && place(&found[i].edit) == (p.kind == "missing line", p.line.clone())).collect();
+            // A missing line may come in several, and lines missing next to each other share a place.
+            let runs = (0..there.len()).flat_map(|from| (from + 1..=there.len()).map(move |to| from..to));
+            let heard = |run: &std::ops::Range<usize>| there[run.clone()].iter().flat_map(|&i| tokens(text(i))).collect::<Vec<_>>();
+            let Some((wrong, run)) = runs.map(|run| (edits(&heard(&run), &was).0, run)).min_by_key(|(wrong, _)| *wrong) else { continue };
+            entry[1] += 1;
+            entry[2] += usize::from(wrong == 0);
+            for &i in &there[run] {
                 used[i] = true;
                 if verbose {
-                    println!("  {} {}: {:?} -> {text:?} ({:.0}); was {:?}", if right { "right" } else { "found" }, p.kind, f.now.as_deref().unwrap_or(""), f.gain, p.was.as_deref().unwrap_or(""));
+                    let f = &found[i];
+                    println!("  {} {}: {:?} -> {:?} ({:.0}); was {:?}", if wrong == 0 { "right" } else { "found" }, p.kind, f.now.as_deref().unwrap_or(""), text(i), f.gain, p.was.as_deref().unwrap_or(""));
                 }
             }
         }
