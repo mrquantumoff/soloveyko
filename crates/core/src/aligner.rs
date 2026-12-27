@@ -1,6 +1,7 @@
 //! Word-level forced alignment with CTC acoustic models.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -63,6 +64,11 @@ pub struct Aligner {
     /// Some exports also ask which samples are padding. None are.
     mask_input: Option<String>,
     fbank: Fbank,
+    alphabet: Arc<Alphabet>,
+}
+
+/// How a model spells words. Its emissions mean nothing without it, and it outlives the model.
+pub struct Alphabet {
     /// Lowercase character → output class.
     chars: HashMap<char, u32>,
     /// (lowercase, uppercase) class pairs whose probabilities are merged, since lyric capitalization is arbitrary.
@@ -85,56 +91,11 @@ impl Aligner {
         pieces.resize(pieces.len().max(ctc.blank as usize + 1), String::new());
         // Rows are reordered the same way, so the blank comes first whatever the model.
         pieces.swap(BLANK as usize, ctc.blank as usize);
-        let mut chars = HashMap::new();
-        for (id, piece) in pieces.iter().enumerate() {
-            let mut it = piece.chars();
-            if let (Some(c), None) = (it.next(), it.next())
-                && (c.is_alphanumeric() || c == '\'')
-            {
-                chars.entry(c).or_insert(id as u32);
-            }
-        }
-        let fold = chars
-            .iter()
-            .filter_map(|(&c, &lower)| {
-                let mut up = c.to_uppercase();
-                let (Some(u), None) = (up.next(), up.next()) else { return None };
-                (u != c).then(|| chars.get(&u).map(|&upper| (lower, upper))).flatten()
-            })
-            .collect();
-        Ok(Aligner { session, ctc, audio_input, mask_input, fbank: Fbank::default(), chars, fold, pieces })
+        Ok(Aligner { session, ctc, audio_input, mask_input, fbank: Fbank::default(), alphabet: Arc::new(Alphabet::new(pieces)) })
     }
 
-    pub fn tokenize(&self, word: &str) -> Vec<u32> {
-        let lower = word.replace(['’', '‘', 'ʼ'], "'").to_lowercase();
-        let lookup = |c: char| self.chars.get(&c).or_else(|| c.to_uppercase().next().and_then(|u| self.chars.get(&u))).copied();
-        // A character the vocabulary lacks is written with the ones it has: without its accents, taken apart
-        // (Hangul syllables), or else romanized.
-        let spell = |c: char| -> Vec<u32> {
-            if let Some(id) = lookup(c) {
-                return vec![id];
-            }
-            if !c.is_alphanumeric() {
-                return Vec::new();
-            }
-            let parts: Vec<u32> = DecomposingNormalizerBorrowed::new_nfkd().normalize_iter(std::iter::once(c)).filter_map(lookup).collect();
-            if parts.is_empty() { deunicode::deunicode_char(c).unwrap_or("").to_lowercase().chars().filter_map(lookup).collect() } else { parts }
-        };
-        lower.chars().flat_map(spell).collect()
-    }
-
-    /// What the model hears, ignoring the lyrics: best class per frame, repeats collapsed, blanks dropped.
-    pub fn greedy_transcript(&self, em: &Emissions) -> String {
-        let mut out = String::new();
-        let mut prev = u32::MAX;
-        for row in em.logp.chunks(em.vocab) {
-            let best = row[..em.vocab - 1].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(i, _)| i as u32);
-            if best != prev && best != BLANK {
-                out.push_str(self.pieces.get(best as usize).map_or("", String::as_str));
-            }
-            prev = best;
-        }
-        out.split_whitespace().collect::<Vec<_>>().join(" ")
+    pub fn alphabet(&self) -> Arc<Alphabet> {
+        self.alphabet.clone()
     }
 
     /// Runs the model over windows with 2 s of context on each side, then stitches the centre frames.
@@ -175,7 +136,7 @@ impl Aligner {
             let (frames, v) = (shape[1] as usize, shape[2] as usize);
             vocab = v + 1;
             ensure!(FRAMES.contains(&frames) && frames >= ctx_frames + win_frames + self.ctc.late, "the model returned {frames} frames for a window; {} are needed", INPUT / HOP - 1);
-            ensure!(v >= self.pieces.len(), "the model scores {v} characters but lists {}", self.pieces.len());
+            ensure!(v >= self.alphabet.pieces.len(), "the model scores {v} characters but lists {}", self.alphabet.pieces.len());
             let mut row = vec![0f32; v];
             for f in (ctx_frames..ctx_frames + win_frames).map(|f| f + self.ctc.late) {
                 row.copy_from_slice(&out[f * v..(f + 1) * v]);
@@ -183,7 +144,7 @@ impl Aligner {
                 let lse = max + row.iter().map(|x| (x - max).exp()).sum::<f32>().ln();
                 row.iter_mut().for_each(|x| *x -= lse);
                 row.swap(BLANK as usize, self.ctc.blank as usize);
-                for &(lo, up) in &self.fold {
+                for &(lo, up) in &self.alphabet.fold {
                     let (a, b) = (row[lo as usize], row[up as usize]);
                     let m = a.max(b);
                     row[lo as usize] = m + ((a - m).exp() + (b - m).exp()).ln();
@@ -196,6 +157,62 @@ impl Aligner {
         let frames = wav.len().div_ceil(HOP).min(logp.len() / vocab);
         logp.truncate(frames * vocab);
         Ok(Emissions { logp, frames, vocab, frame_secs: HOP as f64 / SAMPLE_RATE as f64 })
+    }
+}
+
+impl Alphabet {
+    /// `pieces` holds the text of every output class, the blank first.
+    fn new(pieces: Vec<String>) -> Self {
+        let mut chars = HashMap::new();
+        for (id, piece) in pieces.iter().enumerate() {
+            let mut it = piece.chars();
+            if let (Some(c), None) = (it.next(), it.next())
+                && (c.is_alphanumeric() || c == '\'')
+            {
+                chars.entry(c).or_insert(id as u32);
+            }
+        }
+        let fold = chars
+            .iter()
+            .filter_map(|(&c, &lower)| {
+                let mut up = c.to_uppercase();
+                let (Some(u), None) = (up.next(), up.next()) else { return None };
+                (u != c).then(|| chars.get(&u).map(|&upper| (lower, upper))).flatten()
+            })
+            .collect();
+        Alphabet { chars, fold, pieces }
+    }
+
+    pub fn tokenize(&self, word: &str) -> Vec<u32> {
+        let lower = word.replace(['’', '‘', 'ʼ'], "'").to_lowercase();
+        let lookup = |c: char| self.chars.get(&c).or_else(|| c.to_uppercase().next().and_then(|u| self.chars.get(&u))).copied();
+        // A character the vocabulary lacks is written with the ones it has: without its accents, taken apart
+        // (Hangul syllables), or else romanized.
+        let spell = |c: char| -> Vec<u32> {
+            if let Some(id) = lookup(c) {
+                return vec![id];
+            }
+            if !c.is_alphanumeric() {
+                return Vec::new();
+            }
+            let parts: Vec<u32> = DecomposingNormalizerBorrowed::new_nfkd().normalize_iter(std::iter::once(c)).filter_map(lookup).collect();
+            if parts.is_empty() { deunicode::deunicode_char(c).unwrap_or("").to_lowercase().chars().filter_map(lookup).collect() } else { parts }
+        };
+        lower.chars().flat_map(spell).collect()
+    }
+
+    /// What the model hears, ignoring the lyrics: best class per frame, repeats collapsed, blanks dropped.
+    pub fn greedy_transcript(&self, em: &Emissions) -> String {
+        let mut out = String::new();
+        let mut prev = u32::MAX;
+        for row in em.logp.chunks(em.vocab) {
+            let best = row[..em.vocab - 1].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(i, _)| i as u32);
+            if best != prev && best != BLANK {
+                out.push_str(self.pieces.get(best as usize).map_or("", String::as_str));
+            }
+            prev = best;
+        }
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 }
 

@@ -1,6 +1,7 @@
 //! Audio → (optional vocal separation) → frame emissions, with caching between runs.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
@@ -9,7 +10,7 @@ use ort::environment::Environment;
 use ort::session::Session;
 use serde::{Deserialize, Serialize};
 
-use crate::aligner::{self, Aligner, Emissions};
+use crate::aligner::{self, Aligner, Alphabet, Emissions};
 use crate::audio::{self, Audio};
 use crate::engine::{self, Device};
 use crate::models::{self, Kind, Role};
@@ -119,9 +120,9 @@ pub struct Pipeline {
     vocals: Option<((PathBuf, Version), Audio)>,
     /// The loaded aligner: which one, the device it runs on, and the model.
     aligner: Option<(Version, Device, Aligner)>,
-    emissions: Option<(Heard, Emissions)>,
+    emissions: Option<(Heard, Emissions, Arc<Alphabet>)>,
     /// Emissions of the adlib stem, when the last request had one.
-    adlibs: Option<(Heard, Emissions)>,
+    adlibs: Option<(Heard, Emissions, Arc<Alphabet>)>,
     /// Things the user should know about the last run, such as a GPU fallback.
     notices: Vec<String>,
 }
@@ -211,20 +212,20 @@ impl Pipeline {
         progress: &mut dyn FnMut(Stage, f32),
     ) -> Result<&Emissions> {
         let (voice, adlibs) = (req.voice(), req.adlibs());
-        self.emissions.take_if(|(heard, _)| *heard != voice);
-        self.adlibs.take_if(|(heard, _)| Some(&*heard) != adlibs.as_ref());
+        self.emissions.take_if(|(heard, ..)| *heard != voice);
+        self.adlibs.take_if(|(heard, ..)| Some(&*heard) != adlibs.as_ref());
         if self.emissions.is_none() {
-            let emissions = self.hear(&voice, cancel, progress)?;
-            self.emissions = Some((voice, emissions));
+            let (emissions, alphabet) = self.hear(&voice, cancel, progress)?;
+            self.emissions = Some((voice, emissions, alphabet));
         }
         if let Some(adlibs) = adlibs.filter(|_| self.adlibs.is_none()) {
-            let emissions = self.hear(&adlibs, cancel, progress)?;
-            self.adlibs = Some((adlibs, emissions));
+            let (emissions, alphabet) = self.hear(&adlibs, cancel, progress)?;
+            self.adlibs = Some((adlibs, emissions, alphabet));
         }
         Ok(&self.emissions.as_ref().unwrap().1)
     }
 
-    fn hear(&mut self, heard: &Heard, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<Emissions> {
+    fn hear(&mut self, heard: &Heard, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<(Emissions, Arc<Alphabet>)> {
         const RATE: u32 = aligner::SAMPLE_RATE as u32;
         let aligner_model = models::get(&heard.aligner.id).context("unknown aligner")?;
         if aligner_model.role != Role::Aligner {
@@ -264,10 +265,11 @@ impl Pipeline {
                 let (session, device) = self.load(aligner_model, Device::Cpu)?;
                 let mut aligner = Aligner::new(aligner_model, session)?;
                 let em = aligner.emissions(&wav, cancel, &mut |p| progress(Stage::Analyzing, p))?;
+                let alphabet = aligner.alphabet();
                 self.aligner = Some((heard.aligner.clone(), device, aligner));
-                Ok(em)
+                Ok((em, alphabet))
             }
-            result => result,
+            result => Ok((result?, aligner.alphabet())),
         }
     }
 
@@ -275,7 +277,7 @@ impl Pipeline {
     /// [`Pipeline::emissions`] call.
     pub fn align(&self, lines: &[LineText], range: Option<(f64, f64)>, progress: &mut dyn FnMut(f32)) -> Result<Vec<LineTimes>> {
         let voice = self.cached().context("emissions missing after computation")?;
-        let adlibs = self.adlibs.as_ref().map(|(_, e)| e);
+        let adlibs = self.adlibs.as_ref().map(|(_, e, _)| e);
         sync::sync_lines(voice, adlibs, &|w| self.tokenize(w), lines, range, progress)
     }
 
@@ -289,17 +291,17 @@ impl Pipeline {
 
     /// Emissions from the last successful [`Pipeline::emissions`] call.
     pub fn cached(&self) -> Option<&Emissions> {
-        self.emissions.as_ref().map(|(_, e)| e)
+        self.emissions.as_ref().map(|(_, e, _)| e)
     }
 
     /// Greedy transcript of the cached emissions (a check on what the model hears).
     pub fn transcript(&self) -> Option<String> {
-        Some(self.aligner.as_ref()?.2.greedy_transcript(self.cached()?))
+        self.emissions.as_ref().map(|(_, emissions, alphabet)| alphabet.greedy_transcript(emissions))
     }
 
-    /// Token ids for `word` under the currently loaded aligner.
+    /// Token ids for `word` as the aligner of the cached emissions spells it.
     pub fn tokenize(&self, word: &str) -> Vec<u32> {
-        self.aligner.as_ref().map(|(_, _, a)| a.tokenize(word)).unwrap_or_default()
+        self.emissions.as_ref().map(|(_, _, alphabet)| alphabet.tokenize(word)).unwrap_or_default()
     }
 }
 
