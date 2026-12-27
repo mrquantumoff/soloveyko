@@ -77,6 +77,12 @@ const BS_ROFORMER: Spectral = Spectral {
     masks: true,
 };
 
+/// 8 s chunks and the vocals' own spectrum, the real numbers of a channel before its imaginary ones.
+const MEL_ROFORMER: Spectral = {
+    let layout = Layout { first: 0, channel: 2 * 1025 * 801, bin: 801, frame: 1, part: 1025 * 801 };
+    Spectral { hop: 441, frames: 801, input: layout, output: layout, masks: false }
+};
+
 const OMNI_TOKENIZER_SHA: &str = "8aa11a1092142ef472537476ef6e76541123e2f0d789b79f3ebd119008240b1e";
 
 pub static CATALOG: &[Model] = &[
@@ -156,6 +162,25 @@ pub static CATALOG: &[Model] = &[
         source: None,
     },
     Model {
+        id: "music-lyrics",
+        name: "Music Lyrics (w2v-BERT)",
+        role: Role::Aligner,
+        kind: Kind::Aligner(Ctc { input: Input::Fbank, blank: 0, holds: false, late: 1 }),
+        description: "Trained on songs rather than speech. Hears lyrics best of all in our tests and works on the full mix, without vocal separation. Knows far fewer characters than Omnilingual.",
+        files: &[
+            RemoteFile { name: "model.safetensors", url: hf!("mrfakename/w2v-bert-2.0-music-lyrics-ctc", "1be91455793f86de803ac0707303a0998e423ce1", "model.safetensors"), size: 2_325_850_852, sha256: Some("4293e75411c7fca47d553a0237fefe37694bf004253e9e4fe6fd7c84483d5b9d") },
+            RemoteFile { name: "config.json", url: hf!("mrfakename/w2v-bert-2.0-music-lyrics-ctc", "1be91455793f86de803ac0707303a0998e423ce1", "config.json"), size: 1_863, sha256: Some("e6783eb91bda47dac26e32c7ed0abf8cbaf8d558b28fa3e85788030b76b11e55") },
+            RemoteFile { name: "vocab.json", url: hf!("mrfakename/w2v-bert-2.0-music-lyrics-ctc", "1be91455793f86de803ac0707303a0998e423ce1", "vocab.json"), size: 12_488, sha256: Some("2d9fa2ffb8a0b24ddc33cd30b6a7217dcda08a0a55115d50df9cd9ee23aae6ff") },
+        ],
+        vram_mb: 3_500,
+        ram_mb: 4_000,
+        cpu_secs_per_min: 20,
+        license: "MIT",
+        languages: "Latin, Cyrillic, Greek, Arabic, Hebrew, Thai, Japanese, Korean and common Chinese characters",
+        entry: "model.safetensors",
+        source: None,
+    },
+    Model {
         id: "mdx-voc-ft",
         name: "UVR MDX-Net Voc FT",
         role: Role::Separator,
@@ -201,6 +226,21 @@ pub static CATALOG: &[Model] = &[
         license: "MIT (ONNX export); weights trained by viperx, terms unverified",
         languages: "any",
         entry: "bs_roformer_ep317_sdr12.9755.onnx",
+        source: None,
+    },
+    Model {
+        id: "mel-roformer",
+        name: "Mel-Band RoFormer (Kim)",
+        role: Role::Separator,
+        kind: Kind::Separator(Arch::Spectral(MEL_ROFORMER)),
+        description: "The same kind of network as BS-RoFormer in less than half the time and memory. Still slower than the MDX-Net models, and very slow on the CPU.",
+        files: &[RemoteFile { name: "mel-roformer.fp16.onnx", url: hf!("audiojs/mel-roformer", "c1aba02c00a0bee852d6754fe6ede8164f90a4b3", "mel-roformer.fp16.onnx"), size: 464_050_097, sha256: Some("adcbbb826f12453fbb86652b503242d565a9c81cdef1bca2fe0e54752eba91ef") }],
+        vram_mb: 5_000,
+        ram_mb: 4_700,
+        cpu_secs_per_min: 510,
+        license: "MIT",
+        languages: "any",
+        entry: "mel-roformer.fp16.onnx",
         source: None,
     },
 ];

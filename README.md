@@ -97,6 +97,7 @@ The desktop app (`soloveyko`) and the standalone headless binary (`soloveyko-cli
 soloveyko system --json                                 # hardware info and recommended models
 soloveyko models list --json                            # installed models and fit
 soloveyko models download --recommended                 # download default aligner + separator
+soloveyko models add facebook/wav2vec2-base-960h        # add and download a model that isn't in the list
 soloveyko match ~/Music/album --json                    # preview audio/lyrics pairings and guesses
 soloveyko batch ~/Music/album --jsonl                   # batch-sync folders (streams NDJSON events)
 soloveyko sync song.mp3 --lyrics song.txt --transcript  # sync one file and print what the model heard
@@ -113,7 +114,7 @@ soloveyko open song.mp3 song.ttml                       # open synced files in t
 
 ### MCP server
 
-`soloveyko mcp` (or `soloveyko-cli mcp`) runs the server over stdio. It offers these tools: `system_info`, `list_models`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio` and `convert_lyrics`. It also offers the resources `soloveyko://system`, `soloveyko://models` and `soloveyko://cache`, plus workflow prompts. Agents can pass `vocals` and `adlibs` files to `sync_song`, `realign_lines` and the pairs of `batch_sync`, and `vocals` to `transcribe_audio`. The server keeps models loaded between calls. It also keeps the last song's acoustic emissions, so follow-up `transcribe_audio` and `realign_lines` calls skip the neural network.
+`soloveyko mcp` (or `soloveyko-cli mcp`) runs the server over stdio. It offers these tools: `system_info`, `list_models`, `add_model`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio` and `convert_lyrics`. It also offers the resources `soloveyko://system`, `soloveyko://models` and `soloveyko://cache`, plus workflow prompts. Agents can pass `vocals` and `adlibs` files to `sync_song`, `realign_lines` and the pairs of `batch_sync`, and `vocals` to `transcribe_audio`. The server keeps models loaded between calls. It also keeps the last song's acoustic emissions, so follow-up `transcribe_audio` and `realign_lines` calls skip the neural network.
 
 In the desktop app, **Settings** adds the server to Claude Code, Claude Desktop and Codex. Turn on auto-enable to add it to every detected client and keep its path current at each start. The same works from the terminal:
 
@@ -146,11 +147,31 @@ The Models panel detects your GPU and VRAM, recommends a setup, and labels every
 | Omnilingual 1B | 2.0 GB | 3.5 GB | 6.9 GB | **Default** wherever it fits |
 | Omnilingual 3B | 6.2 GB | 7.6 GB | 17 GB | Same word timing as 1B, slower, low self-confidence |
 | Omnilingual 7B | 13.1 GB | 14.5 GB | 35 GB | No accuracy gain in our tests |
+| Music Lyrics (w2v-BERT) | 2.3 GB | 3.5 GB | 4.0 GB | Trained on songs. Loses its place least and transcribes best in our tests; word ends are less exact |
 | UVR MDX-Net Voc FT | 67 MB | 2.6 GB | 2.5 GB | **Default** vocal separation before alignment |
 | UVR MDX-Net Kim Vocal 2 | 67 MB | 2.6 GB | 2.5 GB | Same network as Voc FT, trained separately; same timing in our tests |
 | BS-RoFormer (viperx 1297) | 645 MB | 11 GB | 8.9 GB | Much cleaner vocals (character error rate 51.6% vs 60.0%), same line timing, about 7× slower |
+| Mel-Band RoFormer (Kim) | 464 MB | 5.0 GB | 4.7 GB | Leaves fewer words misplaced than Voc FT; less than half the time and memory of BS-RoFormer, about 3× slower than Voc FT |
 
 On dedicated GPUs, 2 GB is kept free for the desktop. A model that doesn't fit runs on the CPU, and the app shows a notice if a GPU run fails and falls back.
+
+### Adding your own models
+
+**Add a model…** in the Models panel, `soloveyko models add` and the `add_model` MCP tool all take:
+
+- a Hugging Face model, as `owner/name` or a link to it, one of its folders or one of its files
+- a ModelScope link
+- a direct https link to an `.onnx` file
+- a file or folder on this computer, which is copied
+
+The app reads the model's headers, works out what it does and how to run it, and says why if it can't. Nothing big is downloaded before that. Added models work everywhere the built-in ones do, and removing one also takes it off the list. The memory figures shown for them are estimates.
+
+| Task | What runs |
+|---|---|
+| Aligner | CTC speech models that write single characters and give a frame every 20 ms. As Hugging Face checkpoints: wav2vec 2.0 (with XLS-R and MMS), HuBERT and w2v-BERT, with `.safetensors` weights. As ONNX: any network that takes 16 kHz audio or w2v-BERT features. |
+| Vocal separator | ONNX exports of BS-RoFormer and Mel-Band RoFormer that take a spectrum or a waveform, and MDX-Net models that Ultimate Vocal Remover knows. |
+
+Whisper, Qwen, Parakeet and other models that write word pieces can't be used, since they don't say when each letter is sung. Neither can phoneme models. If a Hugging Face model only has PyTorch weights, the app uses the `.safetensors` copy that Hugging Face's converter proposed to its owner, if there is one. Set `HF_TOKEN` to use private models and ones that ask you to accept their terms.
 
 ### How the recommendation was chosen
 
@@ -162,8 +183,25 @@ We tested on 18 hard-to-understand rap songs: Nettspend, Yeat, Playboi Carti, Ma
 | 1B | 59.8% | 97.2% | ~3 s |
 | 3B | 60.6% | 97.6% | ~4 s |
 | 7B | 55.9% | 94.9% | slow on 16 GB |
+| Music Lyrics | 61.3% | 96.9% | ~3 s |
 
 1B and 3B put 88% of words within 50 ms of each other. 1B is twice as fast, transcribes sung vocals best (59.9% CER against 72.5% for 3B), and flags 16% of words for review where 3B flags 52%.
+
+Hand-timed words are a finer test. We scored 24 songs of [JamendoLyrics](https://github.com/f90/jamendolyrics) (English, French, German and Spanish, 5,797 words) by how far each word's start is from the time a person gave it:
+
+| Model | Vocal separation | Starts within 50 ms | Within 100 ms | Within 1 s | Ends within 100 ms | Character errors | Time per song |
+|---|---|---|---|---|---|---|---|
+| 1B | MDX-Net Voc FT | 61.8% | 86.8% | 96.8% | 62.9% | 23.0% | ~6 s |
+| 1B | Mel-Band RoFormer | 62.3% | 87.6% | 98.2% | 63.4% | 19.2% | ~17 s |
+| Music Lyrics | None | 59.4% | 85.4% | 98.8% | 54.4% | 14.1% | ~3 s |
+| Music Lyrics | MDX-Net Voc FT | 58.8% | 85.8% | 99.1% | 54.3% | 13.1% | ~7 s |
+| Music Lyrics | Mel-Band RoFormer | 59.8% | 86.0% | 99.3% | 54.4% | 11.9% | ~17 s |
+
+Music Lyrics puts about a third as many words more than a second off, and hears the words well enough in the full mix to need no vocal separation. 1B places the words it gets right a little more exactly, mostly their ends. So try Music Lyrics on songs where 1B loses its place. Its training songs aren't published, so some of these may be among them.
+
+1B stays the default because it knows the characters of 1,600+ languages. Music Lyrics knows Latin, Cyrillic, Greek, Arabic, Hebrew, Thai, Japanese and Korean, and only the most common Chinese characters.
+
+No CTC model bigger than Omnilingual 7B turned up on Hugging Face, and size didn't help here anyway: training on songs did.
 
 ## Building
 
@@ -225,6 +263,15 @@ python3 tools/eval/fetch_lrclib.py ~/Music/test     # fetch lyrics/<song>.lrc
 tools/eval/run.sh ~/Music/test omni1b omni-1b mdx-voc-ft
 ```
 
+`fetch_jamendo.py` and `score_words.py` score word times against JamendoLyrics:
+
+```sh
+python3 tools/eval/fetch_jamendo.py target/jamendo 6    # six songs per language
+python3 tools/eval/score_words.py target/jamendo music-lyrics none
+```
+
+`STAR=logp,...` scores the alignment with other costs for the wildcard that covers sounds the lyrics leave out.
+
 `BG=penalty[:flags[:lead_in]],...` scores the backing-vocal pass against where each `(...)` group sits in the LRC text: how many groups start between the lead words around them, how many land on the lead's identical word, run over 1.5 s or tear apart. Flag `c` sings each group as one phrase, `w` forgets where groups sat (as the editor does), and `lead_in` is how early before the line's first word adlibs may start. On the ten LRCLIB songs with 10+ adlib groups (332 groups), the old pass (`BG=0:w:1`) placed 41.9% of groups, put 10.4% of adlib words on the lead's identical word and tore 30% of groups apart; the app's settings (`BG=6:cw:0`) place 86.1%, with 1.4% and 0.6%. A lead/backing splitter (UVR Karaoke 2) was also tried: the aligner heard no words in its backing stem, so it isn't used.
 
 `LINE_TIMES=slack:per_second:max,...` scores alignment with line times: it gives the aligner every other line's LRC time, pulled with those settings, and scores the lines in between. It repeats this with every time 7 s late (`shifted`) and with one in five of them 4 s wrong (`some_wrong`). The app uses `0.3:10:30`; `0.3:10:0` is the alignment without line times.
@@ -233,4 +280,4 @@ tools/eval/run.sh ~/Music/test omni1b omni-1b mdx-voc-ft
 
 ## Licences
 
-The code is MIT. The Inter fonts in `crates/app/assets/fonts` are under the SIL Open Font License; their family name is changed so an installed Inter doesn't replace them. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT and Kim Vocal 2 come from the Ultimate Vocal Remover project's public model repository; check their terms before redistributing. The BS-RoFormer ONNX export ([xycld/BS-RoFormer-ONNX](https://huggingface.co/xycld/BS-RoFormer-ONNX)) is MIT; its weights were trained by viperx on MUSDB18-HQ plus other songs, and their terms are unverified.
+The code is MIT. The Inter fonts in `crates/app/assets/fonts` are under the SIL Open Font License; their family name is changed so an installed Inter doesn't replace them. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT and Kim Vocal 2 come from the Ultimate Vocal Remover project's public model repository; check their terms before redistributing. The BS-RoFormer ONNX export ([xycld/BS-RoFormer-ONNX](https://huggingface.co/xycld/BS-RoFormer-ONNX)) is MIT; its weights were trained by viperx on MUSDB18-HQ plus other songs, and their terms are unverified. Music Lyrics ([mrfakename/w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc)) is MIT. So is Mel-Band RoFormer, trained by Kimberley Jensen ([ONNX export by audiojs](https://huggingface.co/audiojs/mel-roformer)). Models you add have their own licences, and many on Hugging Face forbid commercial use. The Models panel shows what each one states.

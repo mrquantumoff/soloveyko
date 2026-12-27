@@ -11,9 +11,9 @@ Soloveyko is a native desktop app, built with GPUI and GPUI Kit, that turns plai
   - `karaoke/`: the preview. `lyrics_list.rs`, `transport.rs`, `top_bar.rs`, `status_bar.rs`, `models_panel.rs` and `dialogs/`: the other panels.
   - `player/`: playback at any speed. `backend.rs`: decoding, peaks and spectrograms. `remote.rs`: downloads songs from links and deletes them afterwards. `updates.rs`: the updater.
   - `theme.rs`: colours and fonts, applied to GPUI Kit's theme. `ui.rs`: small shared widgets. `prefs.rs`: saved settings.
-- `crates/core/` (`soloveyko-core`): the alignment engine. Vocal separation (`separate.rs`), CTC alignment (`ctc.rs`, `aligner.rs`), the pipeline (`pipeline.rs`, `sync.rs`), model catalogue and downloads (`models.rs`), hardware detection (`system.rs`), Spotify lookups and yt-dlp downloads (`remote.rs`), lyrics parsers/ops (`lyrics/`), and batch orchestration (`batch.rs`). Binaries live in `src/bin`.
+- `crates/core/` (`soloveyko-core`): the alignment engine. Vocal separation (`separate.rs`), CTC alignment (`ctc.rs`, `aligner.rs`), the pipeline (`pipeline.rs`, `sync.rs`), model catalogue and downloads (`models.rs`), models added by the user (`hub.rs` inspects a link, `custom.rs` stores them, `native.rs` writes the ONNX graph of a Hugging Face checkpoint), hardware detection (`system.rs`), Spotify lookups and yt-dlp downloads (`remote.rs`), lyrics parsers/ops (`lyrics/`), and batch orchestration (`batch.rs`). Binaries live in `src/bin`.
 - `crates/cli/` (`soloveyko-cli`): headless CLI (`cli.rs`) and stdio MCP server (`mcp.rs`), also embedded into the `soloveyko` desktop binary.
-- `tools/eval/`: alignment scoring against LRCLIB timestamps. `tools/release/`: builds the installers and the updater manifest. `tools/drive/`: runs the real app in a hidden session and sends it clicks and keys. `packaging/`: desktop file and Windows setup.
+- `tools/eval/`: alignment scoring against LRCLIB line times and JamendoLyrics word times. `tools/release/`: builds the installers and the updater manifest. `tools/drive/`: runs the real app in a hidden session and sends it clicks and keys. `packaging/`: desktop file and Windows setup.
 
 ## Commands
 
