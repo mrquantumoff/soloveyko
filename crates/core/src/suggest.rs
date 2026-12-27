@@ -394,10 +394,12 @@ pub fn shared(mut runs: Vec<Vec<Suggestion>>) -> Vec<Suggestion> {
     out
 }
 
+/// A line is put in after the one before it, so that one can only go afterwards.
 fn place(s: &Suggestion) -> (usize, usize) {
     match s.change {
-        Change::Insert { before, .. } => (before, 0),
-        Change::Edit { line, .. } | Change::Delete { line } => (line, 1),
+        Change::Edit { line, .. } => (line + 1, 0),
+        Change::Insert { before, .. } => (before, 1),
+        Change::Delete { line } => (line + 1, 2),
     }
 }
 
@@ -516,5 +518,16 @@ mod tests {
         assert_eq!(shared(runs.clone()), [insert(1.0), edit(1, "Hold me", 3.0)]);
         assert_eq!(shared(runs[..1].to_vec()), runs[0]);
         assert!(shared(vec![]).is_empty());
+    }
+
+    #[test]
+    fn a_line_goes_only_after_the_ones_put_in_next_to_it() {
+        let change = |change| Suggestion { change, gain: 9.0 };
+        let insert = |before| change(Change::Insert { before, text: "new".into(), start: 0.0, end: 1.0 });
+        let edit = |line| change(Change::Edit { line, text: "other".into() });
+        let delete = |line| change(Change::Delete { line });
+        let mut all = vec![delete(1), delete(0), insert(2), insert(1), insert(0), edit(2)];
+        all.sort_by_key(place);
+        assert_eq!(all, [insert(0), insert(1), delete(0), insert(2), delete(1), edit(2)]);
     }
 }

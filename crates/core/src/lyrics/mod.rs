@@ -53,6 +53,8 @@ pub fn parse_lyrics(text: &str, language: &str, file_name: Option<&str>) -> Resu
     if doc.language.is_empty() && !language.is_empty() {
         doc.language = language.to_string();
     }
+    // Files may name two lines the same, or only some of them, and edits go by name.
+    ops::dedupe_line_ids(&mut doc);
     Ok((doc, format))
 }
 

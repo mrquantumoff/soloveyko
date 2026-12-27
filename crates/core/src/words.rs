@@ -28,7 +28,7 @@ pub fn transcribers(chosen: Option<&str>, language: Option<Language>) -> Result<
     for id in chosen.split(',').map(str::trim).filter(|id| !id.is_empty()) {
         let model = models::get(id).with_context(|| format!("unknown transcriber model '{id}'"))?;
         if model.role != Role::Transcriber {
-            bail!("'{}' is a {}, not a transcriber", model.id, model.role.name());
+            bail!("'{}' is not a transcriber. Its role is {}", model.id, model.role.name());
         }
         ensure!(knows(model), "{} doesn't know {named}", model.name);
         ensure!(model.installed(), "Transcriber '{}' ({}) is not downloaded yet. Run `soloveyko models download {}` first.", model.name, model.id, model.id);
@@ -123,7 +123,25 @@ pub fn check(pipeline: &mut Pipeline, req: &Request, transcribers: &[&str], lang
     let em = pipeline.cached().context("emissions missing after computation")?;
     let options = if heard.len() > 1 { Options::SEVERAL } else { Options::ONE };
     let runs: Vec<Vec<Suggestion>> = heard.iter().map(|clips| suggest::suggest(em, &|w| pipeline.tokenize(w), &lines, clips, options)).collect();
-    Ok(suggest::shared(runs).into_iter().map(|s| correction(s, &ids, &lines)).collect())
+    let mut found = suggest::shared(runs);
+    for suggestion in &mut found {
+        // What it was compared in reaches over the lines around it.
+        if let Change::Insert { before, text, start, .. } = &mut suggestion.change
+            && let Some(at) = sung_at(pipeline, &lines, *before, text)
+        {
+            *start = at;
+        }
+    }
+    Ok(found.into_iter().map(|s| correction(s, &ids, &lines)).collect())
+}
+
+/// When `text` starts, somewhere between the lines before and after it.
+fn sung_at(pipeline: &Pipeline, lines: &[Line], before: usize, text: &str) -> Option<f64> {
+    let from = lines[..before].iter().rev().find_map(|l| l.time).map_or(0.0, |t| t.1);
+    let to = lines[before..].iter().find_map(|l| l.time).map_or(pipeline.cached()?.duration(), |t| t.0);
+    let line = LineText { words: text.split_whitespace().map(String::from).collect(), ..Default::default() };
+    let times = pipeline.align(&[line], Some((from, to)), &mut |_| {}).ok()?.pop()?;
+    times.words.iter().flatten().next().map(|w| w.start)
 }
 
 fn correction(suggestion: Suggestion, ids: &[String], lines: &[Line]) -> Correction {

@@ -623,3 +623,12 @@ fn line_times_outlive_the_word_times_a_sync_writes() {
     assert_eq!(given(&ttml(r#"<p begin="1.5" end="4s">one two</p>"#)), [Some(1.5)]);
     assert_eq!(given(&ttml(r#"<p begin="1.5" end="4s"><span begin="1.5" end="2">one</span> two</p>"#)), [None]);
 }
+
+#[test]
+fn every_line_of_a_file_has_a_name_of_its_own() {
+    let xml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal"><body><div><p itunes:key="L2">one</p><p>two</p><p itunes:key="L2">three</p></div></body></tt>"#;
+    let ids = || align_lines_input(&parse_lyrics(xml, "", Some("song.ttml")).unwrap().0, None).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+    assert_eq!(ids()[0], "L2");
+    assert!(ids()[1] != ids()[2] && !ids()[1..].contains(&"L2".to_string()), "{:?}", ids());
+    assert_eq!(ids(), ids(), "the same every time");
+}
