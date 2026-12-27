@@ -436,7 +436,7 @@ impl Model {
     }
 
     /// Whether any file of it has arrived, or some of one.
-    fn begun(&self) -> bool {
+    pub fn begun(&self) -> bool {
         let dir = self.dir();
         self.files.iter().any(|f| dir.join(f.name).exists() || with_suffix(&dir.join(f.name), ".part").exists())
     }

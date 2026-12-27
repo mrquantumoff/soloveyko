@@ -188,7 +188,7 @@ fn unsettled(command: &mut Command) -> &mut Command {
     for (name, _) in std::env::vars_os().filter(|(n, _)| ["LLAMA_", "MTMD_"].iter().any(|own| n.to_string_lossy().starts_with(own))) {
         command.env_remove(name);
     }
-    // No such folder exists.
+    // Nothing of llama.cpp is in there.
     command.env(if cfg!(windows) { "APPDATA" } else { "XDG_CONFIG_HOME" }, dir().join("settings"))
 }
 

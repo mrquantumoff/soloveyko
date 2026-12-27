@@ -143,7 +143,7 @@ impl ModelsPanel {
         };
         // A model the user added leaves the list with its files, so it can go before it is downloaded too.
         let added = m.source.is_some();
-        let delete = (download.is_none() && (entry.installed || entry.incomplete.is_some() || added)).then(|| {
+        let delete = (download.is_none() && (entry.begun || added)).then(|| {
             Button::new(id("delete"))
                 .ghost()
                 .icon(IconName::Trash)

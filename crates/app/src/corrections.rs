@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use soloveyko_core::lyrics::ops::{EditOp, all_lines, find_line};
+use soloveyko_core::lyrics::ops::{EditOp, all_lines, find_line, locate_line};
 use soloveyko_core::lyrics::plain::{line_to_text, split_words};
 use soloveyko_core::lyrics::{LyricsDoc, Word};
 use soloveyko_core::words::Correction;
@@ -80,15 +80,13 @@ impl Corrections {
         };
         // The line it goes next to may be gone, and lines that were missing beside it may be there by now.
         let at = self.place(number)?;
-        let there = |spot: &Spot| {
-            let id = match spot {
-                Spot::Line(id) => id,
-                Spot::Missing(n) => editor.accepted().get(n)?,
-            };
-            find_line(editor.doc(), id).map(|l| l.id.clone())
+        let line = |spot| match spot {
+            &Spot::Missing(n) => editor.accepted().get(&n),
+            Spot::Line(id) => Some(id),
         };
-        let above = self.order[..at].iter().rev().find_map(there);
-        let below = self.order[at..].iter().find_map(there);
+        // Merged lines count for each line in them, so the last one that is above isn't always the lowest.
+        let above = self.order[..at].iter().filter_map(line).filter_map(|id| editor.last_part(id)).max_by_key(|l| locate_line(editor.doc(), &l.id)).map(|l| l.id.clone());
+        let below = self.order[at..].iter().filter_map(line).find_map(|id| find_line(editor.doc(), id)).map(|l| l.id.clone());
         let (after, before) = if above.is_some() && (after.is_some() || below.is_none()) { (above, None) } else { (None, Some(below?)) };
         Some(EditOp::InsertLine { after, before, text: text.clone() })
     }
@@ -334,6 +332,41 @@ mod tests {
     }
 
     #[test]
+    fn missing_lines_stay_in_order_after_a_merge() {
+        let (mut editor, corrections) = setup(vec![insert(Some("L1"), None, "mm"), insert(Some("L2"), None, "xx")]);
+        editor.merge_next("L1");
+        accept(&mut editor, &corrections, &[0]);
+        accept(&mut editor, &corrections, &[1]);
+        assert_eq!(text(&editor), "one two three four/mm/xx/five/five");
+    }
+
+    #[test]
+    fn a_missing_line_goes_after_every_part_of_the_one_above() {
+        let accepted = |change: fn(&mut Editor)| {
+            let (mut editor, corrections) = setup(vec![insert(Some("L1"), None, "aa bb cc"), insert(Some("L1"), None, "dd"), insert(None, Some("L3"), "ee")]);
+            change(&mut editor);
+            accept(&mut editor, &corrections, &[0]);
+            let added = editor.accepted()[&0].clone();
+            editor.split_line(&added, 2);
+            editor.split_line(&added, 1);
+            accept(&mut editor, &corrections, &[1, 2]);
+            text(&editor)
+        };
+        assert_eq!(accepted(|e| e.split_line("L1", 1)), "one/two/aa/bb/cc/dd/three four/ee/five/five");
+        assert_eq!(accepted(|e| e.split_line("L2", 1)), "one two/aa/bb/cc/dd/three/four/ee/five/five");
+        let undone = |e: &mut Editor| {
+            e.split_line("L1", 1);
+            e.undo();
+        };
+        assert_eq!(accepted(undone), "one two/aa/bb/cc/dd/three four/ee/five/five");
+        let break_moved = |e: &mut Editor| {
+            e.merge_next("L1");
+            e.split_line("L1", 1);
+        };
+        assert_eq!(accepted(break_moved), "one/aa/bb/cc/dd/two three four/ee/five/five");
+    }
+
+    #[test]
     fn a_new_line_never_passes_for_one_that_is_gone() {
         let (mut editor, corrections) = setup(vec![delete("L4", "five"), insert(Some("L1"), None, "new"), insert(Some("L4"), None, "end")]);
         accept(&mut editor, &corrections, &[0]);
@@ -352,6 +385,11 @@ mod tests {
         assert_eq!(open(&corrections, &editor), [0]);
         editor.undo();
         assert_eq!(open(&corrections, &editor), [0]);
+        editor.split_line("L2", 1);
+        let corrections = Corrections::new(vec![insert(Some("L2"), None, "new")], editor.doc(), editor.doc()).unwrap();
+        editor.forget_accepted();
+        accept(&mut editor, &corrections, &[0]);
+        assert_eq!(text(&editor), "one two/three/new/four/five/five");
     }
 
     #[test]

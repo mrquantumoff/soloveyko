@@ -434,7 +434,7 @@ impl Workspace {
     pub fn check_blocker(session: &Session, models: &Models, cx: &App) -> Option<String> {
         Self::sync_blocker(session, models, cx).or_else(|| {
             let missing = models.writer(None, cx).filter(|e| !e.installed)?;
-            Some(format!("Download {} or another transcriber first", missing.model.name))
+            Some(missing.program_notice().unwrap_or_else(|| format!("Download {} or another transcriber first", missing.model.name)))
         })
     }
 
@@ -447,7 +447,8 @@ impl Workspace {
         }
         let blocker = Self::check_blocker(session, models, cx).or_else(|| {
             let missing = checkers.first().filter(|e| !e.installed)?;
-            Some(format!("Download {} to check lyrics in {}", missing.model.name, language.map_or("this language", |l| l.name)))
+            let whole = || format!("Download {} to check lyrics in {}", missing.model.name, language.map_or("this language", |l| l.name));
+            Some(missing.program_notice().unwrap_or_else(whole))
         });
         if let Some(blocker) = blocker {
             return self.blocked(blocker, Some(Role::Transcriber), window, cx);
@@ -460,7 +461,7 @@ impl Workspace {
 
     /// Says what is missing, beside the models of `role` when it is one of them.
     fn blocked(&mut self, blocker: String, role: Option<Role>, window: &mut Window, cx: &mut Context<Self>) {
-        if blocker.starts_with("Download") && !window.has_active_sheet(cx) {
+        if (role.is_some() || blocker.starts_with("Download")) && !window.has_active_sheet(cx) {
             ModelsPanel::open(self.models.clone(), role, window, cx);
         }
         self.notice(blocker, cx);

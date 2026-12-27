@@ -645,7 +645,7 @@ fn cmd_system(json: bool) -> Result<()> {
     println!("Models dir: {}", models_dir.display());
     println!("Recommendation: {}", info.recommendation);
     if let Some(m) = rec_transcriber.and_then(models::get).filter(|m| !m.installed()) {
-        println!("To write or check lyrics: soloveyko models download {} ({:.2} GB)", m.id, m.download_bytes() as f64 / 1e9);
+        println!("To write or check lyrics: soloveyko models download {} ({:.2} GB)", m.id, m.missing_bytes() as f64 / 1e9);
     }
     println!();
     let width = fits.iter().map(|(m, ..)| m.id.len()).max().unwrap_or(0);
@@ -748,7 +748,7 @@ fn cmd_models(args: ModelsArgs) -> Result<()> {
                 if jsonl {
                     println!("{}", serde_json::json!({ "event": "added", "id": m.id, "name": m.name, "role": m.role }));
                 } else if !json {
-                    println!("added {} ({}, {:.2} GB)", m.id, m.role.name(), m.download_bytes() as f64 / 1e9);
+                    println!("added {} ({}, {:.2} GB to download)", m.id, m.role.name(), m.missing_bytes() as f64 / 1e9);
                 }
             }
             if !no_download {

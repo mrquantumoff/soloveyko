@@ -711,7 +711,7 @@ fn patches_only_the_lines_that_changed() {
     let text = "\u{feff}[Verse 1: HILA]\r\n  (ooh) one  \r\ntwo\r\n\r\n\r\n[Guitar Solo]\r\n\r\nthree\r\nfour (yeah) five";
     assert_eq!(patched("a.txt", text, &[]).as_deref(), Some(text));
     let ops = [insert(None, Some("L1"), "zero"), edit("L2", "too"), delete("L3"), insert(Some("L4"), None, "six"), insert(Some("L4"), None, "after")];
-    let after = "\u{feff}[Verse 1: HILA]\r\nzero\r\n  (ooh) one  \r\ntoo\r\n\r\n\r\n[Guitar Solo]\r\n\r\nfour (yeah) five\r\nafter\r\nsix";
+    let after = "\u{feff}[Verse 1: HILA]\r\nzero\r\n  (ooh) one  \r\ntoo\r\n\r\n\r\n[Guitar Solo]\r\n\r\nfour (yeah) five\r\nsix\r\nafter";
     assert_eq!(patched("a.txt", text, &ops).as_deref(), Some(after));
     assert_eq!(patched("a.txt", "one\ntwo\nthree\n", &[delete("L3"), insert(Some("L1"), None, "new")]).as_deref(), Some("one\nnew\ntwo\n"));
     assert_eq!(patched("a.txt", "one\ntwo\n", &[delete("L1"), delete("L2"), insert(None, None, "new")]).as_deref(), Some("new\n"));
@@ -737,4 +737,34 @@ fn leaves_what_it_cannot_patch_to_a_rewrite() {
     let header = EditOp::InsertLine { after: None, before: None, text: "[Verse]".into() };
     assert_eq!(patched("a.txt", "one", &[header]), None);
     assert_eq!(patched("a.ttml", r#"<tt><body><div><p>one</p></div></body></tt>"#, &[]), None);
+
+    let insert = |after: Option<&str>, before: Option<&str>| EditOp::InsertLine { after: after.map(str::to_string), before: before.map(str::to_string), text: "new".into() };
+    let delete = |id: &str| EditOp::DeleteLine { line_id: id.into() };
+    let text = "[Verse 1: A]\none\ntwo\n\n[Chorus: B]\nthree\nfour\n";
+    assert_eq!(patched("a.txt", text, &[insert(None, Some("L3"))]), None, "the new line opens the chorus");
+    assert_eq!(patched("a.txt", text, &[insert(Some("L3"), None), delete("L3")]), None);
+    assert_eq!(patched("a.txt", text, &[insert(Some("L2"), None), delete("L1"), delete("L2")]), None);
+    assert_eq!(patched("a.txt", "[Bridge]\none\n\ntwo\n", &[delete("L1")]), None, "the bridge is gone");
+    assert_eq!(patched("a.txt", "[Bridge]\none\n\n[Chorus]\ntwo\n", &[delete("L1")]).as_deref(), Some("[Bridge]\n\n[Chorus]\ntwo\n"));
+    assert_eq!(patched("a.txt", "one\n\ntwo\n", &[insert(None, Some("L2"))]), None, "nor may it join the stanza before");
+}
+
+#[test]
+fn patches_lrc_only_while_its_pauses_fit() {
+    let text = "[offset:+500]\n[00:10.00]one\n[00:20.00]\n[00:21.00]two\n[00:30.00][00:40.00]\n[00:31.00]<00:31.00>three <00:32.00>four <00:33.00>";
+    let offset = |delta: f64, ids: Option<&str>| EditOp::Offset { delta, line_ids: ids.map(|id| vec![id.to_string()]) };
+    for delta in [-15.0, -5.0, -0.1, 0.1, 5.0] {
+        assert_eq!(patched("a.lrc", text, &[offset(delta, None)]), None, "{delta}");
+    }
+    assert_eq!(patched("a.lrc", text, &[offset(-5.0, Some("L2"))]), None, "the pause would cut it short");
+    assert_eq!(patched("a.lrc", text, &[offset(-0.5, Some("L2"))]), Some(text.replace("[00:21.00]", "[00:20.50]")), "it still ends at the pause");
+    assert_eq!(patched("a.lrc", text, &[offset(20.0, Some("L2"))]), None, "it would come after its own pause");
+    assert_eq!(patched("a.lrc", "[00:10.00]one\n[00:20.00]\n[00:21.00]two", &[offset(-3.0, Some("L2"))]), None, "the last line has no end");
+    assert_eq!(patched("a.lrc", text, &[EditOp::MergeNext { line_id: "L1".into() }]), None);
+    let word = EditOp::SetWordTime { line_id: "L3".into(), lane: Lane::Main, index: 0, begin: Some(31.0), end: None };
+    assert_eq!(patched("a.lrc", text, &[word]), Some(text.replace("[00:31.00]<00:31.00>", "[00:31.50]<00:31.50>")));
+    let edit = EditOp::EditLine { line_id: "L1".into(), text: "won".into() };
+    assert_eq!(patched("a.lrc", text, &[edit, EditOp::DeleteLine { line_id: "L2".into() }]), Some(text.replace("]one", "]won").replace("[00:21.00]two\n", "")));
+    let bare = text.replace("[00:20.00]\n", "").replace("[00:30.00][00:40.00]\n", "");
+    assert!(patched("a.lrc", &bare, &[offset(5.0, None)]).is_some_and(|t| t.contains("[00:15.00]one")));
 }

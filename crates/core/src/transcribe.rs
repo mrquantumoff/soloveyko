@@ -186,6 +186,8 @@ pub struct Written {
     pub text: String,
     /// When its first word with a time is sung.
     pub begin: Option<f64>,
+    /// When its last word with a time ends.
+    pub end: Option<f64>,
 }
 
 /// Cuts words into lines the way lyrics are written: where a sentence ends, where the singer pauses, and
@@ -247,7 +249,7 @@ fn split(words: &[Word], long: usize, out: &mut Vec<Written>) {
     let text = if text.ends_with("...") { &text } else { text.trim_end_matches(['.', ',', ';', '。', '，', '、', '；']) };
     let mut chars = text.chars();
     let text: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-    out.push(Written { text, begin: words.iter().find_map(|w| w.begin) });
+    out.push(Written { text, begin: words.iter().find_map(|w| w.begin), end: words.iter().rev().find_map(|w| w.end) });
 }
 
 #[cfg(test)]

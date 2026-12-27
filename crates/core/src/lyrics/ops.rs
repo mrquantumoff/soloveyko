@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use anyhow::{Result, bail};
@@ -449,7 +449,7 @@ pub enum EditOp {
         #[serde(alias = "lineId")]
         line_id: String,
     },
-    /// After one line or before another. With neither, at the end.
+    /// After one line or before another. With neither, at the end. Several in one go keep their order.
     InsertLine {
         #[serde(default)]
         after: Option<String>,
@@ -504,6 +504,8 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
     let mut applied = 0usize;
     // A new line never takes the id of a deleted one.
     let ids: HashSet<String> = all_lines(doc).iter().map(|l| l.id.clone()).collect();
+    // The last new line after each line.
+    let mut followed: HashMap<&str, String> = HashMap::new();
     for op in ops {
         match op {
             EditOp::SetLanguage { language } => {
@@ -662,7 +664,8 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
             }
             EditOp::InsertLine { after, before, text } => {
                 let id = fresh_line_id(doc, Some(&ids));
-                let next_to = after.as_deref().or(before.as_deref());
+                let last = after.as_deref().and_then(|a| followed.get(a)).filter(|l| locate_line(doc, l).is_some());
+                let next_to = last.map(String::as_str).or(after.as_deref()).or(before.as_deref());
                 let loc = next_to.and_then(|l| locate_line(doc, l));
                 if let (Some(line), None) = (next_to, loc) {
                     bail!("line {line} not found");
@@ -681,6 +684,9 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
                 line.id = id;
                 line.agent = neighbour_agent;
                 let insert_at = loc.map_or(section.lines.len(), |(_, i)| i + usize::from(after.is_some()));
+                if let Some(after) = after {
+                    followed.insert(after, line.id.clone());
+                }
                 section.lines.insert(insert_at, line);
                 applied += 1;
             }

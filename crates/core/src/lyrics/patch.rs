@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use super::BYTE_ORDER_MARK;
 use super::lrc::{Entry, info_tags, line_beside, parse_lrc, read_lines};
-use super::model::{Line, LyricsDoc, LyricsFormat};
-use super::ops::{all_lines, is_empty_line, locate_line, settle};
+use super::model::{Line, LyricsDoc, LyricsFormat, Seconds};
+use super::ops::{all_lines, is_empty_line, line_begin, line_end, settle};
 use super::plain::{line_to_text, parse_plain_lyrics};
 
 /// A line of the lyrics where the file has it.
@@ -52,7 +52,7 @@ pub fn patch(text: &str, format: LyricsFormat, before: &LyricsDoc, after: &Lyric
     let old = all_lines(&before);
     let lrc = format == LyricsFormat::Lrc;
     let places = places(body, lrc);
-    if format == LyricsFormat::Ttml || places.len() != old.len() || !lrc && !same_parts(&before, after) {
+    if format == LyricsFormat::Ttml || places.len() != old.len() {
         return None;
     }
     let known: HashMap<&str, usize> = old.iter().enumerate().map(|(i, l)| (l.id.as_str(), i)).collect();
@@ -64,6 +64,12 @@ pub fn patch(text: &str, format: LyricsFormat, before: &LyricsDoc, after: &Lyric
     let mut near = None;
     let mut opening = Vec::new();
     let new: Vec<&Line> = all_lines(after).into_iter().filter(|l| !is_empty_line(l)).collect();
+    if lrc {
+        let kept: Vec<_> = new.iter().filter_map(|l| Some((old[*known.get(l.id.as_str())?], *l))).collect();
+        if misplaces(&pauses(body, &places), &kept) {
+            return None;
+        }
+    }
     let first = places.get(new.iter().find_map(|l| known.get(l.id.as_str())).copied().unwrap_or(0));
     for line in new {
         let Some(&at) = known.get(line.id.as_str()) else {
@@ -107,21 +113,44 @@ pub fn patch(text: &str, format: LyricsFormat, before: &LyricsDoc, after: &Lyric
             out.push_str(&raw[line.len()..]);
         }
     }
-    let saved = if lrc { parse_lrc(&out, "") } else { parse_plain_lyrics(&out, "") };
+    let same = if lrc { sung(&parse_lrc(&out, "")) == sung(after) } else { parts(&parse_plain_lyrics(&out, "")) == parts(after) };
     let mark = &text[..text.len() - body.len()];
-    (sung(&saved) == sung(after)).then(|| format!("{mark}{out}"))
+    same.then(|| format!("{mark}{out}"))
 }
 
-/// Whether the lines that `after` still has are in the same parts of the song.
-fn same_parts(before: &LyricsDoc, after: &LyricsDoc) -> bool {
-    let part = |doc: &LyricsDoc, id: &str| locate_line(doc, id).map(|(section, _)| doc.sections[section].song_part.clone());
-    all_lines(before).iter().all(|l| part(after, &l.id).is_none_or(|p| Some(p) == part(before, &l.id)))
+/// When the LRC lyrics `body` clear the display: the times of its lines without words.
+fn pauses(body: &str, places: &[Place<'_>]) -> Vec<Seconds> {
+    let blank = |i: usize| places.iter().all(|p| p.source != i);
+    // With a word in them, they are read like any other line.
+    let filled: Vec<String> = body.lines().enumerate().map(|(i, raw)| if blank(i) { format!("{raw} x") } else { raw.to_string() }).collect();
+    read_lines(&filled.join("\n")).iter().filter(|(e, _)| blank(e.source)).filter_map(|(_, line)| line_begin(line)).collect()
+}
+
+/// Whether `pauses` no longer fit the lines in `kept`, each as it was and as it is now.
+fn misplaces(pauses: &[Seconds], kept: &[(&Line, &Line)]) -> bool {
+    let time = |line: &Line| (line_begin(line), line_end(line));
+    let through = |line: &Line, t: Seconds| line_begin(line).is_some_and(|b| b < t) && line_end(line).is_none_or(|e| t < e);
+    // Without word times, a line ends where the next pause begins, as long as it starts before that.
+    let lasts = |line: &Line, t: Seconds| line_end(line) == Some(t) && line.words.iter().chain(&line.background).all(|w| w.end.is_none());
+    let outgrew = |old: &Line, new: &Line, t: Seconds| line_begin(new).is_none_or(|b| b >= t) || line_end(new) != Some(t) && squeezed(old) != squeezed(new);
+    let all_moved = !kept.is_empty() && kept.iter().all(|(old, new)| time(old) != time(new));
+    let breaks = |t: Seconds| kept.iter().any(|(old, new)| if lasts(old, t) { outgrew(old, new, t) } else { through(new, t) && !through(old, t) });
+    !pauses.is_empty() && all_moved || pauses.iter().any(|&t| breaks(t))
+}
+
+fn squeezed(line: &Line) -> String {
+    line_to_text(line).split_whitespace().collect()
 }
 
 /// What `doc` says, in no order: new times may move lines past each other.
 fn sung(doc: &LyricsDoc) -> Vec<String> {
-    let mut lines: Vec<String> = all_lines(doc).into_iter().map(|l| line_to_text(l).split_whitespace().collect()).collect();
-    lines.retain(|l| !l.is_empty());
+    let mut lines: Vec<String> = all_lines(doc).into_iter().filter(|l| !is_empty_line(l)).map(squeezed).collect();
     lines.sort();
     lines
+}
+
+/// What each section of `doc` is and says.
+fn parts(doc: &LyricsDoc) -> Vec<(Option<&str>, Vec<String>)> {
+    let lines = |lines: &[Line]| lines.iter().filter(|l| !is_empty_line(l)).map(squeezed).collect::<Vec<_>>();
+    doc.sections.iter().map(|s| (s.song_part.as_deref(), lines(&s.lines))).filter(|(_, l)| !l.is_empty()).collect()
 }

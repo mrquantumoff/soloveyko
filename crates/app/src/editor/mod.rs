@@ -36,6 +36,8 @@ struct Snapshot {
     doc: Arc<LyricsDoc>,
     confidence: Arc<Confidence>,
     accepted: Arc<Accepted>,
+    /// For lines that were split off or merged, the line their last words were in.
+    ends: Arc<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -97,7 +99,7 @@ impl Editor {
         let ids = all_lines(&doc).into_iter().map(|l| l.id.clone()).collect();
         let doc = Arc::new(doc);
         Editor {
-            now: Snapshot { doc: doc.clone(), confidence: Arc::default(), accepted: Arc::default() },
+            now: Snapshot { doc: doc.clone(), confidence: Arc::default(), accepted: Arc::default(), ends: Arc::default() },
             saved: doc,
             selection: Selection::default(),
             past: Vec::new(),
@@ -132,10 +134,15 @@ impl Editor {
         &self.now.accepted
     }
 
-    /// Another check numbers its corrections anew.
+    /// The line a line ends in now: its last part once it was split.
+    pub fn last_part(&self, line_id: &str) -> Option<&Line> {
+        all_lines(self.doc()).into_iter().rev().find(|l| l.id == line_id || self.now.ends.get(&l.id).is_some_and(|end| end == line_id))
+    }
+
+    /// Another check numbers its corrections anew, and goes by the lines as they are.
     pub fn forget_accepted(&mut self) {
         for snapshot in self.past.iter_mut().chain(&mut self.future).chain([&mut self.now]) {
-            snapshot.accepted = Arc::default();
+            (snapshot.accepted, snapshot.ends) = (Arc::default(), Arc::default());
         }
     }
 
@@ -226,7 +233,7 @@ impl Editor {
         snap_all(&mut doc);
         sync_line_times(&mut doc);
         doc.timing = doc_timing(&doc);
-        let after = Snapshot { doc: Arc::new(doc), confidence: Arc::new(confidence), accepted: self.now.accepted.clone() };
+        let after = Snapshot { doc: Arc::new(doc), confidence: Arc::new(confidence), accepted: self.now.accepted.clone(), ends: self.now.ends.clone() };
         let before = std::mem::replace(&mut self.now, after);
         if !folds {
             if self.past.len() == HISTORY_LIMIT {
@@ -469,7 +476,7 @@ impl Editor {
     /// Splits a line before its main word `at`, taking later backing vocals along.
     pub fn split_line(&mut self, line_id: &str, at: usize) {
         let id = self.new_id();
-        self.edit(None, |doc, confidence| {
+        let split = self.edit(None, |doc, confidence| {
             let Some((section, index)) = locate_line(doc, line_id) else { return false };
             let line = &mut doc.sections[section].lines[index];
             if at == 0 || at >= line.words.len() {
@@ -496,12 +503,17 @@ impl Editor {
             doc.sections[section].lines.insert(index + 1, tail);
             true
         });
+        if split {
+            let ends = Arc::make_mut(&mut self.now.ends);
+            let end = ends.remove(line_id).unwrap_or_else(|| line_id.into());
+            ends.insert(id, end);
+        }
     }
 
     pub fn merge_next(&mut self, line_id: &str) {
-        self.edit(None, |doc, confidence| {
-            let next_id = all_lines(doc).iter().skip_while(|l| l.id != line_id).nth(1).map(|l| l.id.clone());
-            let Some(next) = next_id.and_then(|id| remove_line(doc, &id)) else { return false };
+        let Some(next_id) = all_lines(self.doc()).iter().skip_while(|l| l.id != line_id).nth(1).map(|l| l.id.clone()) else { return };
+        let merged = self.edit(None, |doc, confidence| {
+            let Some(next) = remove_line(doc, &next_id) else { return false };
             let Some(line) = find_line_mut(doc, line_id) else { return false };
             let mut joined = LaneConfidence::take(confidence, line);
             let tail = LaneConfidence::take(confidence, &next);
@@ -519,6 +531,11 @@ impl Editor {
             joined.put(confidence, line_id);
             true
         });
+        if merged {
+            let ends = Arc::make_mut(&mut self.now.ends);
+            let end = ends.remove(&next_id).unwrap_or(next_id);
+            ends.insert(line_id.into(), end);
+        }
     }
 
     /// Adds an empty line and selects it. Returns its id.

@@ -4,10 +4,10 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use gpui_kit::{App, Context, EventEmitter, Task};
-use soloveyko_core::hub;
 use soloveyko_core::models::{Kind, Model, Role};
 use soloveyko_core::system::{self, Fit, SystemInfo};
 use soloveyko_core::transcribe::Language;
+use soloveyko_core::{hub, llama};
 
 use crate::backend::{self, Cancel, blocking};
 use crate::prefs::{self, Separator};
@@ -22,6 +22,17 @@ pub struct Entry {
     pub missing: u64,
     /// Why a model that is partly here can't run yet.
     pub incomplete: Option<String>,
+    /// Only the program that runs it is missing, which is small next to a model.
+    pub lacks_program: bool,
+    /// Something of it is on the disk.
+    pub begun: bool,
+}
+
+impl Entry {
+    /// What to say when only the program that runs it is missing.
+    pub fn program_notice(&self) -> Option<String> {
+        self.incomplete.clone().filter(|_| self.lacks_program)
+    }
 }
 
 pub struct Download {
@@ -42,7 +53,16 @@ impl EventEmitter<Notice> for Models {}
 fn entries(system: &SystemInfo) -> Vec<Entry> {
     let entry = |(model, fit, fit_reason): (&'static Model, _, _)| {
         let (why, missing) = (model.missing(), model.missing_bytes());
-        Entry { model, fit, fit_reason, installed: why.is_none(), missing, incomplete: why.filter(|_| missing < model.download_bytes()) }
+        Entry {
+            model,
+            fit,
+            fit_reason,
+            installed: why.is_none(),
+            missing,
+            lacks_program: model.role == Role::Transcriber && why.is_some() && missing == llama::missing_bytes(),
+            begun: model.begun(),
+            incomplete: why.filter(|_| missing < model.download_bytes()),
+        }
     };
     system::fits(system).into_iter().map(entry).collect()
 }
@@ -65,11 +85,11 @@ fn writes(entry: &Entry, language: Option<Language>) -> bool {
     matches!(entry.model.kind, Kind::Transcriber(dialect) if language.is_none_or(|l| dialect.knows(l)))
 }
 
-/// The transcriber for `language`: the chosen one if it knows it, else an installed one that does, else the
-/// one most worth downloading.
+/// The transcriber for `language`: the chosen one if it knows it, else an installed one that does, or nearly is,
+/// else the one most worth downloading.
 fn writer<'a>(entries: &'a [Entry], chosen: Option<&str>, language: Option<Language>) -> Option<&'a Entry> {
     let preferred = pick(entries, Role::Transcriber, chosen).map(|e| e.model.id);
-    entries.iter().filter(|e| writes(e, language)).min_by_key(|e| (!e.installed, Some(e.model.id) != preferred, e.fit as u8))
+    entries.iter().filter(|e| writes(e, language)).min_by_key(|e| (!e.installed, !e.lacks_program, Some(e.model.id) != preferred, e.fit as u8))
 }
 
 impl Models {
@@ -280,7 +300,7 @@ mod tests {
     use super::*;
 
     fn entry(id: &str, fit: Fit, installed: bool) -> Entry {
-        Entry { model: models::get(id).unwrap(), fit, fit_reason: String::new(), installed, missing: 0, incomplete: None }
+        Entry { model: models::get(id).unwrap(), fit, fit_reason: String::new(), installed, missing: 0, incomplete: None, lacks_program: false, begun: installed }
     }
 
     #[test]
@@ -312,6 +332,17 @@ mod tests {
         assert_eq!(id(false, true, Some("cohere-transcribe"), "en"), ("qwen3-asr", true), "the chosen one isn't downloaded");
         assert_eq!(id(false, false, None, "en"), ("cohere-transcribe", false));
         assert_eq!(id(true, false, None, "tr"), ("qwen3-asr", false));
+    }
+
+    #[test]
+    fn a_transcriber_that_only_lacks_its_program_comes_before_a_whole_download() {
+        let id = |cohere, chosen| {
+            let nearly = Entry { lacks_program: true, ..entry("qwen3-asr", Fit::Good, false) };
+            writer(&[entry("cohere-transcribe", Fit::Recommended, cohere), nearly], chosen, Language::find("en")).map(|e| e.model.id)
+        };
+        assert_eq!(id(false, None), Some("qwen3-asr"));
+        assert_eq!(id(false, Some("cohere-transcribe")), Some("qwen3-asr"));
+        assert_eq!(id(true, None), Some("cohere-transcribe"));
     }
 
     #[test]

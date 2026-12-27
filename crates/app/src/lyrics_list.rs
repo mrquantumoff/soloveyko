@@ -55,13 +55,18 @@ enum Place {
     Before,
     At,
     After,
+    /// Below the lines that take its place. Added while it is still there, they stay in its section.
+    Last,
 }
 
 impl Place {
+    const BELOW: [Self; 3] = [Place::At, Place::After, Place::Last];
+
     fn of(edit: &EditOp) -> Self {
         match edit {
             EditOp::InsertLine { after: Some(_), .. } => Place::After,
             EditOp::InsertLine { .. } => Place::Before,
+            EditOp::DeleteLine { .. } => Place::Last,
             _ => Place::At,
         }
     }
@@ -81,8 +86,7 @@ fn items(doc: &LyricsDoc, corrections: &[(usize, Correction)]) -> Vec<Item> {
             number += 1;
             items.extend(beside(&line.id, section, Place::Before));
             items.push(Item::Line { id: line.id.clone(), section, number });
-            items.extend(beside(&line.id, section, Place::At));
-            items.extend(beside(&line.id, section, Place::After));
+            items.extend(Place::BELOW.into_iter().flat_map(|place| beside(&line.id, section, place)));
         }
     }
     items
@@ -109,7 +113,7 @@ pub fn click_selection(doc: &LyricsDoc, selected: &[String], line: &str, modifie
     lines
 }
 
-/// The line to go on from when the correction in `row` was the last one: the one it stood beside, or what took its place.
+/// The line to go on from when no correction follows the one that was in `row`: the one it stood beside, or what took its place.
 fn line_beside(items: &[Item], row: usize) -> Option<(usize, &str)> {
     let mut lines = items.iter().enumerate().filter_map(|(row, item)| match item {
         Item::Line { id, .. } => Some((row, id.as_str())),
@@ -142,7 +146,7 @@ pub struct LyricsList {
     revealed: Option<WordRef>,
     /// Where a suggestion was clicked away, until the pointer moves. The row that took its place is under it now.
     settled_at: Option<Point<Pixels>>,
-    /// The line whose number the keyboard goes on from after the last suggestion.
+    /// The line whose number the keyboard goes on from when no suggestion follows.
     resume: Option<(String, FocusHandle)>,
 }
 
@@ -183,6 +187,11 @@ impl LyricsList {
             let tail = self.items.iter().rev().zip(items.iter().rev()).take(room).take_while(same).count();
             if head + tail < self.items.len().max(items.len()) {
                 self.list.splice(head..self.items.len() - tail, items.len() - tail - head);
+            }
+            let known = |item: &Item| matches!(item, Item::Line { id, .. } if find_line(&self.doc, id).is_some());
+            if !self.items.iter().any(known) {
+                // These are other lyrics, which are read from the start.
+                self.list.scroll_to(ListOffset::default());
             }
             self.items = items;
             if let (true, Some(first)) = (new, self.correction_rows().next()) {
@@ -238,8 +247,9 @@ impl LyricsList {
     }
 
     fn start_editing(&mut self, line_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(line) = find_line(&self.doc, line_id) else { return };
-        let text = line_to_text(line);
+        // The line that was open keeps what was typed.
+        self.finish_editing(true, window, cx);
+        let Some(text) = find_line(self.session.read(cx).doc(), line_id).map(line_to_text) else { return };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type lyrics; (parentheses) become backing vocals").default_value(text.clone()));
         input.update(cx, |input, cx| input.focus(window, cx));
         let subscription = cx.subscribe_in(&input, window, |this, input, event, window, cx| match event {
@@ -270,7 +280,7 @@ impl LyricsList {
     fn add_line(&mut self, after: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let mut id = String::new();
         self.edit(cx, |e| id = e.insert_line(after));
-        // The list hears about the new line only after this update, and the editor needs it now.
+        // The list hears about the new line only after this update, and has to show it now.
         self.refresh(self.session.clone(), window, cx);
         self.start_editing(&id, window, cx);
         self.reveal(&id);
@@ -470,15 +480,12 @@ impl LyricsList {
         let at = correction.at;
         let word = correction.now.as_ref().and_then(|_| line_words(find_line(&self.doc, anchor(&correction.edit)?)?).next());
         let settle = |id: SharedString, label: &'static str, change: Settle| {
-            Button::new(id).xsmall().h(px(24.0)).label(label).accessibility_label(format!("{label}: {what}")).on_click(cx.listener(
-                move |this, event: &ClickEvent, window, cx| {
-                    this.settle(&[which], change, event, window, cx);
-                    // The keyboard goes on to the next one, which may be out of view.
-                    if let Some(row) = this.correction_rows().nth(nth).filter(|_| event.is_keyboard()) {
-                        this.reveal_in_context(row);
-                    }
-                },
-            ))
+            Button::new(id)
+                .xsmall()
+                .h(px(24.0))
+                .label(label)
+                .accessibility_label(format!("{label}: {what}"))
+                .on_click(cx.listener(move |this, event, window, cx| this.settle(&[which], change, event, window, cx)))
         };
         div()
             .w_full()
@@ -542,14 +549,16 @@ impl LyricsList {
 
     fn settle(&mut self, which: &[usize], change: Settle, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let row = self.items.iter().position(|i| matches!(i, Item::Correction { index, .. } if which.contains(index)));
+        let nth = row.map(|row| self.correction_rows().take_while(|r| *r < row).count());
         self.session.update(cx, |s, cx| change(s, which, cx));
         self.settled_at = (!event.is_keyboard()).then_some(event.position());
         self.refresh(self.session.clone(), window, cx);
-        // The buttons are gone with the last suggestion, and the keyboard must not start over from the top bar.
-        if event.is_keyboard()
-            && self.corrections.is_empty()
-            && let Some((row, id)) = row.and_then(|row| line_beside(&self.items, row))
-        {
+        let (Some(row), Some(nth), true) = (row, nth, event.is_keyboard()) else { return };
+        if let Some(next) = self.correction_rows().nth(nth) {
+            // It has the focus now, and may be out of view.
+            self.reveal_in_context(next);
+        } else if let Some((row, id)) = line_beside(&self.items, row) {
+            // The button is gone, and the keyboard must not start over from the top bar.
             let focus = cx.focus_handle();
             self.resume = Some((id.to_string(), focus.clone()));
             self.reveal_in_context(row);
@@ -819,9 +828,10 @@ impl Render for LyricsList {
 
 #[cfg(test)]
 mod tests {
-    use soloveyko_core::lyrics::plain::parse_plain_lyrics;
+    use soloveyko_core::lyrics::plain::{parse_plain_lyrics, to_plain_text};
 
     use super::*;
+    use crate::corrections::Corrections;
 
     fn doc() -> LyricsDoc {
         parse_plain_lyrics("[Verse]\none\ntwo\n\n[Chorus]\nthree\nfour", "en")
@@ -849,7 +859,27 @@ mod tests {
             Item::Correction { index, section } => format!("{index} in {section}"),
         };
         let rows: Vec<String> = items(&doc(), &corrections).into_iter().map(row).collect();
-        assert_eq!(rows, ["section", "2 in 0", "L1", "L2", "1 in 0", "0 in 0", "section", "L3", "L4", "3 in 1"]);
+        assert_eq!(rows, ["section", "2 in 0", "L1", "L2", "0 in 0", "1 in 0", "section", "L3", "L4", "3 in 1"]);
+    }
+
+    #[test]
+    fn accepting_from_top_to_bottom_keeps_a_section_whose_only_line_is_replaced() {
+        let checked = parse_plain_lyrics("[Verse]\none\n\n[Chorus]\ntwo\n\n[Outro]\nthree", "en");
+        for (after, before) in [(Some("L2"), None), (None, Some("L2"))] {
+            let add = EditOp::InsertLine { after: after.map(Into::into), before: before.map(Into::into), text: "too".into() };
+            let all = [EditOp::DeleteLine { line_id: "L2".into() }, add].map(|edit| Correction {
+                now: matches!(edit, EditOp::DeleteLine { .. }).then(|| "two".into()),
+                edit,
+                at: None,
+                gain: 5.0,
+            });
+            let mut editor = Editor::new(checked.clone());
+            let corrections = Corrections::new(all.to_vec(), &checked, &checked).unwrap();
+            while let Some(Item::Correction { index, .. }) = items(editor.doc(), &corrections.open(&editor)).into_iter().find(|i| matches!(i, Item::Correction { .. })) {
+                editor.correct(&corrections.edits(&[index], &editor));
+            }
+            assert_eq!(to_plain_text(editor.doc()).trim(), "[Verse]\none\n\n[Chorus]\ntoo\n\n[Outro]\nthree");
+        }
     }
 
     #[test]

@@ -219,18 +219,8 @@ pub fn line_to_text(line: &Line) -> String {
 
 /// Inverse of [`parse_plain_lyrics`]. Backing vocals always come out as a trailing `(...)`.
 pub fn to_plain_text(doc: &LyricsDoc) -> String {
-    doc.sections
-        .iter()
-        .map(|section| {
-            let mut parts = Vec::new();
-            if let Some(part) = &section.song_part {
-                parts.push(format!("[{part}]"));
-            }
-            for line in &section.lines {
-                parts.push(line_to_text(line));
-            }
-            parts.join("\n")
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    // A blank line would start another section.
+    let lines = |lines: &[Line]| lines.iter().map(line_to_text).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+    let sections = doc.sections.iter().map(|s| (&s.song_part, lines(&s.lines))).filter(|(_, l)| !l.is_empty());
+    sections.map(|(part, lines)| part.iter().map(|p| format!("[{p}]")).chain(lines).collect::<Vec<_>>().join("\n")).collect::<Vec<_>>().join("\n\n")
 }

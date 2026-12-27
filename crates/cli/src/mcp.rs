@@ -1358,7 +1358,7 @@ fn tool_definitions() -> Value {
                                 },
                                 "lineId": { "type": "string", "description": "The line for edit_line, set_word_time, split_line, merge_next and delete_line. Also accepted as line_id" },
                                 "text": { "type": "string", "description": "The whole line for edit_line and insert_line, with (backing vocals) in parentheses" },
-                                "after": { "type": ["string", "null"], "description": "For insert_line: the id of the line to put the new one after" },
+                                "after": { "type": ["string", "null"], "description": "For insert_line: the id of the line to put the new one after. Several after the same line keep their order" },
                                 "before": { "type": ["string", "null"], "description": "For insert_line: the id of the line to put the new one before. With neither `after` nor `before`, it goes at the end" },
                                 "at": { "type": "integer", "description": "For split_line: the index of the word that starts the second line" },
                                 "lane": { "type": "string", "enum": ["main", "bg"], "description": "For set_word_time" },

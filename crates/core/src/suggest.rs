@@ -8,10 +8,10 @@ use std::ops::Range;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde::Serialize;
 
-use crate::aligner::{self, Emissions, Stars};
+use crate::aligner::{self, Emissions, Stars, WordTime};
 use crate::ctc;
-use crate::lyrics::plain;
-use crate::transcribe::Clip;
+use crate::lyrics::{self, plain};
+use crate::transcribe::{self, Clip};
 
 /// A line as the lyrics have it, and when it is sung, where that is known.
 #[derive(Debug, Clone)]
@@ -98,7 +98,7 @@ fn wordless(word: &str) -> bool {
 
 /// Whether a sound is a word as well, in one language or another ("a", "he", "la", "où").
 fn also_word(word: &str) -> bool {
-    ["a", "o", "u", "ou", "au", "ao", "he", "ha", "la", "na", "da", "ya", "ay", "wo"].contains(&word)
+    ["a", "o", "u", "ou", "au", "ao", "he", "ha", "la", "na", "da", "ya", "ay", "wo", "una", "nada", "ola", "hey"].contains(&word)
 }
 
 /// The part of `word` between the punctuation around it. An apostrophe on one side only stands for letters.
@@ -217,7 +217,9 @@ fn pair(lyrics: &[Word], heard: &[Word]) -> Vec<(Option<usize>, Option<usize>)> 
                 if a.from < b.to + REACH && a.to > b.from - REACH {
                     let differ = if alike(&a.fold, &b.fold) { 0.0 } else { 0.3 + 0.95 * (1.0 - likeness(&a.fold, &b.fold)) };
                     let both = cost[(i - 1) * width + j - 1] + differ;
-                    if both <= best.0 {
+                    // Another word there is one the lead sings.
+                    let unlike = a.aside && differ > 0.8;
+                    if both <= best.0 && !unlike {
                         best = (both, 3);
                     }
                 }
@@ -253,6 +255,8 @@ struct Step {
     at: usize,
     gone: bool,
     new: Option<Word>,
+    /// The transcript goes on with a small letter.
+    midway: bool,
 }
 
 /// Steps next to each other, which the voice is asked about together.
@@ -280,7 +284,8 @@ fn steps(lyrics: &[Word], heard: &[Word], lines: usize) -> Vec<Step> {
             // Words put in belong to a line when it goes on after them, and go with the word before them.
             let word = if a.is_some() { Some(&lyrics[at]) } else { before };
             let place = word.map_or(Place::Before(line), |w| Place::In { line, aside: w.aside });
-            out.push(Step { place, at, gone: a.is_some(), new: b.map(|b| heard[b].clone()) });
+            let midway = b.and_then(|b| heard.get(b + 1)).is_some_and(|w| w.text.starts_with(char::is_lowercase));
+            out.push(Step { place, at, gone: a.is_some(), new: b.map(|b| heard[b].clone()), midway });
         }
         at += usize::from(a.is_some());
     }
@@ -424,14 +429,23 @@ pub fn suggest(em: &Emissions, tokenize: &dyn Fn(&str) -> Vec<u32>, lines: &[Lin
             let (all, before) = spelled(from, to, &hunk.old, &new);
             let secs = |f: usize| f as f64 * em.frame_secs;
             let times = aligner::align(em, &[all], secs(f0), secs(f1), Stars::Word).ok().and_then(|mut l| l.pop()).unwrap_or_default();
-            let sung: Vec<_> = times.iter().skip(before).take(new.len()).flatten().collect();
-            let Some((start, end)) = sung.first().zip(sung.last()).map(|(a, b)| (a.start, b.end)) else { continue };
+            let times = &times[before.min(times.len())..(before + new.len()).min(times.len())];
+            let Some((start, end)) = times.iter().flatten().next().zip(times.iter().flatten().last()).map(|(a, b)| (a.start, b.end)) else { continue };
             // One character is less than a word in scripts without spaces.
             let size: usize = new.iter().map(|w| if w.text.contains(plain::is_unspaced) { 1 } else { 2 }).sum();
             if size >= 4 {
                 let gain = gain(from, to, &hunk.old, &new, (f0, f1));
                 if gain >= options.insert {
-                    found.push(Suggestion { change: Change::Insert { before: line, text: new_line(&new, lowercase), start, end }, gain });
+                    // A whole verse may be missing.
+                    let timed = |(w, t): (&Word, &Option<WordTime>)| lyrics::Word { text: w.text.clone(), begin: t.map(|t| t.start), end: t.map(|t| t.end), space_after: w.spaced };
+                    let new = transcribe::lines(&new.iter().zip(times).map(timed).collect::<Vec<_>>());
+                    let letters = |text: &str| text.chars().count() as f32;
+                    let all: f32 = new.iter().map(|l| letters(&l.text)).sum();
+                    for l in new {
+                        let gain = gain * letters(&l.text) / all;
+                        let text = if lowercase { l.text.to_lowercase() } else { l.text };
+                        found.push(Suggestion { change: Change::Insert { before: line, text, start: l.begin.unwrap_or(start), end: l.end.unwrap_or(end) }, gain });
+                    }
                 }
                 continue;
             }
@@ -445,7 +459,7 @@ pub fn suggest(em: &Emissions, tokenize: &dyn Fn(&str) -> Vec<u32>, lines: &[Lin
                 (word.from, word.to) = (start, end);
             }
             let place = Place::In { line, aside: false };
-            let steps = new.into_iter().map(|w| Step { place, at: hunk.old.start, gone: false, new: Some(w) }).collect();
+            let steps = new.into_iter().map(|w| Step { place, at: hunk.old.start, gone: false, new: Some(w), midway: hunk.steps.iter().all(|s| s.midway) }).collect();
             inside.push(Hunk { place, old: hunk.old, steps });
         }
         changed.push(inside);
@@ -556,6 +570,18 @@ fn rewritten<'a>(text: &str, lyrics: &[Word], of: Range<usize>, hunks: impl Iter
         let apart = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && !plain::is_unspaced(c));
         if apart(a.chars().next_back()) && apart(b.chars().next()) { " " } else { "" }
     };
+    // An apostrophe at the edge of a word belongs to it ("goin'"), unless another one makes them quotes. Its length.
+    let quote = |word: usize, opening: bool| -> usize {
+        let edges = |w: &Word| {
+            let core = &text[w.core.clone()];
+            let opens = core.starts_with(['\'', '’']) || text[w.whole.start..w.core.start].ends_with('‘');
+            (opens, core.ends_with(['\'', '’']))
+        };
+        let own = &text[lyrics[word].core.clone()];
+        let quoted = if opening { edges(&lyrics[word]).0 && lyrics[word..of.end].iter().any(|w| edges(w).1) } else { edges(&lyrics[word]).1 && lyrics[of.start..=word].iter().any(|w| edges(w).0) };
+        let edge = if opening { own.chars().next() } else { own.chars().next_back() };
+        edge.filter(|c| quoted && ['\'', '’'].contains(c)).map_or(0, char::len_utf8)
+    };
     let mut out = String::new();
     let mut at = 0;
     let mut opens = false;
@@ -570,18 +596,25 @@ fn rewritten<'a>(text: &str, lyrics: &[Word], of: Range<usize>, hunks: impl Iter
             let after = space(&new, &text[place..]);
             out.extend([before, &new, after]);
             at = place;
+            if first && hunk.steps.last().is_some_and(|s| s.midway) {
+                let word = &text[place..];
+                let capital = word.chars().next().unwrap_or_default();
+                out.extend(capital.to_lowercase());
+                at += capital.len_utf8();
+            }
             continue;
         }
         let (a, b) = (&lyrics[hunk.old.start], &lyrics[hunk.old.end - 1]);
+        let (from, to) = (a.core.start + quote(hunk.old.start, true), b.core.end - quote(hunk.old.end - 1, false));
         if !new.is_empty() {
-            out.extend([&text[at..a.core.start], &new]);
-            at = b.core.end;
+            out.extend([&text[at..from], &new]);
+            at = to;
             continue;
         }
         out.push_str(&text[at..a.whole.start]);
         at = b.whole.end;
         // The punctuation around words that go passes to their neighbours, unless it encloses only them.
-        let (before, after) = (&text[a.whole.start..a.core.start], &text[b.core.end..b.whole.end]);
+        let (before, after) = (&text[a.whole.start..from], &text[to..b.whole.end]);
         if !before.is_empty() && after.is_empty() {
             out.push_str(before);
             at += text[at..].len() - text[at..].trim_start().len();
@@ -589,6 +622,9 @@ fn rewritten<'a>(text: &str, lyrics: &[Word], of: Range<usize>, hunks: impl Iter
         }
         out.truncate(out.trim_end().len());
         if before.is_empty() && !out.is_empty() {
+            if !after.is_empty() || text[at..].trim().is_empty() {
+                out.truncate(out.trim_end_matches([',', ';', ':', '，', '、']).len());
+            }
             let ended = !out.ends_with(char::is_alphanumeric);
             out.push_str(if ended { after.trim_start_matches([',', '.', ';', ':', '，', '。', '、']) } else { after });
         }
@@ -597,12 +633,6 @@ fn rewritten<'a>(text: &str, lyrics: &[Word], of: Range<usize>, hunks: impl Iter
     let out = out.trim();
     let start = out.find(char::is_alphanumeric).unwrap_or(0);
     if opens && text[lyrics[of.start].core.clone()].starts_with(char::is_uppercase) { format!("{}{}", &out[..start], capitalized(&out[start..])) } else { out.to_string() }
-}
-
-fn new_line(words: &[Word], lowercase: bool) -> String {
-    let text: String = words.iter().flat_map(|w| [w.text.as_str(), if w.spaced { " " } else { "" }]).collect();
-    let text = text.trim_end_matches(['.', ',', ';', ':', '。', '，', '、', ' ']);
-    if lowercase { text.to_lowercase() } else { capitalized(text) }
 }
 
 #[cfg(test)]
@@ -713,8 +743,48 @@ mod tests {
         assert_eq!(changes(&em, &sung, "Hold me closer"), [Change::Edit { line: 0, text: "Hold me closer (oh baby)".into() }]);
     }
 
+    /// What becomes of a line sung at 1 s.
+    fn corrected(line_text: &str, sung: &str, heard: &str) -> String {
+        let em = voice(&[(1.0, sung)], 5.0);
+        match &changes(&em, &[line(line_text, 1.0, 1.0 + 0.04 * sung.len() as f64)], heard)[..] {
+            [Change::Edit { text, .. }] => text.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_word_missing_before_backing_vocals_goes_before_them() {
+        assert_eq!(corrected("Hold me (oh baby)", "hold me closer", "Hold me closer"), "Hold me closer (oh baby)");
+    }
+
+    #[test]
+    fn punctuation_fits_the_words_that_are_left() {
+        assert_eq!(corrected("Where are you, baby?", "where are you", "Where are you?"), "Where are you?");
+        assert_eq!(corrected("Hold me now, darling", "hold me now", "Hold me now"), "Hold me now");
+        assert_eq!(corrected("You, darling, hold me", "you hold me", "You hold me"), "You, hold me");
+        assert_eq!(corrected("'Hold me closet'", "hold me closer", "Hold me closer"), "'Hold me closer'");
+        assert_eq!(corrected("She said ‘folded me now’", "she said hold me now", "She said hold me now"), "She said ‘hold me now’");
+        assert_eq!(corrected("We were goin' hone", "we were goin home", "We were goin' home"), "We were goin' home");
+    }
+
+    #[test]
+    fn a_word_put_in_at_the_start_takes_the_capital() {
+        assert_eq!(corrected("You hold me closer", "and you hold me closer", "And you hold me closer"), "And you hold me closer");
+        assert_eq!(corrected("Maria hold me closer", "when maria hold me closer", "When Maria hold me closer"), "When Maria hold me closer");
+    }
+
+    #[test]
+    fn a_missing_verse_comes_in_lines() {
+        let em = voice(&[(1.0, "hold me closer"), (3.0, "never let me go"), (5.0, "walking in the rain"), (8.0, "stay with me")], 10.0);
+        let lines = [line("Hold me closer", 1.0, 1.6), line("Stay with me", 8.0, 8.5)];
+        let found = changes(&em, &lines, "Hold me closer. Never let me go. Walking in the rain. Stay with me.");
+        let texts: Vec<_> = found.iter().map(|c| if let Change::Insert { before: 1, text, start, .. } = c { (text.as_str(), start.round()) } else { panic!("{c:?}") }).collect();
+        assert_eq!(texts, [("Never let me go", 3.0), ("Walking in the rain", 5.0)]);
+    }
+
     #[test]
     fn short_words_are_heard_as_words() {
+        assert_eq!(corrected("Tengo mi vida por vivir", "tengo una vida por vivir", "Tengo una vida por vivir"), "Tengo una vida por vivir");
         let em = voice(&[(1.0, "i am a fool for you")], 3.0);
         assert_eq!(changes(&em, &[line("I am the fool for you", 1.0, 1.8)], "I am a fool for you"), [Change::Edit { line: 0, text: "I am a fool for you".into() }]);
         let em = voice(&[(1.0, "and he loves me")], 3.0);
