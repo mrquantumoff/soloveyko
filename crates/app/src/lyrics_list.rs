@@ -9,19 +9,24 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Focusable as _,
-    AnyElement, ClickEvent, Context, Entity, FontWeight, ListAlignment, ListState, Modifiers, MouseButton, SharedString, Subscription, Toggled, Window, div, list, px, relative,
+    AnyElement, ClickEvent, Context, Entity, FontWeight, HighlightStyle, ListAlignment, ListOffset, ListState, Modifiers, MouseButton, Role, SharedString, StrikethroughStyle, StyledText,
+    Subscription, Toggled, WeakEntity, Window, div, list, px, relative,
 };
-use soloveyko_core::lyrics::ops::{all_lines, find_line, is_empty_line, lane_words, overlapping};
+use soloveyko_core::lyrics::ops::{EditOp, all_lines, find_line, is_empty_line, lane_words, overlapping};
 use soloveyko_core::lyrics::plain::line_to_text;
 use soloveyko_core::lyrics::{Agent, LOW_CONFIDENCE, Lane, Line, LyricsDoc, Section, WordRef};
+use soloveyko_core::words::Correction;
 
-use crate::editor::Editor;
+use crate::corrections::{Mark, anchor, describe, difference};
+use crate::editor::{Editor, line_words};
+use crate::format::plural;
 use crate::session::Session;
 use crate::theme::{Palette, palette};
 use crate::ui::{even_digits, icon_button};
+use crate::workspace::Workspace;
 
 const SONG_PARTS: [&str; 7] = ["Intro", "Verse", "PreChorus", "Chorus", "Bridge", "Hook", "Outro"];
 const HEADER_HEIGHT: f32 = 40.0;
@@ -39,16 +44,44 @@ enum Item {
         /// Counted from 1 through the whole song.
         number: usize,
     },
+    /// Something a check found, by its number, beside the line it is about.
+    Correction { index: usize, section: usize },
 }
 
-fn items(doc: &LyricsDoc) -> Vec<Item> {
+/// Where a correction stands to its line.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Before,
+    At,
+    After,
+}
+
+impl Place {
+    fn of(edit: &EditOp) -> Self {
+        match edit {
+            EditOp::InsertLine { after: Some(_), .. } => Place::After,
+            EditOp::InsertLine { .. } => Place::Before,
+            _ => Place::At,
+        }
+    }
+}
+
+fn items(doc: &LyricsDoc, corrections: &[(usize, &Correction)]) -> Vec<Item> {
     let mut items = Vec::new();
+    // Changes to a line stand below it, lines that are missing where they would go.
+    let beside = |line: &str, section: usize, place: Place| {
+        let of_line = corrections.iter().filter(|(_, c)| anchor(&c.edit) == Some(line) && Place::of(&c.edit) == place);
+        of_line.map(|&(index, _)| Item::Correction { index, section }).collect::<Vec<_>>()
+    };
     let mut number = 0;
     for (section, Section { lines, .. }) in doc.sections.iter().enumerate() {
         items.push(Item::Section(section));
         for line in lines {
             number += 1;
+            items.extend(beside(&line.id, section, Place::Before));
             items.push(Item::Line { id: line.id.clone(), section, number });
+            items.extend(beside(&line.id, section, Place::At));
+            items.extend(beside(&line.id, section, Place::After));
         }
     }
     items
@@ -82,6 +115,7 @@ struct Editing {
 }
 
 pub struct LyricsList {
+    workspace: WeakEntity<Workspace>,
     session: Entity<Session>,
     /// The document `items` was built from.
     doc: Arc<LyricsDoc>,
@@ -95,19 +129,21 @@ pub struct LyricsList {
 }
 
 impl LyricsList {
-    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: WeakEntity<Workspace>, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_in(&session, window, Self::refresh).detach();
         let doc = session.read(cx).doc().clone();
-        let items = items(&doc);
+        let items = items(&doc, &[]);
         let list = ListState::new(items.len(), ListAlignment::Top, px(100.0));
-        LyricsList { session, doc, items, list, editing: None, hovered: None, revealed: None }
+        LyricsList { workspace, session, doc, items, list, editing: None, hovered: None, revealed: None }
     }
 
     fn refresh(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
         let editor = &session.read(cx).editor;
-        if !Arc::ptr_eq(&self.doc, editor.doc()) {
+        let corrections = session.read(cx).corrections();
+        let had = self.corrections().count();
+        if !Arc::ptr_eq(&self.doc, editor.doc()) || corrections.len() != had {
             self.doc = editor.doc().clone();
-            let items = items(&self.doc);
+            let items = items(&self.doc, &corrections);
             // Only the rows that changed place are measured again, so the list keeps its scroll position.
             let same = |(a, b): &(&Item, &Item)| a == b;
             let head = self.items.iter().zip(&items).take_while(same).count();
@@ -117,6 +153,9 @@ impl LyricsList {
                 self.list.splice(head..self.items.len() - tail, items.len() - tail - head);
             }
             self.items = items;
+            if let (0, Some(first)) = (had, self.corrections().next()) {
+                self.reveal_correction(first);
+            }
         }
         let target = editor.tap().and_then(|t| t.next.clone()).or_else(|| editor.selection.word.clone());
         if target != self.revealed {
@@ -133,13 +172,31 @@ impl LyricsList {
     }
 
     fn reveal(&self, line: &str) {
-        let Some(index) = self.items.iter().position(|i| matches!(i, Item::Line { id, .. } if id == line)) else { return };
+        if let Some(index) = self.items.iter().position(|i| matches!(i, Item::Line { id, .. } if id == line)) {
+            self.reveal_row(index);
+        }
+    }
+
+    /// The rows of the corrections.
+    fn corrections(&self) -> impl Iterator<Item = usize> {
+        self.items.iter().enumerate().filter(|(_, i)| matches!(i, Item::Correction { .. })).map(|(row, _)| row)
+    }
+
+    fn reveal_row(&self, index: usize) {
         self.list.scroll_to_reveal_item(index);
         // Keep the row clear of the section header that stays on top.
         let covered = self.list.bounds_for_item(index).map(|b| self.list.viewport_bounds().top() + px(HEADER_HEIGHT) - b.top());
         if let Some(covered) = covered.filter(|c| *c > px(0.0)) {
             self.list.scroll_by(-covered);
         }
+    }
+
+    fn reveal_correction(&self, row: usize) {
+        if self.list.bounds_for_item(row).is_some() {
+            return self.reveal_row(row);
+        }
+        // How far down a row is, is known only once it was drawn. The rows before this one show what it is about.
+        self.list.scroll_to(ListOffset { item_ix: row.saturating_sub(2), offset_in_item: px(0.0) });
     }
 
     fn edit(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut Editor)) {
@@ -185,6 +242,7 @@ impl LyricsList {
         match self.items.get(index).cloned() {
             Some(Item::Section(section)) => self.section_header(section, "section", cx),
             Some(Item::Line { id, section, number }) => self.line_row(&id, section, number, cx),
+            Some(Item::Correction { index: which, .. }) => self.correction_row(index, which, cx),
             None => div().into_any_element(),
         }
     }
@@ -192,7 +250,7 @@ impl LyricsList {
     /// The section whose rows are at the top of the list.
     fn top_section(&self) -> Option<usize> {
         match self.items.get(self.list.logical_scroll_top().item_ix)? {
-            Item::Section(section) | Item::Line { section, .. } => Some(*section),
+            Item::Section(section) | Item::Line { section, .. } | Item::Correction { section, .. } => Some(*section),
         }
     }
 
@@ -342,6 +400,135 @@ impl LyricsList {
                     .child(div().flex_none().w(px(ACTION_SIZE * ACTIONS as f32)).h(px(ACTION_SIZE)).child(actions)),
             )
             .into_any_element()
+    }
+
+    fn correction_row(&self, row: usize, which: usize, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let corrections = self.session.read(cx).corrections();
+        let Some((_, correction)) = corrections.into_iter().find(|(i, _)| *i == which) else { return div().into_any_element() };
+        // Counted anew as they go, so the focus moves on to the next one when a button's row disappears.
+        let nth = self.corrections().take_while(|r| *r < row).count();
+        let id = |what: &str| SharedString::from(format!("{what}-correction-{nth}"));
+        let (icon, name) = match &correction.edit {
+            EditOp::InsertLine { .. } => (IconName::Plus, "Add"),
+            EditOp::DeleteLine { .. } => (IconName::Minus, "Remove"),
+            _ => (IconName::Pencil, "Change"),
+        };
+        let what = describe(correction);
+        let (text, marks) = difference(correction);
+        let marks = marks.into_iter().map(|(range, mark)| {
+            let style = match mark {
+                Mark::Removed => HighlightStyle {
+                    color: Some(p.danger_text),
+                    background_color: Some(p.danger_soft),
+                    strikethrough: Some(StrikethroughStyle { thickness: px(1.0), color: None }),
+                    ..Default::default()
+                },
+                Mark::Added => HighlightStyle { color: Some(p.ok), background_color: Some(p.ok_soft), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() },
+            };
+            (range, style)
+        });
+        let words = StyledText::new(text).with_highlights(marks);
+        let at = correction.at;
+        let word = correction.now.as_ref().and_then(|_| line_words(find_line(&self.doc, anchor(&correction.edit)?)?).next());
+        let settle = |id: SharedString, label: &'static str, change: fn(&mut Session, &[usize], &mut Context<Session>)| {
+            Button::new(id).xsmall().h(px(24.0)).label(label).accessibility_label(format!("{label}: {what}")).on_click(cx.listener(
+                move |this, event: &ClickEvent, window, cx| {
+                    this.session.update(cx, |s, cx| change(s, &[which], cx));
+                    // The keyboard goes on to the next one, which may be out of view.
+                    if event.is_keyboard() {
+                        this.refresh(this.session.clone(), window, cx);
+                        if let Some(row) = this.corrections().nth(nth) {
+                            this.reveal_correction(row);
+                        }
+                    }
+                },
+            ))
+        };
+        div()
+            .w_full()
+            .px(px(8.0))
+            .py(px(2.0))
+            .child(
+                div()
+                    .id(id("row"))
+                    .role(Role::Group)
+                    .aria_label(format!("Suggestion: {what}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .py(px(3.0))
+                    .pl(px(9.0))
+                    .pr(px(7.0))
+                    .rounded(px(10.0))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.info.opacity(0.45))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(5.0))
+                            .w(px(70.0))
+                            .text_size(px(11.0))
+                            .text_color(p.muted)
+                            .child(Icon::new(icon).xsmall())
+                            .child(name),
+                    )
+                    .child(
+                        PlainButton::new(id("play"))
+                            .flex_1()
+                            .min_w_0()
+                            .min_h(px(26.0))
+                            .justify_start()
+                            .line_height(relative(1.5))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(p.card.opacity(0.0))
+                            .focus_visible(|s| s.border_color(p.info))
+                            .cursor_pointer()
+                            .accessibility_label(format!("Go to: {what}"))
+                            .child(div().w_full().min_w_0().child(words))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.session.update(cx, |s, cx| match (&word, at) {
+                                    (Some(word), _) => s.go_to_word(word.clone(), at, cx),
+                                    (None, Some(at)) => s.seek(at, cx),
+                                    (None, None) => {}
+                                });
+                            })),
+                    )
+                    .child(settle(id("accept"), "Accept", Session::accept).secondary())
+                    .child(settle(id("dismiss"), "Dismiss", Session::dismiss).ghost()),
+            )
+            .into_any_element()
+    }
+
+    /// What is left of a check, above the list.
+    fn correction_bar(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let all = |id: &'static str, label: &'static str, change: fn(&mut Session, &[usize], &mut Context<Session>)| {
+            Button::new(id).small().label(label).accessibility_label(format!("{label} suggestions")).on_click(cx.listener(move |this, _, _, cx| {
+                this.session.update(cx, |s, cx| {
+                    let open: Vec<usize> = s.corrections().iter().map(|(i, _)| *i).collect();
+                    change(s, &open, cx);
+                });
+            }))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(HEADER_HEIGHT))
+            .px(px(16.0))
+            .bg(p.raised)
+            .border_b_1()
+            .border_color(p.border)
+            .child(div().id("corrections-count").role(Role::Status).flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(plural(count, "suggestion")))
+            .child(all("accept-all", "Accept all", Session::accept).secondary())
+            .child(all("dismiss-all", "Dismiss all", Session::dismiss).ghost())
     }
 
     /// The buttons at the end of a line's row.
@@ -526,6 +713,8 @@ impl Render for LyricsList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         if self.items.is_empty() {
+            let has_song = self.session.read(cx).song.is_some();
+            let writing = self.session.read(cx).sync.is_some();
             return div()
                 .size_full()
                 .flex()
@@ -535,17 +724,31 @@ impl Render for LyricsList {
                 .gap(px(12.0))
                 .text_color(p.muted)
                 .child("No lyrics yet.")
+                .when(has_song, |d| {
+                    d.child(
+                        Button::new("empty-write")
+                            .primary()
+                            .icon(IconName::PenLine)
+                            .label("Write lyrics from the song")
+                            .disabled(writing)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.workspace.update(cx, |w, cx| w.write_lyrics(window, cx)).ok();
+                            })),
+                    )
+                })
                 .child(Button::new("add-line").secondary().icon(IconName::Plus).label("Add a line").on_click(cx.listener(|this, _, window, cx| this.add_line(None, window, cx))))
                 .into_any_element();
         }
         let header = self.top_section().map(|s| div().absolute().top_0().left_0().right_0().occlude().child(self.section_header(s, "top-section", cx)));
-        div()
+        let count = self.corrections().count();
+        let rows = div()
             .relative()
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .child(list(self.list.clone(), cx.processor(Self::row)).size_full().pb(px(40.0)))
             .children(header)
-            .child(Scrollbar::vertical(&self.list))
-            .into_any_element()
+            .child(Scrollbar::vertical(&self.list));
+        v_flex().size_full().when(count > 0, |d| d.child(self.correction_bar(count, cx))).child(rows).into_any_element()
     }
 }
 
@@ -561,8 +764,28 @@ mod tests {
 
     #[test]
     fn lines_are_numbered_through_the_song() {
-        let rows: Vec<_> = items(&doc()).into_iter().map(|i| if let Item::Line { section, number, .. } = i { (section, number) } else { (9, 0) }).collect();
+        let rows: Vec<_> = items(&doc(), &[]).into_iter().map(|i| if let Item::Line { section, number, .. } = i { (section, number) } else { (9, 0) }).collect();
         assert_eq!(rows, [(9, 0), (0, 1), (0, 2), (9, 0), (1, 3), (1, 4)]);
+    }
+
+    #[test]
+    fn corrections_stand_beside_their_lines() {
+        let insert = |after: Option<&str>, before: Option<&str>| EditOp::InsertLine { after: after.map(Into::into), before: before.map(Into::into), text: "new".into() };
+        let edits = [
+            insert(Some("L2"), None),
+            EditOp::DeleteLine { line_id: "L2".into() },
+            insert(None, Some("L1")),
+            EditOp::EditLine { line_id: "L4".into(), text: "for".into() },
+        ];
+        let corrections = edits.map(|edit| Correction { edit, now: None, at: None, gain: 5.0 });
+        let corrections: Vec<_> = corrections.iter().enumerate().collect();
+        let row = |i| match i {
+            Item::Section(_) => "section".into(),
+            Item::Line { id, .. } => id,
+            Item::Correction { index, section } => format!("{index} in {section}"),
+        };
+        let rows: Vec<String> = items(&doc(), &corrections).into_iter().map(row).collect();
+        assert_eq!(rows, ["section", "2 in 0", "L1", "L2", "1 in 0", "0 in 0", "section", "L3", "L4", "3 in 1"]);
     }
 
     #[test]

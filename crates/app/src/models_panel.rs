@@ -2,6 +2,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{WindowExt as _, v_flex};
@@ -62,6 +63,7 @@ impl ModelsPanel {
         v_flex()
             .gap(px(8.0))
             .child(div().text_size(px(13.0)).font_weight(FontWeight::BOLD).child(title))
+            .children(asking_several(role).map(|text| div().text_color(palette(cx).muted).child(text)))
             .when(role == Role::Separator && models.system.is_some(), |d| {
                 d.child(
                     card("no-separation", chosen.is_none(), cx)
@@ -142,6 +144,17 @@ impl ModelsPanel {
                     deleting.update(cx, |models, cx| models.delete(m, cx));
                 })
         });
+        let also = (entry.installed && !chosen && asking_several(m.role).is_some()).then(|| {
+            let models = self.models.clone();
+            Checkbox::new(id("also"))
+                .label("Also ask")
+                .accessibility_label(format!("Also ask {}", m.name))
+                .checked(self.models.read(cx).also_asked(m.id, cx))
+                .on_click(move |on, _, cx| {
+                    cx.stop_propagation();
+                    models.update(cx, |models, cx| models.ask_too(m.id, *on, cx));
+                })
+        });
         card(id("model"), chosen, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.choose(m.role, Some(m), window, cx)))
             .child(self.radio(id("radio"), m.name, m.role, Some(m), chosen, cx))
@@ -178,9 +191,25 @@ impl ModelsPanel {
                                 .child(progress_bar(id("progress"), format!("Downloading {}", m.name), download.downloaded as f32 / download.total.max(1) as f32))
                                 .child(format!("{} / {}", bytes(download.downloaded), bytes(download.total))),
                         )
-                    }),
+                    })
+                    .children(also),
             )
             .child(v_flex().flex_none().gap(px(6.0)).children(main).children(delete))
+    }
+}
+
+/// What a second opinion from another model of the role is good for, if they can be asked together.
+fn asking_several(role: Role) -> Option<&'static str> {
+    match role {
+        Role::Aligner => Some(
+            "Asking three puts more words within 0.1 s of where they are sung (89.0% against 85.9% for the best one alone); two don't time \
+             words better, but flag most of the badly placed ones.",
+        ),
+        Role::Transcriber => Some(
+            "With two, checking lyrics only suggests what both heard, which gives about a third fewer needless suggestions but finds somewhat \
+             fewer mistakes; writing lyrics always uses one.",
+        ),
+        Role::Separator => None,
     }
 }
 

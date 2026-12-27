@@ -61,7 +61,7 @@ impl Render for StatusBar {
                 .items_center()
                 .gap(px(8.0))
                 .child(div().id("sync-stage").role(Role::Status).child(label))
-                .child(progress_bar("sync-progress", "Sync progress", progress))
+                .child(progress_bar("sync-progress", label, progress))
                 .child(Button::new("cancel-sync").text().xsmall().label("Cancel").on_click(cx.listener(|this, _, _, cx| this.session.read(cx).cancel_sync())))
         });
         div()

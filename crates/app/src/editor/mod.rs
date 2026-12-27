@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use soloveyko_core::aligner::WordTime;
 use soloveyko_core::lyrics::ops::{
-    all_lines, all_lines_mut, clamp_time, doc_timing, find_line, find_line_mut, fresh_line_id, lane_words, lane_words_mut,
+    EditOp, all_lines, all_lines_mut, apply_edits, clamp_time, doc_timing, find_line, find_line_mut, fresh_line_id, lane_words, lane_words_mut,
     locate_line, match_words, settle, snap_all, sync_line_times,
 };
 use soloveyko_core::lyrics::plain::{line_to_text, parse_line};
@@ -404,6 +404,43 @@ impl Editor {
         });
     }
 
+    /// Makes `edits` in one step. Nothing changes when one of them has no line any more.
+    pub fn correct(&mut self, edits: &[EditOp]) {
+        self.edit(None, |doc, confidence| {
+            let before = doc.clone();
+            if apply_edits(doc, edits).is_err() {
+                return false;
+            }
+            for edit in edits {
+                let (EditOp::EditLine { line_id, .. } | EditOp::DeleteLine { line_id }) = edit else { continue };
+                let Some(old) = find_line(&before, line_id) else { continue };
+                let known = LaneConfidence::take(confidence, old);
+                if let Some(mut line) = find_line(doc, line_id).cloned() {
+                    let main = retokenize(&old.words, &mut line.words, &known.main);
+                    let bg = retokenize(&old.background, &mut line.background, &known.bg);
+                    LaneConfidence { main, bg }.put(confidence, line_id);
+                }
+            }
+            true
+        });
+    }
+
+    /// Takes over the lines of `written` and the language they are in. What is known about the song stays.
+    pub fn replace_lyrics(&mut self, written: LyricsDoc) {
+        self.selection = Selection::default();
+        self.tap = None;
+        self.edit(None, |doc, confidence| {
+            (doc.sections, doc.language) = (written.sections, written.language);
+            if doc.agents.is_empty() {
+                doc.agents = written.agents;
+            }
+            let singer = doc.agents.first().map_or("v1".into(), |a| a.id.clone());
+            all_lines_mut(doc).into_iter().for_each(|line| line.agent = singer.clone());
+            confidence.clear();
+            true
+        });
+    }
+
     /// Splits a line before its main word `at`, taking later backing vocals along.
     pub fn split_line(&mut self, line_id: &str, at: usize) {
         self.edit(None, |doc, confidence| {
@@ -553,6 +590,13 @@ pub fn word_at<'a>(doc: &'a LyricsDoc, word: &WordRef) -> Option<&'a Word> {
 
 fn word_at_mut<'a>(doc: &'a mut LyricsDoc, word: &WordRef) -> Option<&'a mut Word> {
     lane_words_mut(find_line_mut(doc, &word.line_id)?, word.lane).get_mut(word.index)
+}
+
+/// How many words have times, and how many there are.
+pub fn word_counts(doc: &LyricsDoc) -> (usize, usize) {
+    let lines = all_lines(doc);
+    let words = || lines.iter().flat_map(|l| Lane::ALL.into_iter().flat_map(|lane| lane_words(l, lane)));
+    (words().filter(|w| w.begin.is_some() && w.end.is_some()).count(), words().count())
 }
 
 /// Reading order used by tap-sync and stepping: each line's main words, then its backing vocals.

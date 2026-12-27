@@ -18,6 +18,8 @@ pub struct Prefs {
     pub separator: Separator,
     /// The chosen transcriber's id; none until the user picks one.
     pub transcriber: Option<String>,
+    /// Aligners and transcribers asked besides the chosen ones, by id.
+    pub second_opinions: Vec<String>,
     /// Register the MCP server with every detected agent at startup.
     pub mcp_auto_enable: bool,
 }
@@ -35,7 +37,7 @@ pub enum Separator {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { layout: Layout::default(), volume: 1.0, aligner: None, separator: Separator::default(), transcriber: None, mcp_auto_enable: false }
+        Prefs { layout: Layout::default(), volume: 1.0, aligner: None, separator: Separator::default(), transcriber: None, second_opinions: Vec::new(), mcp_auto_enable: false }
     }
 }
 
@@ -123,6 +125,7 @@ mod tests {
         let prefs: Prefs = serde_json::from_str(r#"{"volume": 0.4, "separator": {"model": "x"}, "layout": {"wave_height": 90}}"#).unwrap();
         assert_eq!(prefs.volume, 0.4);
         assert_eq!(prefs.separator, Separator::Model("x".into()));
+        assert!(prefs.second_opinions.is_empty());
         assert_eq!(prefs.layout, Layout { wave_height: 90.0, ..Layout::default() });
         let json = serde_json::to_string(&prefs).unwrap();
         assert_eq!(serde_json::from_str::<Prefs>(&json).unwrap(), prefs);

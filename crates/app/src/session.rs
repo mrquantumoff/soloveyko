@@ -8,11 +8,14 @@ use anyhow::Result;
 use gpui_kit::{Context, EventEmitter};
 use soloveyko_core::lyrics::ops::{align_lines_input, all_lines, is_empty_line, new_doc, realign_range};
 use soloveyko_core::lyrics::{LyricsDoc, WordRef};
-use soloveyko_core::pipeline::{Stage, Stems};
+use soloveyko_core::pipeline::{Request, Stage, Stems};
 use soloveyko_core::remote::Track;
+use soloveyko_core::transcribe::Language;
+use soloveyko_core::words::Correction;
 
 use crate::backend::{self, AlignJob, Cancel, Song, Sound, VoiceSource, blocking};
-use crate::editor::Editor;
+use crate::corrections::Corrections;
+use crate::editor::{Editor, word_counts};
 use crate::links::with_track_info;
 use crate::player::{Player, PlayerEvent};
 use crate::remote;
@@ -30,8 +33,18 @@ pub enum Mix {
     Adlibs,
 }
 
-/// A sync, or a separation of the vocals, in progress; the stage is unknown until the engine reports one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+    Sync,
+    /// Opening the vocals, which may have to be separated first.
+    Listen,
+    Write,
+    Check,
+}
+
+/// A job in progress; the stage is unknown until the engine reports one.
 pub struct Sync {
+    pub job: Job,
     pub stage: Option<(Stage, f32)>,
     cancel: Cancel,
 }
@@ -50,6 +63,7 @@ pub struct Session {
     /// The TTML file the lyrics are saved to.
     pub file: Option<PathBuf>,
     pub sync: Option<Sync>,
+    corrections: Option<Corrections>,
 }
 
 impl EventEmitter<Notice> for Session {}
@@ -69,7 +83,7 @@ impl Session {
             anyhow::Ok(())
         })
         .detach();
-        Session { editor: Editor::new(new_doc(DEFAULT_LANGUAGE, Vec::new())), player, song: None, stems: Stems::default(), part: Mix::Song, voices: Vec::new(), track: None, file: None, sync: None }
+        Session { editor: Editor::new(new_doc(DEFAULT_LANGUAGE, Vec::new())), player, song: None, stems: Stems::default(), part: Mix::Song, voices: Vec::new(), track: None, file: None, sync: None, corrections: None }
     }
 
     pub fn doc(&self) -> &Arc<LyricsDoc> {
@@ -127,6 +141,7 @@ impl Session {
             doc.info = info;
         }
         self.editor = Editor::new(doc);
+        self.corrections = None;
         self.file = file;
         cx.notify();
     }
@@ -136,6 +151,7 @@ impl Session {
         self.player.load(song.sound.pcm.clone());
         (self.stems, self.part) = (Stems::default(), Mix::Song);
         self.voices.clear();
+        self.corrections = None;
         let previous = self.song.replace(Arc::new(song));
         if let Some(previous) = previous.filter(|p| self.song.as_ref().is_some_and(|s| s.path != p.path)) {
             remote::release(&previous.path);
@@ -192,9 +208,9 @@ impl Session {
             let source = source.clone();
             move |cancel: &Cancel, progress: &mut dyn FnMut(Stage, f32)| backend::load_voice(&song, &source, cancel, progress)
         };
-        self.start_job("Couldn't open the vocals", load, cx, move |this, (sound, notices), cx| {
+        self.start_job(Job::Listen, "Couldn't open the vocals", load, cx, move |this, (sound, notices), cx| {
             notices.into_iter().for_each(|n| cx.emit(Notice(n)));
-            if this.song.as_ref().is_some_and(|s| Arc::ptr_eq(s, &wanted)) {
+            if this.plays(&wanted) {
                 this.voices.retain(|(of, _)| *of != source);
                 this.voices.push((source, Arc::new(sound)));
                 if this.voice(part, None).is_some() {
@@ -234,27 +250,95 @@ impl Session {
     }
 
     /// Aligns the given lines, or every line, to the audio.
-    pub fn start_sync(&mut self, lines: Option<Vec<String>>, aligner: String, separator: Option<String>, cx: &mut Context<Self>) {
+    pub fn start_sync(&mut self, lines: Option<Vec<String>>, aligners: Vec<String>, separator: Option<String>, cx: &mut Context<Self>) {
         let Some(song) = self.song.clone() else { return };
         let doc = self.doc().clone();
         let job = AlignJob {
             audio: song.path.clone(),
-            aligner,
+            aligners,
             separator,
             stems: self.stems.clone(),
             range: lines.as_ref().map(|ids| realign_range(&doc, ids, song.duration)),
             lines: align_lines_input(&doc, lines.as_deref()),
         };
         let align = move |cancel: &Cancel, progress: &mut dyn FnMut(Stage, f32)| backend::align(job, cancel, progress);
-        self.start_job("Alignment failed", align, cx, |this, aligned, cx| {
+        self.start_job(Job::Sync, "Alignment failed", align, cx, |this, aligned, cx| {
             aligned.notices.into_iter().for_each(|n| cx.emit(Notice(n)));
             this.editor.apply_aligned(&aligned.lines);
         });
     }
 
+    /// Writes the lyrics from the song. They take the place of the ones there are, in one step to undo.
+    pub fn start_writing(&mut self, transcriber: String, language: Option<Language>, aligners: Vec<String>, separator: Option<String>, cx: &mut Context<Self>) {
+        let Some(song) = self.song.clone() else { return };
+        let doc = self.doc().clone();
+        let request = Request { audio: song.path.clone(), aligners, separator, stems: self.stems.clone() };
+        let write = move |cancel: &Cancel, progress: &mut dyn FnMut(Stage, f32)| backend::write_lyrics(&request, &transcriber, language, cancel, progress);
+        self.start_job(Job::Write, "Couldn't write the lyrics", write, cx, move |this, (written, notices), cx| {
+            notices.into_iter().for_each(|n| cx.emit(Notice(n)));
+            if !this.plays(&song) || !Arc::ptr_eq(this.doc(), &doc) {
+                return cx.emit(Notice("The song or its lyrics changed while new ones were written, so the new ones were dropped.".into()));
+            }
+            this.corrections = None;
+            this.editor.replace_lyrics(written);
+        });
+    }
+
+    /// Looks for mistakes in the lyrics, which then wait in [`Session::corrections`].
+    pub fn start_check(&mut self, transcribers: Vec<String>, language: Option<Language>, aligners: Vec<String>, separator: Option<String>, cx: &mut Context<Self>) {
+        let Some(song) = self.song.clone() else { return };
+        let checked = self.doc().clone();
+        self.corrections = None;
+        let request = Request { audio: song.path.clone(), aligners, separator, stems: self.stems.clone() };
+        let check = {
+            let doc = checked.clone();
+            move |cancel: &Cancel, progress: &mut dyn FnMut(Stage, f32)| backend::check_lyrics(&request, &transcribers, language, &doc, cancel, progress)
+        };
+        self.start_job(Job::Check, "Couldn't check the lyrics", check, cx, move |this, (found, notices), cx| {
+            notices.into_iter().for_each(|n| cx.emit(Notice(n)));
+            if found.is_empty() {
+                return cx.emit(Notice("The check found nothing to correct.".into()));
+            }
+            let corrections = Corrections::new(found, &checked, this.doc().clone());
+            if !this.plays(&song) || corrections.open(this.doc()).is_empty() {
+                return cx.emit(Notice("The song or its lyrics changed during the check, so its suggestions were dropped.".into()));
+            }
+            this.corrections = Some(corrections);
+        });
+    }
+
+    fn plays(&self, song: &Arc<Song>) -> bool {
+        self.song.as_ref().is_some_and(|s| Arc::ptr_eq(s, song))
+    }
+
+    /// What a check found and is still to be accepted or dismissed, each with its number.
+    pub fn corrections(&self) -> Vec<(usize, &Correction)> {
+        self.corrections.as_ref().map(|c| c.open(self.doc())).unwrap_or_default()
+    }
+
+    pub fn accept(&mut self, which: &[usize], cx: &mut Context<Self>) {
+        let Some(corrections) = &mut self.corrections else { return };
+        let (was_timed, was_all) = word_counts(self.editor.doc());
+        self.editor.correct(&corrections.edits(which));
+        let (timed, all) = word_counts(self.editor.doc());
+        if timed > 0 && all - timed > was_all - was_timed && !corrections.told {
+            corrections.told = true;
+            cx.emit(Notice("New words have no times yet. Sync again, or select their lines and re-align them.".into()));
+        }
+        cx.notify();
+    }
+
+    pub fn dismiss(&mut self, which: &[usize], cx: &mut Context<Self>) {
+        if let Some(corrections) = &mut self.corrections {
+            corrections.dismiss(which);
+        }
+        cx.notify();
+    }
+
     /// Runs `work` on its own thread, showing its progress, then `done` unless it was cancelled. One job runs at a time.
     fn start_job<T: Send + 'static>(
         &mut self,
+        job: Job,
         failure: &'static str,
         work: impl FnOnce(&Cancel, &mut dyn FnMut(Stage, f32)) -> Result<T> + Send + 'static,
         cx: &mut Context<Self>,
@@ -264,7 +348,7 @@ impl Session {
             return;
         }
         let cancel = Cancel::default();
-        self.sync = Some(Sync { stage: None, cancel: cancel.clone() });
+        self.sync = Some(Sync { job, stage: None, cancel: cancel.clone() });
         cx.notify();
 
         let (sender, mut progress) = backend::progress();

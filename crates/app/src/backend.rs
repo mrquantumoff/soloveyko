@@ -11,10 +11,13 @@ use futures::channel::{mpsc, oneshot};
 use gpui_kit::RenderImage;
 use image::{Frame, ImageBuffer, Rgba};
 use soloveyko_core::audio::{self, Audio};
+use soloveyko_core::lyrics::LyricsDoc;
 use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::spectrogram::{self, BINS};
 use soloveyko_core::sync::{LineText, LineTimes};
 use soloveyko_core::system::{self, SystemInfo};
+use soloveyko_core::transcribe::Language;
+use soloveyko_core::words::{self, Correction};
 
 use crate::player::{self, Pcm};
 
@@ -208,7 +211,8 @@ fn colors() -> [Rgba<u8>; 256] {
 
 pub struct AlignJob {
     pub audio: PathBuf,
-    pub aligner: String,
+    /// The chosen one, then any others asked too.
+    pub aligners: Vec<String>,
     pub separator: Option<String>,
     pub stems: Stems,
     pub lines: Vec<(String, LineText)>,
@@ -225,13 +229,43 @@ pub struct Aligned {
 pub fn align(job: AlignJob, cancel: &Cancel, progress: &mut dyn FnMut(Stage, f32)) -> Result<Aligned> {
     let mut engine = Engine::lock()?;
     let pipeline = engine.pipeline();
-    let request = Request { audio: job.audio, aligners: vec![job.aligner], separator: job.separator, stems: job.stems };
+    let request = Request { audio: job.audio, aligners: job.aligners, separator: job.separator, stems: job.stems };
     pipeline.emissions(&request, cancel.flag(), progress)?;
     let notices = pipeline.take_notices();
     progress(Stage::Aligning, 0.0);
     let (ids, texts): (Vec<String>, Vec<LineText>) = job.lines.into_iter().unzip();
     let times = pipeline.align(&texts, job.range, &mut |p| progress(Stage::Aligning, p))?;
     Ok(Aligned { lines: ids.into_iter().zip(times).collect(), notices })
+}
+
+/// Writes the lyrics of a song, with word times. Notices come along as in [`Aligned`].
+pub fn write_lyrics(
+    request: &Request,
+    transcriber: &str,
+    language: Option<Language>,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Stage, f32),
+) -> Result<(LyricsDoc, Vec<String>)> {
+    let mut engine = Engine::lock()?;
+    let pipeline = engine.pipeline();
+    let doc = words::write(pipeline, request, transcriber, language, cancel.flag(), progress)?;
+    Ok((doc, pipeline.take_notices()))
+}
+
+/// Looks for mistakes in lyrics. Notices come along as in [`Aligned`].
+pub fn check_lyrics(
+    request: &Request,
+    transcribers: &[String],
+    language: Option<Language>,
+    doc: &LyricsDoc,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Stage, f32),
+) -> Result<(Vec<Correction>, Vec<String>)> {
+    let mut engine = Engine::lock()?;
+    let pipeline = engine.pipeline();
+    let transcribers: Vec<&str> = transcribers.iter().map(String::as_str).collect();
+    let corrections = words::check(pipeline, request, &transcribers, language, doc, cancel.flag(), progress)?;
+    Ok((corrections, pipeline.take_notices()))
 }
 
 pub fn stage_label(stage: Stage) -> &'static str {

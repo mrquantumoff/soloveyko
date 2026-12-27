@@ -18,9 +18,11 @@ use soloveyko_core::lyrics::ttml::{parse_ttml, serialize_ttml};
 use soloveyko_core::lyrics::{LyricsDoc, parse_lyrics};
 use soloveyko_core::pipeline::Stems;
 use soloveyko_core::remote::Track;
+use soloveyko_core::transcribe::Language;
+use soloveyko_core::words;
 
 use crate::backend::{self, blocking};
-use crate::dialogs::{batch, import, link, settings, song_info, stems};
+use crate::dialogs::{batch, import, link, settings, song_info, stems, write};
 use crate::editor::Edge;
 use crate::files;
 use crate::karaoke::Karaoke;
@@ -117,9 +119,9 @@ impl Workspace {
         Workspace {
             _tab: tab,
             top_bar: cx.new(|cx| TopBar::new(this.clone(), session.clone(), models.clone(), window, cx)),
-            lyrics: cx.new(|cx| LyricsList::new(session.clone(), window, cx)),
+            lyrics: cx.new(|cx| LyricsList::new(this.clone(), session.clone(), window, cx)),
             karaoke: cx.new(|cx| Karaoke::new(session.clone(), cx)),
-            transport: cx.new(|cx| Transport::new(this.clone(), session.clone(), window, cx)),
+            transport: cx.new(|cx| Transport::new(this.clone(), session.clone(), models.clone(), window, cx)),
             timeline: cx.new(|cx| Timeline::new(this.clone(), session.clone(), window, cx)),
             status_bar: cx.new(|cx| StatusBar::new(session.clone(), models.clone(), cx)),
             update: cx.new(|cx| UpdateNotice::new(this.clone(), cx)),
@@ -271,6 +273,22 @@ impl Workspace {
         import::open(cx.weak_entity(), self.session.read(cx).language(), window, cx);
     }
 
+    pub fn write_lyrics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.read(cx).song.is_none() {
+            return self.notice("Open the song's audio first", cx);
+        }
+        write::open(cx.weak_entity(), self.session.clone(), self.models.clone(), window, cx);
+    }
+
+    /// Writes the lyrics with the best transcriber for `language`, or without one works out the language too.
+    pub fn start_writing(&mut self, language: Option<Language>, cx: &mut Context<Self>) {
+        let models = self.models.read(cx);
+        let Some(writer) = models.writer(language, cx).map(|e| e.model.id.to_string()) else { return };
+        let aligners = models.aligners(cx);
+        let separator = models.separator(cx).map(|e| e.model.id.to_string());
+        self.session.update(cx, |s, cx| s.start_writing(writer, language, aligners, separator, cx));
+    }
+
     pub fn open_ttml(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.when_discardable(window, cx, |_, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
@@ -411,17 +429,47 @@ impl Workspace {
         }
     }
 
+    /// Why the lyrics can't be checked yet, or None.
+    pub fn check_blocker(session: &Session, models: &Models, cx: &App) -> Option<String> {
+        Self::sync_blocker(session, models, cx).or_else(|| {
+            let missing = models.writer(None, cx).filter(|e| !e.installed)?;
+            Some(format!("Download {} or another transcriber first", missing.model.name))
+        })
+    }
+
+    pub fn check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (session, models) = (self.session.read(cx), self.models.read(cx));
+        let language = words::language_of(session.doc());
+        let checkers = models.checkers(language, cx);
+        let blocker = Self::check_blocker(session, models, cx).or_else(|| {
+            let missing = checkers.first().filter(|e| !e.installed)?;
+            Some(format!("Download {} to check lyrics in {}", missing.model.name, language.map_or("this language", |l| l.name)))
+        });
+        if let Some(blocker) = blocker {
+            return self.blocked(blocker, window, cx);
+        }
+        let checkers = checkers.into_iter().map(|e| e.model.id.to_string()).collect();
+        let aligners = models.aligners(cx);
+        let separator = models.separator(cx).map(|e| e.model.id.to_string());
+        self.session.update(cx, |s, cx| s.start_check(checkers, language, aligners, separator, cx));
+    }
+
+    /// Says what is missing, beside the models when it is one of them.
+    fn blocked(&mut self, blocker: String, window: &mut Window, cx: &mut Context<Self>) {
+        if blocker.starts_with("Download") && !window.has_active_sheet(cx) {
+            self.toggle_models(window, cx);
+        }
+        self.notice(blocker, cx);
+    }
+
     pub fn sync(&mut self, lines: Option<Vec<String>>, window: &mut Window, cx: &mut Context<Self>) {
         let models = self.models.read(cx);
         if let Some(blocker) = Self::sync_blocker(self.session.read(cx), models, cx) {
-            if blocker.starts_with("Download") && !window.has_active_sheet(cx) {
-                self.toggle_models(window, cx);
-            }
-            return self.notice(blocker, cx);
+            return self.blocked(blocker, window, cx);
         }
-        let Some(aligner) = models.aligner(cx).map(|e| e.model.id.to_string()) else { return };
+        let aligners = models.aligners(cx);
         let separator = models.separator(cx).map(|e| e.model.id.to_string());
-        self.session.update(cx, |s, cx| s.start_sync(lines, aligner, separator, cx));
+        self.session.update(cx, |s, cx| s.start_sync(lines, aligners, separator, cx));
     }
 
     // ---- keyboard ----

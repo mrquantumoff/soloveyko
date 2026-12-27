@@ -4,13 +4,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::Selectable as _;
+use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, Entity, SharedString, Subscription, WeakEntity, Window, div, img, px};
 
 use crate::assets::LOGO_PATH;
 use crate::models::Models;
-use crate::session::Session;
+use crate::session::{Job, Session};
 use crate::theme::palette;
 use crate::ui::divider;
 use crate::workspace::{NewDoc, Save, SaveAs, Workspace};
@@ -76,6 +76,7 @@ fn languages(current: &str) -> SearchableVec<Language> {
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Need {
     Minor,
+    Useful,
     Main,
 }
 
@@ -135,6 +136,7 @@ impl Render for TopBar {
         let width = window.viewport_size().width;
         let shown = |need: Need| match need {
             Need::Minor => width >= px(1600.0),
+            Need::Useful => width >= px(1360.0),
             Need::Main => width >= px(1240.0),
         };
         let button = |id: &'static str, icon: IconName, label: &'static str, need: Need, tooltip: &'static str| {
@@ -142,13 +144,14 @@ impl Render for TopBar {
             if shown(need) { button.label(label) } else { button }
         };
         let session = self.session.read(cx);
-        let syncing = session.sync.is_some();
+        let job = session.sync.as_ref().map(|s| s.job);
         let blocker = Workspace::sync_blocker(session, self.models.read(cx), cx);
         let sync = Button::new("sync")
             .primary()
             .rounded(px(999.0))
             .px(px(14.0))
-            .loading(syncing)
+            .loading(job.is_some_and(|j| matches!(j, Job::Sync | Job::Listen)))
+            .disabled(job.is_some_and(|j| matches!(j, Job::Write | Job::Check)))
             .icon(IconName::Sparkles)
             .label(if blocker.is_none() { "Sync" } else { "Sync…" })
             .tooltip(blocker.unwrap_or_else(|| "Align every line to the audio".into()))
@@ -190,6 +193,10 @@ impl Render for TopBar {
             .child(
                 button("import", IconName::Captions, "Import lyrics", Need::Main, "Paste or open plain lyrics, LRC or TTML")
                     .on_click(self.act(|w, window, cx| w.import_lyrics(window, cx))),
+            )
+            .child(
+                button("write", IconName::PenLine, "Write lyrics…", Need::Useful, "Write the lyrics from the song")
+                    .on_click(self.act(|w, window, cx| w.write_lyrics(window, cx))),
             )
             .child(button("open-ttml", IconName::FolderOpen, "Open TTML", Need::Minor, "Open a TTML file").on_click(self.act(|w, window, cx| w.open_ttml(window, cx))))
             .child(divider(cx).mx(px(4.0)))

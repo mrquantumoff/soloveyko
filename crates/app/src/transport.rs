@@ -13,9 +13,10 @@ use soloveyko_core::lyrics::WordRef;
 
 use crate::editor::{Edge, word_at};
 use crate::format::{clock, plural};
+use crate::models::Models;
 use crate::player::RATES;
 use crate::prefs;
-use crate::session::{Notice, Session};
+use crate::session::{Job, Notice, Session};
 use crate::theme::palette;
 use crate::ui::{divider, even_digits, icon_button};
 use crate::workspace::{Redo, Undo, Workspace};
@@ -57,6 +58,7 @@ impl Field {
 pub struct Transport {
     workspace: WeakEntity<Workspace>,
     session: Entity<Session>,
+    models: Entity<Models>,
     inputs: [Entity<InputState>; 4],
     offset_ms: f64,
     gap_ms: f64,
@@ -66,7 +68,7 @@ pub struct Transport {
 }
 
 impl Transport {
-    pub fn new(workspace: WeakEntity<Workspace>, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: WeakEntity<Workspace>, session: Entity<Session>, models: Entity<Models>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let inputs = Field::ALL.map(|field| {
             let input = cx.new(|cx| InputState::new(window, cx));
             cx.subscribe_in(&input, window, move |this, _, event, window, cx| match event {
@@ -91,7 +93,8 @@ impl Transport {
             cx.notify();
         })
         .detach();
-        let mut transport = Transport { workspace, session, inputs, offset_ms: 0.0, gap_ms: 300.0, volume, word: None };
+        cx.observe(&models, |_, _, cx| cx.notify()).detach();
+        let mut transport = Transport { workspace, session, models, inputs, offset_ms: 0.0, gap_ms: 300.0, volume, word: None };
         transport.show_values(window, cx);
         transport
     }
@@ -147,7 +150,7 @@ impl Transport {
     }
 
     fn number(&self, field: Field, cx: &Context<Self>) -> impl IntoElement {
-        div().w(px(66.0)).child(
+        div().w(px(58.0)).child(
             NumberInput::new(&self.inputs[field as usize]).stepper(false).accessibility_label(field.label()).disabled(self.value(field, cx).is_none()),
         )
     }
@@ -174,6 +177,8 @@ impl Render for Transport {
         let volume = (player.volume() * 100.0).round();
         let rate = player.rate();
         let (can_undo, can_redo, syncing) = (session.editor.can_undo(), session.editor.can_redo(), session.sync.is_some());
+        let checking = session.sync.as_ref().is_some_and(|s| s.job == Job::Check);
+        let check_blocker = Workspace::check_blocker(session, self.models.read(cx), cx);
         let clock_text = div()
             .font(even_digits())
             .text_size(px(12.5))
@@ -227,7 +232,7 @@ impl Render for Transport {
             .h_full()
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(5.0))
             .overflow_x_scroll()
             .child(
                 Button::new("play")
@@ -247,6 +252,7 @@ impl Render for Transport {
             .child(
                 Button::new("tap")
                     .secondary()
+                    .px(px(7.0))
                     .icon(IconName::Pointer)
                     .label(if tapping { "Stop tapping" } else { "Tap sync" })
                     .selected(tapping)
@@ -255,7 +261,7 @@ impl Render for Transport {
                     .on_click(cx.listener(|this, _, _, cx| this.session.update(cx, |s, cx| s.toggle_tap(cx)))),
             )
             .child(
-                small("realign", if lines.len() > 1 { format!("Re-align {}", plural(lines.len(), "line")) } else { "Re-align line".into() }, "Re-run alignment on the selected lines only")
+                small("realign", if lines.len() > 1 { format!("Re-align {}", plural(lines.len(), "line")) } else { "Re-align".into() }, "Re-run alignment on the selected lines only")
                     .icon(IconName::RefreshCw)
                     .disabled(lines.is_empty() || syncing)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -263,10 +269,23 @@ impl Render for Transport {
                         this.workspace.update(cx, |w, cx| w.sync(Some(lines), window, cx)).ok();
                     })),
             )
+            .child(
+                Button::new("check")
+                    .secondary()
+                    .px(px(7.0))
+                    .icon(IconName::SpellCheck)
+                    .label("Check lyrics")
+                    .tooltip(check_blocker.unwrap_or_else(|| "Look for wrong, missing and extra words by listening to the song".into()))
+                    .loading(checking)
+                    .disabled(syncing && !checking)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.workspace.update(cx, |w, cx| w.check(window, cx)).ok();
+                    })),
+            )
             .child(divider(cx))
             .child(
                 div()
-                    .min_w(px(110.0))
+                    .min_w(px(100.0))
                     .max_w(px(160.0))
                     .truncate()
                     .font_weight(if word.is_some() { FontWeight::BOLD } else { FontWeight::MEDIUM })
@@ -283,7 +302,7 @@ impl Render for Transport {
                     .child(small("offset-all", "Offset all".into(), "Shift every timing in the song").disabled(no_offset).on_click(cx.listener(|this, _, _, cx| this.offset(None, cx))))
                     .when(!lines.is_empty(), |tool| {
                         tool.child(
-                            small("offset-lines", "Selected lines".into(), "Shift only the selected lines")
+                            small("offset-lines", "Selected".into(), "Shift only the selected lines")
                                 .disabled(no_offset)
                                 .on_click(cx.listener(move |this, _, _, cx| this.offset(Some(lines.clone()), cx))),
                         )

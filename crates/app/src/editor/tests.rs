@@ -517,3 +517,54 @@ mod neighbours_give_way {
         assert_eq!(times(&e, "L1"), spans(&[(0.5, 1.5), (1.5, 2.5), (2.5, 3.0)]));
     }
 }
+
+mod lyrics_from_the_song {
+    use super::*;
+
+    #[test]
+    fn written_lyrics_replace_the_old_ones_in_one_step_and_keep_what_is_known_of_the_song() {
+        let mut old = timed("one two\nthree", &[1.0, 5.0]);
+        old.info = SongInfo { title: "Song".into(), artists: vec!["Artist".into()], ..SongInfo::default() };
+        old.songwriters = vec!["Writer".into()];
+        old.agents = vec![Agent { id: "v2".into(), kind: AgentType::Person, name: Some("Singer".into()) }];
+        let mut editor = Editor::new(old);
+        editor.apply_aligned(&[aligned("L1", vec![at(1.0, 2.0, -9.0), at(2.0, 3.0, -9.0)], vec![])]);
+        let before = editor.doc().clone();
+
+        let mut written = timed("Uno dos\nTres", &[2.0, 6.0]);
+        written.language = "es".into();
+        editor.replace_lyrics(written);
+        let doc = editor.doc().clone();
+        assert_eq!((texts(&editor), doc.language.as_str()), (vec!["Uno dos".to_string(), "Tres".into()], "es"));
+        assert_eq!(times(&editor, "L1"), spans(&[(2.0, 3.0), (3.0, 4.0)]));
+        assert_eq!((&doc.info, &doc.songwriters, &doc.agents), (&before.info, &before.songwriters, &before.agents));
+        assert!(all_lines(&doc).iter().all(|l| l.agent == "v2"));
+        assert_eq!(editor.low_confidence_count(), 0);
+
+        editor.undo();
+        assert!(Arc::ptr_eq(editor.doc(), &before));
+        assert_eq!(editor.low_confidence_count(), 2);
+        editor.redo();
+        assert_eq!(texts(&editor), ["Uno dos", "Tres"]);
+    }
+
+    #[test]
+    fn corrected_lines_keep_what_is_known_of_the_words_that_stay() {
+        let mut editor = Editor::new(plain("one two three\nfour"));
+        editor.apply_aligned(&[aligned("L1", vec![at(1.0, 2.0, -1.0), at(2.0, 3.0, -2.0), at(3.0, 4.0, -9.0)], vec![]), aligned("L2", vec![at(5.0, 6.0, -8.0)], vec![])]);
+        editor.correct(&[
+            EditOp::InsertLine { after: None, before: Some("L1".into()), text: "zero".into() },
+            EditOp::EditLine { line_id: "L1".into(), text: "one three (oh)".into() },
+            EditOp::DeleteLine { line_id: "L2".into() },
+        ]);
+        assert_eq!(texts(&editor), ["zero", "one three"]);
+        assert_eq!(times(&editor, "L1"), spans(&[(1.0, 2.0), (3.0, 4.0)]));
+        assert_eq!(confidences(&editor, &[main("L1", 0), main("L1", 1), main("L1", 2), bg("L1", 0), main("L2", 0)]), [Some(-1.0), Some(-9.0), None, None, None]);
+        assert_eq!(word_counts(editor.doc()), (2, 4));
+
+        editor.correct(&[EditOp::DeleteLine { line_id: "L1".into() }, EditOp::DeleteLine { line_id: "gone".into() }]);
+        assert_eq!(texts(&editor), ["zero", "one three"], "a line that is gone stops the whole step");
+        editor.undo();
+        assert_eq!((texts(&editor), editor.low_confidence_count()), (vec!["one two three".to_string(), "four".into()], 2));
+    }
+}

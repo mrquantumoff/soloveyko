@@ -4,6 +4,7 @@ extern crate gpui_kit as gpui;
 
 mod assets;
 mod backend;
+mod corrections;
 mod dialogs;
 mod editor;
 mod files;

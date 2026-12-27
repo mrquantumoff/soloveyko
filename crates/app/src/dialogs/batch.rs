@@ -15,15 +15,15 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, 
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, ExternalPaths, FontWeight, SharedString, UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list};
 use soloveyko_core::batch::{DEFAULT_MAX_DEPTH, FileKind, atomic_write_text, base_name, expand_paths, kind_of, match_files, match_stems, output_path};
-use soloveyko_core::lyrics::ops::{align_lines_input, all_lines, lane_words};
+use soloveyko_core::lyrics::ops::align_lines_input;
 use soloveyko_core::lyrics::ttml::serialize_ttml;
-use soloveyko_core::lyrics::{Lane, LyricsDoc, parse_lyrics};
+use soloveyko_core::lyrics::{LyricsDoc, parse_lyrics};
 use soloveyko_core::pipeline::Stems;
 use soloveyko_core::remote::Track;
 
 use super::{buttons, layout, note, spacer};
 use crate::backend::{self, AlignJob, Cancel, blocking, stage_label};
-use crate::editor::Editor;
+use crate::editor::{Editor, word_counts};
 use crate::files;
 use crate::format::plural;
 use crate::links::{split_links, with_track_info};
@@ -156,17 +156,11 @@ struct Job {
     file: PathBuf,
     lyrics: PathBuf,
     language: String,
-    aligner: String,
+    aligners: Vec<String>,
     separator: Option<String>,
     stems: Stems,
     out_dir: Option<PathBuf>,
     overwrite: bool,
-}
-
-fn word_counts(doc: &LyricsDoc) -> (usize, usize) {
-    let lines = all_lines(doc);
-    let words = || lines.iter().flat_map(|l| Lane::ALL.into_iter().flat_map(|lane| lane_words(l, lane)));
-    (words().filter(|w| w.begin.is_some() && w.end.is_some()).count(), words().count())
 }
 
 /// Syncs one song. A song from a link is downloaded first and deleted as soon as it's aligned.
@@ -188,7 +182,7 @@ fn sync_song(job: Job, cancel: &Cancel, progress: &mut dyn FnMut(&'static str, f
     let audio = fetched.as_ref().map_or_else(|| PathBuf::from(&job.source), |f| f.path.clone());
     let align = AlignJob {
         audio: audio.clone(),
-        aligner: job.aligner,
+        aligners: job.aligners,
         separator: job.separator,
         stems: job.stems,
         lines: align_lines_input(editor.doc(), None),
@@ -374,7 +368,7 @@ impl Batch {
         let pairs = pairs(&self.songs, &self.lyrics);
         let todo = self.todo(&pairs);
         let models = self.models.read(cx);
-        let Some(aligner) = models.aligner(cx).map(|e| e.model.id.to_string()) else { return };
+        let aligners = models.aligners(cx);
         let separator = models.separator(cx).map(|e| e.model.id.to_string());
         let language = self.session.read(cx).language();
         let job = |i: usize| {
@@ -385,7 +379,7 @@ impl Batch {
                 file: song.file(),
                 lyrics: pairs[i].0.clone()?,
                 language: language.clone(),
-                aligner: aligner.clone(),
+                aligners: aligners.clone(),
                 separator: separator.clone(),
                 stems: song.stems.clone(),
                 out_dir: self.out_dir.clone(),

@@ -97,13 +97,14 @@ impl Render for AddModel {
         };
         layout()
             .child(note(
-                "Paste a Hugging Face or ModelScope link, a direct link to an .onnx file, or choose a file on this computer. The app works out \
+                "Paste a Hugging Face or ModelScope link, a direct link to an .onnx or .gguf file, or choose a file on this computer. The app works out \
                  what the model does and tells you if it can't run it.",
                 cx,
             ))
             .child(note(
                 "Aligners must be CTC speech models that write single characters (wav2vec 2.0, HuBERT, w2v-BERT, or an ONNX export). Vocal \
-                 separators must be ONNX exports of MDX-Net or RoFormer models.",
+                 separators must be ONNX exports of MDX-Net or RoFormer models. Transcribers must be GGUF models that take sound, with their \
+                 mmproj file.",
                 cx,
             ))
             .child(
