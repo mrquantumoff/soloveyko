@@ -9,8 +9,8 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent, StyleRefinement, Subscription, Task, Window, div, px,
-    relative,
+    App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    StyleRefinement, Subscription, Task, Window, div, px, relative,
 };
 use soloveyko_core::batch::{FileKind, atomic_write_text, base_name, kind_of};
 use soloveyko_core::lyrics::ops::new_doc;
@@ -76,6 +76,8 @@ pub struct Workspace {
     focus: FocusHandle,
     /// The focused control was reached with the Tab key, so Space belongs to it. After a click, Space plays.
     keyboard_focus: bool,
+    /// Where a border between panels was last pressed and the sizes at that moment, which dragging it resizes from.
+    pressed: (Point<Pixels>, Layout),
     title: String,
     _tab: Subscription,
 }
@@ -126,6 +128,7 @@ impl Workspace {
             models,
             focus: cx.focus_handle(),
             keyboard_focus: false,
+            pressed: (Point::default(), Layout::default()),
             title: String::new(),
         }
     }
@@ -560,6 +563,7 @@ impl Render for Workspace {
         let timeline = timeline_height(layout.wave_height, &layout.lanes);
         let full = || StyleRefinement::default().size_full();
 
+        let press = || cx.listener(move |this, event: &MouseDownEvent, _, _| this.pressed = (event.position, layout));
         let (share_min, share_max) = SHARE_RANGE;
         let panes_splitter = splitter(
             Resize::Panes,
@@ -568,7 +572,8 @@ impl Render for Workspace {
             move |step, window, cx| prefs::set_layout(window, cx, |l| l.lyrics_share += step / width),
             move |window, cx| prefs::set_layout(window, cx, |l| l.lyrics_share = Layout::default().lyrics_share),
             cx,
-        );
+        )
+        .on_mouse_down(MouseButton::Left, press());
         let (wave_min, wave_max) = wave_range(&layout.lanes, height);
         let wave_splitter = splitter(
             Resize::Wave,
@@ -580,7 +585,8 @@ impl Render for Workspace {
             move |step, window, cx| prefs::set_layout(window, cx, |l| l.wave_height -= step),
             move |window, cx| prefs::set_layout(window, cx, |l| l.wave_height = Layout::default().wave_height),
             cx,
-        );
+        )
+        .on_mouse_down(MouseButton::Left, press());
         let has_song = self.session.read(cx).song.is_some();
 
         div()
@@ -610,25 +616,21 @@ impl Render for Workspace {
             .capture_key_up(cx.listener(Self::tap_key_up))
             .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.open_dropped(paths.paths().to_vec(), window, cx)))
-            .on_drag_move(move |event: &DragMoveEvent<ResizeDrag>, window, cx| {
-                if event.drag(cx).0 == Resize::Wave {
-                    let below = STATUS_BAR + TRANSPORT + timeline_height(0.0, &layout.lanes);
-                    let wave = f32::from(event.bounds.bottom() - event.event.position.y) - below;
-                    prefs::set_layout(window, cx, |l| l.wave_height = wave);
-                }
-            })
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ResizeDrag>, window, cx| {
+                let (from, before) = this.pressed;
+                let moved = event.event.position - from;
+                let what = event.drag(cx).0;
+                prefs::set_layout(window, cx, |l| match what {
+                    Resize::Panes => l.lyrics_share = before.lyrics_share + moved.x / event.bounds.size.width,
+                    Resize::Wave => l.wave_height = before.wave_height - f32::from(moved.y),
+                });
+            }))
             .child(div().flex_none().h(px(TOP_BAR)).child(self.top_bar.clone().cached(full())))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .on_drag_move(move |event: &DragMoveEvent<ResizeDrag>, window, cx| {
-                        if event.drag(cx).0 == Resize::Panes {
-                            let share = (event.event.position.x - event.bounds.left()) / event.bounds.size.width;
-                            prefs::set_layout(window, cx, |l| l.lyrics_share = share);
-                        }
-                    })
                     .child(div().h_full().w(relative(layout.lyrics_share)).flex_none().child(self.lyrics.clone().cached(full())))
                     .child(div().relative().h_full().flex_1().min_w_0().child(self.karaoke.clone().cached(full())).child(panes_splitter)),
             )

@@ -61,8 +61,9 @@ enum Several {
 enum Drag {
     /// Moving the playhead along the ruler.
     Scrub,
-    /// A lane handle: the lane under it grows or shrinks so the handle follows the pointer.
-    Resize { edge: LaneEdge, y: f32, size: f32 },
+    /// A lane handle: the lane under it grows or shrinks so the handle follows the pointer. `from` is a height
+    /// in the window, because the timeline's own top moves as the lane changes.
+    Resize { edge: LaneEdge, from: Pixels, size: f32 },
     /// A selection box: times across, pixels down.
     Box { from: Seconds, to: Seconds, top: f32, bottom: f32, additive: bool, moved: bool },
     Word { word: WordRef, part: Part, begin: Seconds, end: Seconds, grab: Grab },
@@ -235,7 +236,7 @@ impl Timeline {
             if event.click_count == 2 {
                 prefs::set_layout(window, cx, |l| l.lanes = l.lanes.with(edge, Lanes::default().get(edge)));
             } else {
-                self.drag = Some(Drag::Resize { edge, y, size: Self::lanes(cx).get(edge) });
+                self.drag = Some(Drag::Resize { edge, from: event.position.y, size: Self::lanes(cx).get(edge) });
             }
             return;
         }
@@ -325,7 +326,7 @@ impl Timeline {
             }
             return;
         };
-        self.drag_to(&mut drag, x, y, event.modifiers.shift, window, cx);
+        self.drag_to(&mut drag, event, window, cx);
         self.drag = Some(drag);
         cx.notify();
     }
@@ -356,7 +357,9 @@ impl Timeline {
         targets
     }
 
-    fn drag_to(&mut self, drag: &mut Drag, x: f32, y: f32, no_snap: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn drag_to(&mut self, drag: &mut Drag, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (x, y) = self.local(event.position);
+        let no_snap = event.modifiers.shift;
         let view = self.view(cx);
         let tolerance = SNAP_PX / view.scale;
         let now = self.session.read(cx).player.time();
@@ -368,10 +371,9 @@ impl Timeline {
         }
         match drag {
             Drag::Scrub => self.session.update(cx, |s, cx| s.seek(view.time(x), cx)),
-            Drag::Resize { edge, y: from, size } => {
-                let size = *size - (y - *from);
+            Drag::Resize { edge, from, size } => {
+                let size = *size - f32::from(event.position.y - *from);
                 prefs::set_layout(window, cx, |l| l.lanes = l.lanes.with(*edge, size));
-                // The timeline is anchored to the bottom, so its top moves with the handle it is measured from.
             }
             Drag::Box { from, to, top, bottom, moved, .. } => {
                 (*to, *bottom) = (view.time(x), y);
