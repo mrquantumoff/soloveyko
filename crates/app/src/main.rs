@@ -96,6 +96,8 @@ fn run_gui(paths: Vec<PathBuf>) {
             titlebar: Some(TitlebarOptions { title: Some("Soloveyko".into()), ..Default::default() }),
             // The name of the package's desktop file, which gives the window its icon.
             app_id: Some("soloveyko".into()),
+            // Playback is often watched beside another window, so it keeps the screen's refresh rate without focus too.
+            inactive_frame_interval: None,
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(paths, window, cx))).detach_and_log_err(cx);
