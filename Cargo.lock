@@ -7316,7 +7316,7 @@ dependencies = [
 
 [[package]]
 name = "soloveyko"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -7339,7 +7339,7 @@ dependencies = [
 
 [[package]]
 name = "soloveyko-cli"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -7352,7 +7352,7 @@ dependencies = [
 
 [[package]]
 name = "soloveyko-core"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "audioadapter-buffers",
