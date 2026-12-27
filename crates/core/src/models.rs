@@ -352,7 +352,7 @@ fn fetch(file: &RemoteFile, dest: &Path, cancel: &AtomicBool, progress: &mut dyn
         hasher.update(&buf[..n]);
     }
     fs::remove_file(&log).ok();
-    let got: String = format!("{:x}", hasher.finalize());
+    let got = crate::hub::hex(&hasher.finalize());
     if let Some(expected) = file.sha256.filter(|e| *e != got) {
         fs::remove_file(&part).ok();
         bail!("checksum mismatch for {}: got {got}, expected {expected}", file.url);

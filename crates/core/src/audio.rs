@@ -3,14 +3,13 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use audioadapter_buffers::direct::SequentialSliceOfVecs;
-use rubato::{Fft, FixedSync, Resampler};
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+use rubato::{Fft, FixedSync, Resampler, WindowFunction};
+use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 /// Planar audio: `channels[c][i]`.
 #[derive(Clone)]
@@ -50,8 +49,16 @@ impl Audio {
         }
         let frames = self.frames();
         let n_ch = self.channels.len();
-        let mut resampler =
-            Fft::<f32>::new(self.sample_rate as usize, rate as usize, 4096, 1, n_ch, FixedSync::Input)?;
+        // One long transform per chunk: the default of short ones loses treble, and delay doesn't matter here.
+        let mut resampler = Fft::<f32>::new_custom(
+            self.sample_rate as usize,
+            rate as usize,
+            4096,
+            1,
+            n_ch,
+            WindowFunction::BlackmanHarris2,
+            FixedSync::Input,
+        )?;
         let mut out = vec![vec![0f32; resampler.process_all_needed_output_len(frames)]; n_ch];
         let input = SequentialSliceOfVecs::new(&self.channels, n_ch, frames)?;
         let cap = out[0].len();
@@ -99,31 +106,29 @@ fn decode_symphonia(path: &Path) -> Result<Audio> {
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
         .context("unsupported audio format")?;
-    let mut format = probed.format;
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .context("no audio track")?;
+    let track = format.default_track(TrackType::Audio).context("no audio track")?;
     let track_id = track.id;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).context("unsupported codec")?;
+    // By default it drops the silence encoders add at both ends, so times match what other players play.
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
         .context("unsupported codec")?;
 
     let mut channels: Vec<Vec<f32>> = Vec::new();
     let mut sample_rate = 0;
-    let mut buf: Option<SampleBuffer<f32>> = None;
+    let mut part: Vec<Vec<f32>> = Vec::new();
     loop {
         let packet = match format.next_packet() {
-            Ok(p) => p,
+            Ok(Some(p)) => p,
+            Ok(None) | Err(SymphoniaError::ResetRequired) => break,
+            // The file is cut short.
             Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(SymphoniaError::ResetRequired) => break,
             Err(e) => return Err(e.into()),
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         let decoded = match decoder.decode(&packet) {
@@ -131,19 +136,13 @@ fn decode_symphonia(path: &Path) -> Result<Audio> {
             Err(SymphoniaError::DecodeError(_)) => continue,
             Err(e) => return Err(e.into()),
         };
-        let spec = *decoded.spec();
-        let n_ch = spec.channels.count();
         if channels.is_empty() {
-            channels = vec![Vec::new(); n_ch];
-            sample_rate = spec.rate;
+            channels = vec![Vec::new(); decoded.num_planes()];
+            sample_rate = decoded.spec().rate();
         }
-        let sb = buf.get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec));
-        if sb.capacity() < decoded.capacity() {
-            *sb = SampleBuffer::new(decoded.capacity() as u64, spec);
-        }
-        sb.copy_interleaved_ref(decoded);
-        for (i, s) in sb.samples().iter().enumerate() {
-            channels[i % n_ch].push(*s);
+        decoded.copy_to_vecs_planar(&mut part);
+        for (all, new) in channels.iter_mut().zip(&part) {
+            all.extend_from_slice(new);
         }
     }
     if channels.is_empty() || channels[0].is_empty() {
