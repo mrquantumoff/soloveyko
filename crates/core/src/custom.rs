@@ -53,14 +53,34 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// Lists the model from now on. Its files are not downloaded yet.
+    /// Lists the model from now on. Its files are not downloaded yet, except ones it had before that didn't change.
     pub fn save(&self) -> Result<&'static Model> {
         let dir = models_dir().join(&self.id);
         fs::create_dir_all(&dir)?;
+        if let Ok(old) = Manifest::read(&dir) {
+            old.clear(&dir, &self.files)?;
+        }
         let tmp = dir.join(format!("{MANIFEST}.tmp"));
         fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
         fs::rename(&tmp, dir.join(MANIFEST))?;
         Ok(intern(Manifest::read(&dir)?))
+    }
+
+    /// Deletes what was downloaded for this version of the model and isn't the same in `new`.
+    fn clear(&self, dir: &Path, new: &[File]) -> Result<()> {
+        // Without a checksum there is no telling.
+        let same = |old: &File| old.sha256.is_some() && new.iter().any(|f| (&f.name, f.size, &f.sha256) == (&old.name, old.size, &old.sha256));
+        let mut stale: Vec<String> = self.files.iter().filter(|f| !same(f)).flat_map(|f| ["", ".part", ".part.chunks"].map(|end| format!("{}{end}", f.name))).collect();
+        if !stale.is_empty() {
+            stale.push(Path::new(&self.entry).with_extension("inline.onnx").to_string_lossy().into_owned());
+        }
+        for name in stale {
+            match fs::remove_file(dir.join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn leak(&self) -> &'static Model {
@@ -89,6 +109,12 @@ impl Manifest {
             source: Some(text(&self.source)),
         }))
     }
+}
+
+/// Whether a model from `source` can have this id: it is free, or that model has it already.
+pub fn available(id: &str, source: &str) -> bool {
+    let dir = models_dir().join(id);
+    CATALOG.iter().all(|m| m.id != id) && (!dir.exists() || Manifest::read(&dir).is_ok_and(|m| m.source == source))
 }
 
 /// Every version of every added model this process has seen. They are never freed, so the rest of the app
@@ -121,4 +147,37 @@ pub fn models() -> Vec<&'static Model> {
         .collect();
     found.sort_by_key(|m| m.name);
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adding_a_model_again_drops_only_the_files_that_changed() {
+        let dir = std::env::temp_dir().join(format!("soloveyko-custom-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, sha: Option<&str>| File { name: name.into(), url: "https://example.com".into(), size: 1, sha256: sha.map(Into::into) };
+        let old = Manifest {
+            id: "m".into(),
+            name: "M".into(),
+            description: String::new(),
+            source: "s".into(),
+            kind: Kind::Aligner(crate::aligner::Ctc { input: crate::aligner::Input::Fbank, blank: 0, holds: false, late: 0 }),
+            files: vec![file("model.onnx", Some("a")), file("vocab.json", Some("b")), file("weights", None)],
+            entry: "model.onnx".into(),
+            license: String::new(),
+            languages: String::new(),
+            vram_mb: 0,
+            ram_mb: 0,
+            cpu_secs_per_min: 0,
+        };
+        for name in ["model.onnx", "model.inline.onnx", "vocab.json", "vocab.json.part", "weights"] {
+            fs::write(dir.join(name), "x").unwrap();
+        }
+        old.clear(&dir, &[file("model.onnx", Some("a")), file("vocab.json", Some("c")), file("weights", None)]).unwrap();
+        let left: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|d| d.file_name()).collect();
+        assert_eq!(left, ["model.onnx"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

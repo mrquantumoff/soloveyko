@@ -23,6 +23,7 @@ pub struct ModelsPanel {
 
 impl ModelsPanel {
     pub fn open(models: Entity<Models>, window: &mut Window, cx: &mut App) {
+        models.update(cx, |models, cx| models.refresh(cx));
         let panel = cx.new(|cx| {
             cx.observe(&models, |_, _, cx| cx.notify()).detach();
             ModelsPanel { models }

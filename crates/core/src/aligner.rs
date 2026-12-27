@@ -26,6 +26,9 @@ const WINDOW: usize = 15 * SAMPLE_RATE;
 /// Samples in every model run.
 pub const INPUT: usize = WINDOW + 2 * CONTEXT;
 
+/// Frames a model may return for them: the context may be cut short, as nothing pads it, but no window may.
+pub const FRAMES: std::ops::RangeInclusive<usize> = (CONTEXT + WINDOW) / HOP..=INPUT / HOP;
+
 /// What the wildcard costs per frame in models that hold their letters. Free, it would take all but the clearest
 /// moment of each letter, which is often not its first. -0.6 scored best of 0 to -2.5 in the eval tool's `STAR` sweep.
 const HELD_STAR: f32 = -0.6;
@@ -39,6 +42,9 @@ pub struct Ctc {
     /// The model marks each letter for as long as it is sung. Most mark only a moment of it.
     #[serde(default)]
     pub holds: bool,
+    /// Frames the model marks letters after they are sung, against Omnilingual.
+    #[serde(default)]
+    pub late: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +80,9 @@ impl Aligner {
         let mask_input = names.next();
         ensure!(mask_input.as_ref().is_none_or(|n| n.contains("mask")) && names.next().is_none(), "{} wants inputs we don't have", model.name);
         let mut pieces = vocab::load(&model.dir())?;
-        ensure!((ctc.blank as usize) < pieces.len(), "{} has no blank class {}", model.name, ctc.blank);
+        // Some lists leave the blank out, and a few classes before it.
+        ensure!((ctc.blank as usize) < pieces.len() + 1000, "{} has no blank class {}", model.name, ctc.blank);
+        pieces.resize(pieces.len().max(ctc.blank as usize + 1), String::new());
         // Rows are reordered the same way, so the blank comes first whatever the model.
         pieces.swap(BLANK as usize, ctc.blank as usize);
         let mut chars = HashMap::new();
@@ -166,10 +174,10 @@ impl Aligner {
             ensure!(shape.len() == 3, "the model returned a {}-dimensional result, not one row per frame", shape.len());
             let (frames, v) = (shape[1] as usize, shape[2] as usize);
             vocab = v + 1;
-            ensure!(frames >= ctx_frames + win_frames && frames <= INPUT / HOP, "the model returned {frames} frames for a window; {} are needed", INPUT / HOP - 1);
+            ensure!(FRAMES.contains(&frames) && frames >= ctx_frames + win_frames + self.ctc.late, "the model returned {frames} frames for a window; {} are needed", INPUT / HOP - 1);
             ensure!(v >= self.pieces.len(), "the model scores {v} characters but lists {}", self.pieces.len());
             let mut row = vec![0f32; v];
-            for f in ctx_frames..ctx_frames + win_frames {
+            for f in (ctx_frames..ctx_frames + win_frames).map(|f| f + self.ctc.late) {
                 row.copy_from_slice(&out[f * v..(f + 1) * v]);
                 let max = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
                 let lse = max + row.iter().map(|x| (x - max).exp()).sum::<f32>().ln();

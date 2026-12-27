@@ -36,8 +36,7 @@ pub struct Config {
     #[serde(default)]
     architectures: Vec<String>,
     pub vocab_size: usize,
-    #[serde(default)]
-    pub pad_token_id: u32,
+    pub pad_token_id: Option<u32>,
     hidden_size: usize,
     num_hidden_layers: usize,
     num_attention_heads: usize,
@@ -91,12 +90,14 @@ impl Config {
     pub fn net(&self) -> Result<Net> {
         let net = Net::named(&self.architectures)?;
         ensure!(!self.add_adapter && !self.use_intermediate_ffn_before_adapter, "models with an adapter after the encoder aren't supported");
+        ensure!(self.num_attention_heads > 0 && self.hidden_size.is_multiple_of(self.num_attention_heads), "the model's attention heads don't fit its size");
+        ensure!(self.left_max_position_embeddings >= 0 && self.right_max_position_embeddings >= 0 && self.conv_stride.iter().all(|&s| s > 0), "the model's settings make no sense");
         if net == Net::Wav2Vec2Bert {
             let positions = self.position_embeddings_type.as_deref().unwrap_or("none");
             ensure!(positions == "relative_key", "w2v-BERT with '{positions}' positions isn't supported");
         } else {
             ensure!(!self.conv_pos_batch_norm, "HuBERT with batch-normalized positions isn't supported");
-            let hop: i64 = self.conv_stride.iter().product();
+            let hop = self.conv_stride.iter().fold(1i64, |hop, &s| hop.saturating_mul(s));
             ensure!(hop == crate::aligner::HOP as i64, "the model gives a frame every {hop} samples; {} are needed", crate::aligner::HOP);
         }
         Ok(net)
@@ -151,6 +152,11 @@ impl Builder<'_> {
 
     fn weight(&mut self, name: &str) -> Result<Value> {
         self.g.weight(name)
+    }
+
+    /// The width of a convolution's filters.
+    fn kernel(&self, weight: &str) -> Result<usize> {
+        self.g.shape(weight)?.get(2).copied().filter(|&k| k > 0).with_context(|| format!("'{weight}' isn't a convolution"))
     }
 
     fn add(&mut self, a: &str, b: &str) -> Value {
@@ -238,7 +244,7 @@ impl Builder<'_> {
         for (i, &stride) in c.conv_stride.iter().enumerate() {
             let layer = format!("{p}.feature_extractor.conv_layers.{i}");
             let w = self.weight(&format!("{layer}.conv.weight"))?;
-            let kernel = self.g.shape(&format!("{layer}.conv.weight"))?[2];
+            let kernel = self.kernel(&format!("{layer}.conv.weight"))?;
             let bias = format!("{layer}.conv.bias");
             let bias = if self.g.has(&bias) { Some(self.weight(&bias)?) } else { None };
             let inputs: Vec<&str> = [x.as_str(), &w].into_iter().chain(bias.as_deref()).collect();
@@ -287,7 +293,7 @@ impl Builder<'_> {
         // PyTorch renamed these in 2.0.
         let new = format!("{conv}.parametrizations.weight.original");
         let (g, v) = if self.g.has(&format!("{new}0")) { (format!("{new}0"), format!("{new}1")) } else { (format!("{conv}.weight_g"), format!("{conv}.weight_v")) };
-        let kernel = self.g.shape(&v)?[2] as i64;
+        let kernel = self.kernel(&v)? as i64;
         let (g, v, bias) = (self.weight(&g)?, self.weight(&v)?, self.weight(&format!("{conv}.bias"))?);
         let length = self.g.op("ReduceL2", &[&v], &[Attr::Ints("axes", &[0, 1]), Attr::Int("keepdims", 1)]);
         let w = self.g.op("Div", &[&v, &length], &[]);
@@ -403,7 +409,7 @@ impl Builder<'_> {
         let gate = self.g.op("Sigmoid", &[&gate], &[]);
         let y = self.g.op("Mul", &[&value, &gate], &[]);
         let depthwise = format!("{module}.depthwise_conv.weight");
-        let kernel = self.g.shape(&depthwise)?[2] as i64;
+        let kernel = self.kernel(&depthwise)? as i64;
         let w = self.weight(&depthwise)?;
         // The kernel only looks back.
         let y = self.g.op("Conv", &[&y, &w], &[Attr::Ints("pads", &[kernel - 1, 0]), Attr::Ints("kernel_shape", &[kernel]), Attr::Int("group", d)]);

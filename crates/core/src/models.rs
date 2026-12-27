@@ -5,7 +5,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -66,7 +66,7 @@ macro_rules! hf {
 }
 
 /// Meta Omnilingual ASR CTC: cased characters of every script.
-const OMNILINGUAL: Kind = Kind::Aligner(Ctc { input: Input::Waveform { normalize: true }, blank: 0, holds: false });
+const OMNILINGUAL: Kind = Kind::Aligner(Ctc { input: Input::Waveform { normalize: true }, blank: 0, holds: false, late: 0 });
 
 /// 8 s chunks in, frame by frame, and masks out, bin by bin.
 const BS_ROFORMER: Spectral = Spectral {
@@ -243,6 +243,12 @@ impl Model {
         }
     }
 
+    /// When the user added it, since another version can take its place under the same id.
+    pub fn added(&self) -> Option<SystemTime> {
+        self.source?;
+        fs::metadata(self.dir().join(crate::custom::MANIFEST)).ok()?.modified().ok()
+    }
+
     pub fn download_bytes(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
     }
@@ -260,9 +266,11 @@ impl Model {
             // Stalls and dropped connections are common on multi-GB files; each retry resumes from the .part file.
             let mut attempt = 0;
             loop {
+                // Another window may have removed it. Downloading on would leave files no list shows.
+                ensure!(self.source.is_none() || self.added().is_some(), "{} was removed from the list", self.name);
                 match fetch(f, &path, cancel, &mut |n| progress(done + n, total)) {
                     Ok(()) => break,
-                    Err(e) if attempt < 8 && !cancel.load(Ordering::Relaxed) && !e.to_string().contains("checksum") => {
+                    Err(e) if attempt < 8 && !f.url.starts_with(crate::hub::DISK) && !cancel.load(Ordering::Relaxed) && !e.to_string().contains("checksum") => {
                         attempt += 1;
                         std::thread::sleep(Duration::from_secs(2 * attempt));
                     }
@@ -334,9 +342,8 @@ fn fetch(file: &RemoteFile, dest: &Path, cancel: &AtomicBool, progress: &mut dyn
     fs::create_dir_all(dest.parent().context("no parent dir")?)?;
     let part = with_suffix(dest, ".part");
     if let Some(from) = file.url.strip_prefix(crate::hub::DISK) {
-        fs::copy(from, &part).with_context(|| format!("copying {from}"))?;
+        copy(Path::new(from), &part, cancel, progress).with_context(|| format!("copying {from}"))?;
         ensure!(fs::metadata(&part)?.len() == file.size, "{from} has changed since the model was added");
-        progress(file.size);
         return Ok(fs::rename(&part, dest)?);
     }
     let log = with_suffix(dest, ".part.chunks");
@@ -359,6 +366,22 @@ fn fetch(file: &RemoteFile, dest: &Path, cancel: &AtomicBool, progress: &mut dyn
     }
     fs::rename(&part, dest)?;
     Ok(())
+}
+
+fn copy(from: &Path, to: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<()> {
+    let (mut from, mut to) = (File::open(from)?, File::create(to)?);
+    let mut buf = vec![0u8; 8 << 20];
+    let mut done = 0;
+    loop {
+        ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
+        let n = from.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        to.write_all(&buf[..n])?;
+        done += n as u64;
+        progress(done);
+    }
 }
 
 /// Fills `part` (sized up front) chunk by chunk over parallel connections. `log` lists finished byte

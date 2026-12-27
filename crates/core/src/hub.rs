@@ -3,7 +3,7 @@
 //! work is turned down before anything big is downloaded.
 
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -15,7 +15,7 @@ use sha2::Sha256;
 
 use crate::aligner::{self, Ctc, Input};
 use crate::custom::{self, File, Manifest, safe_name};
-use crate::models::{self, Kind, Model};
+use crate::models::{self, CATALOG, Kind, Model};
 use crate::native::{self, Config, Net};
 use crate::onnx_header::{self, Header, Port};
 use crate::separate::{Arch, Layout, MdxNet, Spectral, vocals_among};
@@ -32,15 +32,19 @@ pub fn add(source: &str) -> Result<&'static Model> {
 pub fn inspect(source: &str) -> Result<Manifest> {
     let repo = Place::parse(source)?.open()?;
     let found = repo.examine()?;
+    let known = |m: &&Model| m.files.iter().any(|f| f.sha256.is_some() && found.files.iter().any(|g| g.name == found.entry && g.sha256.as_deref() == f.sha256));
+    if let Some(m) = CATALOG.iter().find(known) {
+        bail!("it is already in the list as {}", m.name);
+    }
     let mut id = slug(&match &repo.wanted {
         Some(w) if w.contains('.') && stem(w) != repo.title => format!("{} {}", repo.title, stem(w)),
         _ => repo.title.clone(),
     });
     // The same model added again keeps its place; another one of the same name gets its own.
-    let taken = |id: &str| models::get(id).is_some_and(|m| m.source != Some(repo.page.as_str()));
-    if taken(&id) {
+    let free = |id: &str| custom::available(id, &repo.page);
+    if !free(&id) {
         let base = id;
-        id = (2..).map(|n| format!("{base}-{n}")).find(|id| !taken(id)).unwrap();
+        id = (2..).map(|n| format!("{base}-{n}")).find(|id| free(id)).unwrap();
     }
     let needs = Needs::guess(found.kind, found.weights);
     Ok(Manifest {
@@ -78,7 +82,7 @@ impl Place {
         let Some(address) = source.strip_prefix("https://") else {
             let path = Path::new(source);
             if path.is_absolute() || path.exists() {
-                return Ok(Place::Disk(path.canonicalize().with_context(|| format!("can't open {source}"))?));
+                return Ok(Place::Disk(std::path::absolute(path)?));
             }
             // Links are often pasted without their scheme.
             if source.starts_with("huggingface.co/") || source.starts_with("hf.co/") || source.starts_with("modelscope.cn/") {
@@ -194,7 +198,7 @@ fn hugging_face(repo: &str, revision: &str, path: Option<String>) -> Result<Repo
     };
     Ok(Repo {
         title: repo.rsplit('/').next().unwrap_or(repo).into(),
-        page: format!("https://huggingface.co/{repo}{}", path.as_ref().map_or(String::new(), |p| format!("/blob/{revision}/{p}"))),
+        page: format!("https://huggingface.co/{repo}{}", path.as_ref().map(|p| format!("/blob/{revision}/{p}")).or_else(|| (revision != "main").then(|| format!("/tree/{revision}"))).unwrap_or_default()),
         license: text("license_name").or_else(|| text("license")).unwrap_or_else(|| "not stated".into()),
         languages,
         // Pinned to the commit seen now, so the files can't change under a download.
@@ -254,7 +258,7 @@ fn model_scope(repo: &str, revision: &str, path: Option<String>) -> Result<Repo>
     let reply: Reply = json(&list).with_context(|| format!("ModelScope has no public model '{repo}'"))?;
     Ok(Repo {
         title: repo.rsplit('/').next().unwrap_or(repo).into(),
-        page: format!("https://modelscope.cn/models/{repo}{}", path.as_ref().map_or(String::new(), |p| format!("/file/view/{revision}/{p}"))),
+        page: format!("https://modelscope.cn/models/{repo}{}", path.as_ref().map(|p| format!("/file/view/{revision}/{p}")).or_else(|| (revision != "master").then(|| format!("/resolve/{revision}"))).unwrap_or_default()),
         license: "see its page".into(),
         languages: "see its page".into(),
         files: reply
@@ -275,11 +279,15 @@ fn model_scope(repo: &str, revision: &str, path: Option<String>) -> Result<Repo>
 
 fn disk(path: &Path) -> Result<Repo> {
     let (dir, wanted) = if path.is_dir() { (path, None) } else { (path.parent().context("no folder")?, path.file_name().map(|n| n.to_string_lossy().into_owned())) };
+    let own = models::models_dir().canonicalize();
+    ensure!(!own.is_ok_and(|own| dir.canonicalize().is_ok_and(|d| d.starts_with(own))), "that folder is the app's own, and removing the model would delete it. Move it somewhere else first");
     let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("can't open {}", path.display()))? {
         let entry = entry?;
-        let meta = std::fs::metadata(entry.path())?;
-        if meta.is_file() {
+        // A link that leads nowhere says nothing about the files the model needs.
+        if let Ok(meta) = std::fs::metadata(entry.path())
+            && meta.is_file()
+        {
             files.push(Listed { path: entry.file_name().to_string_lossy().into_owned(), size: meta.len(), sha256: None, url: format!("{DISK}{}", entry.path().display()) });
         }
     }
@@ -401,24 +409,33 @@ impl Repo {
         for w in &weights {
             tensors.extend(safetensors::read(file_name(&w.path), &mut w.open()?)?);
         }
-        let floats: u64 = tensors.values().map(|t| t.shape.iter().product::<usize>() as u64 * 4).sum();
+        let floats = tensors.values().map(|t| t.shape.iter().fold(4u64, |n, &d| n.saturating_mul(d as u64))).fold(0, u64::saturating_add);
         native::check(&config, tensors)?;
         let (vocab_file, pieces) = self.vocabulary(dir)?;
         ensure!(pieces.len() <= config.vocab_size, "the model scores {} characters but lists {}", config.vocab_size, pieces.len());
+        let blank = config.pad_token_id.unwrap_or(0);
+        ensure!((blank as usize) < config.vocab_size, "the model doesn't score its own blank character");
         let input = if net == Net::Wav2Vec2Bert { Input::Fbank } else { Input::Waveform { normalize: self.normalizes(dir)? } };
         let mut files: Vec<File> = weights.iter().map(|w| w.file()).collect::<Result<_>>()?;
         files.extend([config_file, vocab_file]);
-        let kind = Kind::Aligner(Ctc { input, blank: config.pad_token_id, holds: false });
+        let kind = Kind::Aligner(Ctc { input, blank, holds: false, late: 0 });
         Ok(Found { kind, files, entry, what: "A speech recognition model that writes single characters.", weights: floats })
     }
 
     fn onnx(&self, model: &Listed) -> Result<Found> {
         let dir = folder(&model.path);
-        // Weights outside the model are listed among the ones inside it, so then it has to be read through.
+        // Weights outside the model are listed among the ones inside it, so then it has to be read through. A
+        // model that small may well keep them outside.
+        const SMALL: u64 = 16 << 20;
         let whole = self.files.iter().any(|f| f.path != model.path && f.path.starts_with(&model.path));
-        let mut file = model.open()?;
-        let ends = if whole { None } else { onnx_header::read_ends(&mut file)? };
-        let header = ends.map_or_else(|| onnx_header::read(&mut file), Ok).with_context(|| format!("reading {}", model.path))?;
+        let header = if model.size <= SMALL {
+            onnx_header::read(&mut Cursor::new(model.fetch()?))
+        } else {
+            let mut file = model.open()?;
+            let ends = if whole { None } else { onnx_header::read_ends(&mut file)? };
+            ends.map_or_else(|| onnx_header::read(&mut file), Ok)
+        }
+        .with_context(|| format!("reading {}", model.path))?;
         ensure!(header.inputs[0].floats && header.outputs[0].floats, "the model works on 16-bit or whole numbers. Look for a version that takes 32-bit floats");
         let mut files = vec![model.file()?];
         for name in &header.weight_files {
@@ -447,6 +464,7 @@ impl Repo {
         ensure!(audio.dims[1].is_none_or(|d| d == steps), "the model only takes audio of one fixed length");
         let scores = &header.outputs[0].dims;
         ensure!(scores.len() == 3, "the model doesn't return a score for every character in every frame, as aligners must");
+        ensure!(scores[1].is_none_or(|n| aligner::FRAMES.contains(&n)), "the model doesn't write a character every 20 ms, as aligners must");
         let (file, pieces) = self.vocabulary(dir)?;
         ensure!(scores[2].is_none_or(|v| v >= pieces.len()), "the model scores {} characters but lists {}", scores[2].unwrap_or(0), pieces.len());
         files.push(file);
@@ -460,9 +478,9 @@ impl Repo {
         // fairseq's lists start this way, and its models use the first entry as the blank.
         let fairseq = (pieces.first().is_some_and(|p| p == "<s>") && pieces.get(1).is_some_and(|p| p == "<pad>")).then_some(0);
         let blank = pad.or(fairseq).or_else(named).unwrap_or(0);
-        ensure!((blank as usize) < pieces.len(), "the model's blank character isn't in its list");
+        ensure!((blank as usize) < scores[2].unwrap_or(pieces.len()), "the model doesn't score its own blank character");
         let input = if fbank { Input::Fbank } else { Input::Waveform { normalize: self.normalizes(dir)? } };
-        Ok(Kind::Aligner(Ctc { input, blank, holds: false }))
+        Ok(Kind::Aligner(Ctc { input, blank, holds: false, late: 0 }))
     }
 
     fn onnx_separator(&self, model: &Listed, dir: &str, header: &Header) -> Result<Arch> {
@@ -484,11 +502,12 @@ impl Repo {
                 _ => bail!(unknown()),
             };
             ensure!(vocals_among(sounds).is_some(), "the model separates {sounds} sounds, and which one is the voice isn't known");
+            ensure!((44_100..=60 * 44_100).contains(&chunk), "the model takes {chunk} samples at a time, which can't be right");
             return Ok(Arch::Waveform { chunk, sounds });
         }
         if let Some((layout, frames)) = Layout::of(&fixed(input, DEFAULT_FRAMES)) {
             let (out, out_frames) = Layout::of(&fixed(&output.dims, frames)).with_context(unknown)?;
-            ensure!(frames == out_frames && frames > 1, unknown());
+            ensure!(frames == out_frames && LENGTHS.contains(&frames), unknown());
             // Exports call their output a mask, or name it after the spectrum it already is.
             let name = output.name.to_ascii_lowercase();
             let masks = !name.contains("masked") && (name.contains("mask") || !(name.contains("stft") || name.contains("spec")));
@@ -503,12 +522,16 @@ impl Repo {
     /// Samples between the frames of a RoFormer's spectra. The network's shape doesn't tell, but its settings
     /// or description nearly always do.
     fn hop(&self, dir: &str) -> Result<usize> {
-        static HOP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bhop(?:[_ -]?(?:length|size))?[\W_]{1,6}(\d{3,4})\b").unwrap());
+        // The first is the network's own. Settings may list another hop, for its training's features.
+        static HOP: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+            [r"(?i)stft_hop_length\W{1,6}([1-9]\d{2,3})\b", r"(?i)(?:\b|_)hop(?:[_ -]?(?:length|size))?[\W_]{1,6}([1-9]\d{2,3})\b"].map(|r| Regex::new(r).unwrap())
+        });
         let mut described: Vec<&Listed> = ["config.json", "config.yaml", "README.md"].iter().filter_map(|f| self.near(dir, f)).collect();
         described.extend(self.files.iter().filter(|f| folder(&f.path) == dir && (f.path.ends_with(".yaml") || f.path.ends_with(".yml"))));
         for f in described {
             let text = f.fetch()?;
-            if let Some(hop) = HOP.captures(&String::from_utf8_lossy(&text)).and_then(|c| c[1].parse().ok()) {
+            let text = String::from_utf8_lossy(&text);
+            if let Some(hop) = HOP.iter().find_map(|r| r.captures(&text)).and_then(|c| c[1].parse().ok()) {
                 return Ok(hop);
             }
         }
@@ -519,6 +542,8 @@ impl Repo {
 /// The chunk most RoFormers were trained on: 8 s at 44.1 kHz, as samples and as frames.
 const DEFAULT_CHUNK: usize = 352_800;
 const DEFAULT_FRAMES: usize = 801;
+/// Frames a separator may plausibly take at a time.
+const LENGTHS: std::ops::RangeInclusive<usize> = 16..=10_000;
 
 /// MDX-Net models don't say how their spectra were made. Ultimate Vocal Remover keeps a list by checksum.
 fn mdx(model: &Listed, dim_f: usize, dim_t: Option<usize>) -> Result<MdxNet> {
@@ -544,9 +569,9 @@ fn mdx(model: &Listed, dim_f: usize, dim_t: Option<usize>) -> Result<MdxNet> {
         Some("Instrumental") => true,
         other => bail!("the model separates '{}', not vocals", other.unwrap_or("something unknown")),
     };
-    let dim_t = dim_t.or(known.mdx_dim_t_set.map(|e| 1 << e)).context("the model's length is unknown")?;
+    let dim_t = dim_t.or(known.mdx_dim_t_set.and_then(|e| 1usize.checked_shl(e))).context("the model's length is unknown")?;
     let n_fft = known.mdx_n_fft_scale_set.context("the model's settings are incomplete")?;
-    ensure!(dim_f <= n_fft / 2 + 1 && dim_t.saturating_sub(1) * 1024 > n_fft, "the model's settings don't fit its size");
+    ensure!(dim_f <= n_fft / 2 + 1 && LENGTHS.contains(&dim_t) && (dim_t - 1) * 1024 > n_fft, "the model's settings don't fit its size");
     Ok(MdxNet { n_fft, dim_f, dim_t, compensate_permille: (known.compensate.unwrap_or(1.0) * 1000.0).round() as u32, predicts_music })
 }
 
@@ -784,23 +809,43 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_hop_a_network_was_trained_with() {
+        for (text, hop) in [
+            ("audio:\n  hop_length: 512\nmodel:\n  stft_hop_length: 441", 441),
+            ("stft_hop_length: 512", 512),
+            ("mel_hop_size = 320", 320),
+            ("a hip hop model from 2024", 441),
+        ] {
+            let dir = model("hop/net", &[4100, 1151], &[4100, 1, 1151], &[("config.yaml", text)]);
+            let Kind::Separator(Arch::Spectral(net)) = inspect(dir.to_str().unwrap()).unwrap().kind else { panic!("not a separator") };
+            assert_eq!(net.hop, hop, "{text}");
+            std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
     fn works_out_what_a_model_on_disk_does() {
         let letters: Vec<String> = ["<s>", "<pad>"].map(String::from).into_iter().chain(('a'..='z').map(String::from)).collect();
         let vocab: HashMap<&str, usize> = letters.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect();
         let vocab = serde_json::to_string(&vocab).unwrap();
-        let dir = model("speech", &[1, aligner::INPUT], &[1, 949, letters.len()], &[("vocab.json", &vocab)]);
+        let dir = model("kinds/speech", &[1, aligner::INPUT], &[1, 949, letters.len()], &[("vocab.json", &vocab)]);
         let found = inspect(dir.to_str().unwrap()).unwrap();
         assert_eq!((found.id.as_str(), found.entry.as_str(), found.files.len()), ("speech", "model.onnx", 2));
-        assert_eq!(found.kind, Kind::Aligner(Ctc { input: Input::Waveform { normalize: true }, blank: 0, holds: false }));
+        assert_eq!(found.kind, Kind::Aligner(Ctc { input: Input::Waveform { normalize: true }, blank: 0, holds: false, late: 0 }));
 
-        let dir = model("voice", &[4100, 1151], &[4100, 1, 1151], &[("README.md", "- STFT: n_fft 2048, hop 512")]);
+        let dir = model("kinds/voice", &[4100, 1151], &[4100, 1, 1151], &[("README.md", "- STFT: n_fft 2048, hop 512")]);
         let Kind::Separator(Arch::Spectral(net)) = inspect(dir.join("model.onnx").to_str().unwrap()).unwrap().kind else { panic!("not a separator") };
         assert_eq!((net.hop, net.frames, net.masks), (512, 1151, true));
 
-        let dir = model("short", &[1, 16_000], &[1, 49, letters.len()], &[("vocab.json", &vocab)]);
+        let dir = model("kinds/short", &[1, 16_000], &[1, 49, letters.len()], &[("vocab.json", &vocab)]);
         assert!(inspect(dir.to_str().unwrap()).unwrap_err().to_string().contains("fixed length"));
-        let dir = model("nameless", &[1, aligner::INPUT], &[1, 949, 30], &[]);
+        let dir = model("kinds/nameless", &[1, aligner::INPUT], &[1, 949, 30], &[]);
         assert!(inspect(dir.to_str().unwrap()).unwrap_err().to_string().contains("list of its characters"));
-        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+        let dir = model("kinds/coarse", &[1, aligner::INPUT], &[1, 475, letters.len()], &[("vocab.json", &vocab)]);
+        assert!(inspect(dir.to_str().unwrap()).unwrap_err().to_string().contains("20 ms"));
+        // The settings may name a blank the list of characters leaves out.
+        let dir = model("kinds/silent", &[1, aligner::INPUT], &[1, 949, 32], &[("vocab.json", &vocab), ("config.json", r#"{"pad_token_id": 31}"#)]);
+        assert!(matches!(inspect(dir.to_str().unwrap()).unwrap().kind, Kind::Aligner(Ctc { blank: 31, .. })));
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 }

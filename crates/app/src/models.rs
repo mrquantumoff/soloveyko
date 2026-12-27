@@ -118,7 +118,8 @@ impl Models {
         self.separator(cx).map_or(aligner.to_string(), |s| format!("{aligner} + {}", s.model.name))
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    /// Looks at the disk again, since another window or an agent may have added or removed models.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(system) = self.system {
             self.entries = entries(system);
         }

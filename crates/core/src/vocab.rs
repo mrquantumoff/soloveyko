@@ -4,11 +4,12 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
 
 use crate::spm;
 
 /// Vocabulary files we can read, in the order they're preferred.
-pub const FILES: &[&str] = &["vocab.json", "tokenizer.model", "vocab.txt", "tokens.txt"];
+pub const FILES: &[&str] = &["vocab.json", "tokenizer.model", "vocab.txt", "tokens.txt", "tokenizer.json"];
 
 /// Every output class's text by id, with word boundaries as spaces.
 pub fn load(dir: &Path) -> Result<Vec<String>> {
@@ -21,7 +22,9 @@ pub fn parse(file: &str, bytes: &[u8]) -> Result<Vec<String>> {
         return spm::pieces(bytes);
     }
     let text = std::str::from_utf8(bytes).with_context(|| format!("{file} isn't text"))?;
-    let entries: Vec<(String, usize)> = if file.ends_with(".json") {
+    let entries: Vec<(String, usize)> = if file == "tokenizer.json" {
+        tokenizer(text)?
+    } else if file.ends_with(".json") {
         let map: HashMap<String, usize> =
             serde_json::from_str(text).with_context(|| format!("{file} isn't a list of characters (models with one vocabulary per language aren't supported)"))?;
         map.into_iter().collect()
@@ -35,7 +38,7 @@ pub fn parse(file: &str, bytes: &[u8]) -> Result<Vec<String>> {
             })
             .collect()
     };
-    let size = entries.iter().map(|(_, id)| id + 1).max().unwrap_or(0);
+    let size = entries.iter().map(|(_, id)| id.saturating_add(1)).max().unwrap_or(0);
     // Ids are dense; a few gaps are fine, but a stray huge one must not allocate gigabytes.
     ensure!(size <= entries.len() * 2 + 100, "{file} has ids up to {size} for {} pieces", entries.len());
     let mut pieces = vec![String::new(); size];
@@ -43,6 +46,39 @@ pub fn parse(file: &str, bytes: &[u8]) -> Result<Vec<String>> {
         pieces[id] = if piece == "|" { " ".into() } else { piece.replace('\u{2581}', " ") };
     }
     Ok(pieces)
+}
+
+/// The pieces in Hugging Face's description of a whole tokenizer.
+fn tokenizer(text: &str) -> Result<Vec<(String, usize)>> {
+    #[derive(Deserialize)]
+    struct Tokenizer {
+        model: Model,
+        #[serde(default)]
+        added_tokens: Vec<Added>,
+    }
+    #[derive(Deserialize)]
+    struct Model {
+        vocab: Vocab,
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Vocab {
+        Ids(HashMap<String, usize>),
+        /// In order, with how likely each is.
+        Scores(Vec<(String, f64)>),
+    }
+    #[derive(Deserialize)]
+    struct Added {
+        id: usize,
+        content: String,
+    }
+    let Tokenizer { model, added_tokens } = serde_json::from_str(text).context("tokenizer.json has no list of characters")?;
+    let mut entries: Vec<_> = match model.vocab {
+        Vocab::Ids(map) => map.into_iter().collect(),
+        Vocab::Scores(list) => list.into_iter().enumerate().map(|(id, (piece, _))| (piece, id)).collect(),
+    };
+    entries.extend(added_tokens.into_iter().map(|t| (t.content, t.id)));
+    Ok(entries)
 }
 
 /// Whether lyrics can be spelled with these pieces, or why not.
@@ -68,6 +104,11 @@ mod tests {
         assert_eq!(parse("vocab.json", br#"{"b": 3, "<pad>": 0, "|": 1, "a": 2}"#).unwrap(), expected);
         assert_eq!(parse("tokens.txt", "<pad> 0\n| 1\na 2\nb 3\n".as_bytes()).unwrap(), expected);
         assert_eq!(parse("vocab.txt", "<pad>\n\u{2581}\na\nb\n".as_bytes()).unwrap(), expected);
+        let words = br#"{"added_tokens": [{"id": 0, "content": "<pad>"}], "model": {"type": "WordLevel", "vocab": {"|": 1, "a": 2, "b": 3}}}"#;
+        assert_eq!(parse("tokenizer.json", words).unwrap(), expected);
+        let scored = r#"{"model": {"vocab": [["<pad>", 0.0], ["▁", -1.5], ["a", -2], ["b", -3]]}}"#;
+        assert_eq!(parse("tokenizer.json", scored.as_bytes()).unwrap(), expected);
+        assert!(parse("tokens.txt", b"a 18446744073709551615").is_err());
         assert!(parse("vocab.json", br#"{"eng": {"a": 1}}"#).is_err());
         assert!(parse("vocab.json", br#"{"a": 99999999999}"#).is_err());
     }

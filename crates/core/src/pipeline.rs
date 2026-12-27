@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail, ensure};
 use ort::environment::Environment;
@@ -61,12 +62,25 @@ pub struct Request {
     pub stems: Stems,
 }
 
+/// A model as it was when it was added. One added again may have changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Version {
+    id: String,
+    added: Option<SystemTime>,
+}
+
+impl From<&str> for Version {
+    fn from(id: &str) -> Self {
+        Version { id: id.into(), added: models::get(id).and_then(models::Model::added) }
+    }
+}
+
 /// What the aligner listens to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Source {
     Mix,
     /// Vocals separated from the mix with this model.
-    Separated(String),
+    Separated(Version),
     Stem(PathBuf),
 }
 
@@ -75,14 +89,14 @@ enum Source {
 struct Heard {
     audio: PathBuf,
     source: Source,
-    aligner: String,
+    aligner: Version,
 }
 
 impl Request {
     fn voice(&self) -> Heard {
         self.heard(match (&self.stems.vocals, &self.separator) {
             (Some(path), _) => Source::Stem(path.clone()),
-            (None, Some(separator)) => Source::Separated(separator.clone()),
+            (None, Some(separator)) => Source::Separated(separator.as_str().into()),
             (None, None) => Source::Mix,
         })
     }
@@ -92,7 +106,7 @@ impl Request {
     }
 
     fn heard(&self, source: Source) -> Heard {
-        Heard { audio: self.audio.clone(), source, aligner: self.aligner.clone() }
+        Heard { audio: self.audio.clone(), source, aligner: self.aligner.as_str().into() }
     }
 }
 
@@ -102,9 +116,9 @@ pub struct Pipeline {
     /// `SOLOVEYKO_DEVICE=cpu|gpu` puts every model on one device (for testing and troubleshooting).
     force: Option<Device>,
     mix: Option<(PathBuf, Audio)>,
-    vocals: Option<((PathBuf, String), Audio)>,
-    /// The loaded aligner: catalog id, the device it runs on, and the model.
-    aligner: Option<(String, Device, Aligner)>,
+    vocals: Option<((PathBuf, Version), Audio)>,
+    /// The loaded aligner: which one, the device it runs on, and the model.
+    aligner: Option<(Version, Device, Aligner)>,
     emissions: Option<(Heard, Emissions)>,
     /// Emissions of the adlib stem, when the last request had one.
     adlibs: Option<(Heard, Emissions)>,
@@ -159,7 +173,7 @@ impl Pipeline {
 
     /// The vocals `separator` finds in the song at `path`. The last song's are kept.
     pub fn vocals(&mut self, path: &Path, separator: &str, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<&Audio> {
-        let key = (path.to_path_buf(), separator.to_string());
+        let key = (path.to_path_buf(), Version::from(separator));
         if self.vocals.as_ref().is_none_or(|(k, _)| *k != key) {
             let model = models::get(separator).context("unknown separator")?;
             let Kind::Separator(arch) = model.kind else { bail!("{} is not a separator", model.name) };
@@ -212,7 +226,7 @@ impl Pipeline {
 
     fn hear(&mut self, heard: &Heard, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<Emissions> {
         const RATE: u32 = aligner::SAMPLE_RATE as u32;
-        let aligner_model = models::get(&heard.aligner).context("unknown aligner")?;
+        let aligner_model = models::get(&heard.aligner.id).context("unknown aligner")?;
         if aligner_model.role != Role::Aligner {
             bail!("{} is not an aligner", aligner_model.name);
         }
@@ -220,7 +234,7 @@ impl Pipeline {
         let duration = self.mix(&heard.audio)?.duration();
         let source = match &heard.source {
             Source::Mix => self.mix(&heard.audio)?.clone(),
-            Source::Separated(separator) => self.vocals(&heard.audio, separator, cancel, progress)?.clone(),
+            Source::Separated(separator) => self.vocals(&heard.audio, &separator.id, cancel, progress)?.clone(),
             Source::Stem(path) => {
                 let stem = audio::decode(path).with_context(|| format!("reading {}", path.display()))?;
                 self.notices.extend(length_notice(path, stem.duration(), duration));
@@ -268,7 +282,7 @@ impl Pipeline {
     /// The audio `req`'s emissions came from: the separated vocals, or the mix when there is no separator.
     pub fn voice(&self, req: &Request) -> Option<&Audio> {
         match &req.separator {
-            Some(sep) => self.vocals.as_ref().filter(|((path, id), _)| *path == req.audio && id == sep).map(|(_, a)| a),
+            Some(sep) => self.vocals.as_ref().filter(|((path, id), _)| *path == req.audio && id.id == *sep).map(|(_, a)| a),
             None => self.mix.as_ref().filter(|(path, _)| *path == req.audio).map(|(_, a)| a),
         }
     }
