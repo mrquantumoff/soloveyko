@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scores word starts against the human word times of the JamendoLyrics songs (see fetch_jamendo.py).
+"""Scores word times against the human word times of the JamendoLyrics songs (see fetch_jamendo.py).
 
     score_words.py <dir> <aligner-id> <separator-id|none>
 """
@@ -23,7 +23,10 @@ for truth in sorted((root / "truth").glob("*.json")):
         got = [w for line in json.loads(pathlib.Path(words.name).read_text()) for w in line]
     assert len(got) == len(want["starts"]), f"{song}: {len(got)} words timed of {len(want['starts'])}"
     errors = [g[0] - t if g else float("inf") for g, t in zip(got, want["starts"])]
-    rows.append((want["language"], errors, json.loads(run.stdout.splitlines()[-1])))
+    result = json.loads(run.stdout.splitlines()[-1])
+    result["ends"] = 100 * st.mean(bool(g) and abs(g[1] - t) <= 0.1 for g, t in zip(got, want["ends"]))
+    result["flagged"] = 100 * st.mean(not g or g[2] < -3 for g in got)
+    rows.append((want["language"], errors, result))
 
 
 def show(name: str, some: list) -> None:
@@ -32,6 +35,7 @@ def show(name: str, some: list) -> None:
     print(f"{name:9} songs={len(some):2} words={sum(len(e) for _, e, _ in some):5}  <=50ms {within(0.05):4.1f}%  <=100ms {within(0.1):4.1f}%  "
           f"<=300ms {within(0.3):4.1f}%  <=1s {within(1):4.1f}%  median {1000 * st.median(map(abs, timed)):3.0f}ms  "
           f"mean {1000 * st.mean(map(abs, timed)):4.0f}ms  bias {1000 * st.median(timed):+4.0f}ms  "
+          f"ends<=100ms {st.mean(r['ends'] for *_, r in some):4.1f}%  flagged {st.mean(r['flagged'] for *_, r in some):4.1f}%  "
           f"cer {st.mean(r['cer'] for *_, r in some):4.1f}%  {st.mean(r['secs'] for *_, r in some):4.1f}s/song")
 
 

@@ -27,7 +27,7 @@ def fetch(out: pathlib.Path, name: str, language: str) -> None:
     text = get(f"lyrics/{name}.txt").decode()
     words = list(csv.DictReader(get(f"annotations/words/{name}.csv").decode().splitlines()))
     lines = [l.split() for l in text.splitlines() if l.split()]
-    starts = [float(w["word_start"]) for w in words]
+    starts, ends = ([float(w[edge]) for w in words] for edge in ("word_start", "word_end"))
     if sum(map(len, lines)) != len(starts):
         print(f"skipping {name}: {sum(map(len, lines))} words in the lyrics, {len(starts)} in the times", file=sys.stderr)
         audio.unlink()
@@ -38,7 +38,7 @@ def fetch(out: pathlib.Path, name: str, language: str) -> None:
         lrc.append(stamp(starts[at]) + " ".join(line).replace("(", "").replace(")", ""))
         at += len(line)
     (out / "lyrics" / f"{name}.lrc").write_text("\n".join(lrc))
-    (out / "truth" / f"{name}.json").write_text(json.dumps({"language": language, "starts": starts}))
+    (out / "truth" / f"{name}.json").write_text(json.dumps({"language": language, "starts": starts, "ends": ends}))
 
 
 def main() -> None:
