@@ -218,7 +218,7 @@ fn asking_several(role: Role) -> Option<&'static str> {
              words better, but flag most of the badly placed ones.",
         ),
         Role::Transcriber => Some(
-            "With two, checking lyrics only suggests what both heard, which gives about a third fewer needless suggestions but finds somewhat \
+            "With two, checking lyrics only suggests what both heard, which gives a third fewer needless suggestions but finds slightly \
              fewer mistakes; writing lyrics always uses one.",
         ),
         Role::Separator => None,

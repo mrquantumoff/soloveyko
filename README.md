@@ -5,7 +5,7 @@
 A desktop app that turns plain lyrics into word-synced Apple Music TTML. The alignment models download once and then run locally on your GPU or CPU. It is a native app, written in Rust with [GPUI](https://www.gpui.rs) and GPUI Kit.
 
 1. Open the song's audio, or paste a Spotify or YouTube link (see [Songs from links](#songs-from-links)).
-2. Paste or import the lyrics: plain text, LRC or TTML. `[Chorus]` headers name sections and `(parentheses)` mark backing vocals, in LRC too. Punctuation standing on its own, like the dash in `one — two`, joins the word next to it in any language.
+2. Paste or import the lyrics, or let the app write them from the song (see [Lyrics from the song](#lyrics-from-the-song)). It reads plain text, LRC or TTML. `[Chorus]` headers name sections and `(parentheses)` mark backing vocals, in LRC too. Punctuation standing on its own, like the dash in `one — two`, joins the word next to it in any language.
 3. Press **Sync**. The app strips the beat with UVR MDX-Net, runs Meta's Omnilingual CTC model and force-aligns every word.
    Lyrics that are already line-synced (LRC, or TTML with line times) sync more accurately, see [Line-synced lyrics](#line-synced-lyrics).
 4. Fix what needs fixing on the waveform timeline (see [Editing](#editing)).
@@ -62,6 +62,47 @@ We gave the aligner every other line's time and scored the lines in between, who
 | 18 rap songs (LRCLIB times) | 483 | 85.1% → 85.5% | 97.5% → 98.6% |
 | 40 songs picked at random from a library, one per artist | 884 | 89.8% → 91.1% | 94.7% → 96.6% |
 
+## Lyrics from the song
+
+Models that turn sound into text can write a song's lyrics, or look for mistakes in the ones you have. They are optional and listed as **Transcribers** in the Models panel. The first one you download brings the program that runs it, [llama.cpp](https://github.com/ggml-org/llama.cpp) (about 30 MB). Like everything else, they run on your computer.
+
+**Write lyrics…** writes and syncs the whole song, broken into lines where the singer pauses. It is a draft to correct. On 24 songs with known lyrics, from separated vocals:
+
+| Model | Words wrong | Characters wrong | English | French | German | Spanish |
+|---|---|---|---|---|---|---|
+| Cohere Transcribe 2.0 | 17.8% | 8.5% | 20.1% | 27.1% | 6.9% | 16.1% |
+| Qwen3-ASR 1.7B | 21.1% | 10.8% | 19.8% | 28.1% | 14.4% | 21.4% |
+
+Mumbled rap is much harder: on English rap songs Cohere Transcribe got 42% of words wrong and Qwen3-ASR 51%. Lines break in more places than in the known lyrics, but 95% of the known line ends are found. If you don't choose a language, the model works it out.
+
+**Check lyrics** suggests corrections: a word that is sung differently, a line that is missing, a line nobody sings. Each suggestion has to fit the voice clearly better than what is there, judged by the aligner. You accept or dismiss each one, or all of them, and re-align the lines that gained words. On the command line, `check --apply` also times those lines, and leaves the rest of a text or LRC file as it was. To measure this, we planted a mistake in about every fourth line of the same 24 songs:
+
+| Mistake | Found by Cohere Transcribe | Put right | Found by both models | Put right |
+|---|---|---|---|---|
+| Wrong word | 98% | 60% | 80% | 62% |
+| One wrong letter | 91% | 70% | 96% | 78% |
+| Extra word | 94% | 69% | 78% | 66% |
+| Missing word | 59% | 46% | 69% | 59% |
+| Missing line | 80% | 52% | 78% | 52% |
+| Needless suggestions on 727 good lines | 99 | | 67 | |
+
+## Asking several models
+
+Tick **Also ask** on other models in the Models panel to run the same song through them too.
+
+**Aligners.** The obvious way to combine two answers is to meet in the middle, and we measured that first. It doesn't help. When two aligners differ, one is usually right and the other far off, so the middle is wrong as well. The mean of 1B and Music Lyrics put no more words within 100 ms than 1B alone. A vote does help, so three or more aligners settle on the median time, and two on the one that is surer of itself. On the 24 songs of JamendoLyrics, with MDX separation:
+
+| Aligners | Starts within 50 ms | Within 100 ms | Within 1 s | Ends within 100 ms | Mean error | Words over 0.3 s off that are flagged |
+|---|---|---|---|---|---|---|
+| Omnilingual 1B | 61.9% | 86.8% | 96.9% | 62.8% | 261 ms | 70 of 245 |
+| Music Lyrics | 58.8% | 85.9% | 99.2% | 54.4% | 93 ms | 21 of 102 |
+| Music Lyrics and 1B | 59.0% | 86.0% | 99.3% | 54.4% | 79 ms | 80 of 95 |
+| Music Lyrics, 1B and [Sylla 600M](https://huggingface.co/radiant-lyrics/sylla-600m-v1) | 62.7% | 89.0% | 99.2% | 64.9% | 74 ms | 67 of 96 |
+
+So three aligners time words better than any one of them. Sylla isn't in the list, so add it with its link. Two hardly do, but they show you where to look: words they put more than 0.3 s apart are flagged on the timeline, which catches most of the badly placed ones. Each aligner adds a few seconds per song. They run one after another, so they need no more memory than the largest.
+
+**Transcribers.** With two or more, **Check lyrics** only suggests what at least two of them heard. That gives a third fewer needless suggestions, as the table above shows. It finds slightly fewer of the mistakes (137 of 174 against 145) and puts slightly more of them right (108 against 101). Writing lyrics uses one model, since putting two transcripts together made no fewer mistakes than the better one.
+
 ## Your own stems
 
 If you have the song's voices on their own, add them under **Stems…**. Both are optional.
@@ -102,6 +143,9 @@ soloveyko match ~/Music/album --json                    # preview audio/lyrics p
 soloveyko batch ~/Music/album --jsonl                   # batch-sync folders (streams NDJSON events)
 soloveyko sync song.mp3 --lyrics song.txt --transcript  # sync one file and print what the model heard
 soloveyko sync song.mp3 --lyrics song.txt --vocals acapella.wav --adlibs adlibs.wav  # with your own stems
+soloveyko sync song.mp3 --lyrics song.txt --aligner music-lyrics,omni-1b  # ask two aligners
+soloveyko write song.mp3 --lang es                      # write the lyrics from the song
+soloveyko check song.mp3 --lyrics song.txt              # suggest corrections (--apply makes them)
 soloveyko inspect song.ttml --words --json              # word timings, metadata, and overlap checks
 soloveyko realign song.mp3 song.ttml --lines L3,L4      # re-align specific lines in place
 soloveyko edit song.ttml --title "Track" --offset -0.1  # edit metadata, timings, or apply JSON patches
@@ -114,7 +158,7 @@ soloveyko open song.mp3 song.ttml                       # open synced files in t
 
 ### MCP server
 
-`soloveyko mcp` (or `soloveyko-cli mcp`) runs the server over stdio. It offers these tools: `system_info`, `list_models`, `add_model`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio` and `convert_lyrics`. It also offers the resources `soloveyko://system`, `soloveyko://models` and `soloveyko://cache`, plus workflow prompts. Agents can pass `vocals` and `adlibs` files to `sync_song`, `realign_lines` and the pairs of `batch_sync`, and `vocals` to `transcribe_audio`. The server keeps models loaded between calls. It also keeps the last song's acoustic emissions, so follow-up `transcribe_audio` and `realign_lines` calls skip the neural network.
+`soloveyko mcp` (or `soloveyko-cli mcp`) runs the server over stdio. It offers these tools: `system_info`, `list_models`, `add_model`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `write_lyrics`, `check_lyrics`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio` and `convert_lyrics`. It also offers the resources `soloveyko://system`, `soloveyko://models` and `soloveyko://cache`, plus workflow prompts. Agents can pass `vocals` and `adlibs` files to `sync_song`, `realign_lines` and the pairs of `batch_sync`, and `vocals` to `transcribe_audio`. The server keeps models loaded between calls. It also keeps the last song's acoustic emissions, so follow-up `transcribe_audio` and `realign_lines` calls skip the neural network.
 
 In the desktop app, **Settings** adds the server to Claude Code, Claude Desktop and Codex. Turn on auto-enable to add it to every detected client and keep its path current at each start. The same works from the terminal:
 
@@ -152,6 +196,8 @@ The Models panel detects your GPU and VRAM, recommends a setup, and labels every
 | UVR MDX-Net Kim Vocal 2 | 67 MB | 2.6 GB | 2.5 GB | Same network as Voc FT, trained separately; same timing in our tests |
 | BS-RoFormer (viperx 1297) | 645 MB | 11 GB | 8.9 GB | Much cleaner vocals (character error rate 51.6% vs 60.0%), same line timing, about 7× slower |
 | Mel-Band RoFormer (Kim) | 464 MB | 5.0 GB | 4.7 GB | Leaves fewer words misplaced than Voc FT; less than half the time and memory of BS-RoFormer, about 3× slower than Voc FT |
+| Cohere Transcribe 2.0 | 2.3 GB | 2.7 GB | 2.7 GB | **Recommended** for writing and checking lyrics. Knows 14 languages |
+| Qwen3-ASR 1.7B | 2.5 GB | 3.2 GB | 3.6 GB | Writes 30 languages, Turkish and Russian among them, and a rough Ukrainian |
 
 On dedicated GPUs, 2 GB is kept free for the desktop. A model that doesn't fit runs on the CPU, and the app shows a notice if a GPU run fails and falls back.
 
@@ -170,8 +216,9 @@ The app reads the model's headers, works out what it does and how to run it, and
 |---|---|
 | Aligner | CTC speech models that write single characters and give a frame every 20 ms. As Hugging Face checkpoints: wav2vec 2.0 (with XLS-R and MMS), HuBERT and w2v-BERT, with `.safetensors` weights. As ONNX: any network that takes 16 kHz audio or w2v-BERT features. |
 | Vocal separator | ONNX exports of BS-RoFormer and Mel-Band RoFormer that take a spectrum or a waveform, and MDX-Net models that Ultimate Vocal Remover knows. |
+| Transcriber | GGUF models with an audio part (a file named `mmproj`) that llama.cpp runs, such as Qwen3-ASR, Voxtral, Ultravox and Gemma. |
 
-Whisper, Qwen, Parakeet and other models that write word pieces can't be used, since they don't say when each letter is sung. Neither can phoneme models. If a Hugging Face model only has PyTorch weights, the app uses the `.safetensors` copy that Hugging Face's converter proposed to its owner, if there is one. Set `HF_TOKEN` to use private models and ones that ask you to accept their terms.
+Models that write word pieces, such as Whisper and Parakeet, can't be aligners, since they don't say when each letter is sung. Neither can phoneme models. In our tests, Gemma 4 E4B got 40% of words wrong and Voxtral Mini 3B 68%, so neither is in the list. If a Hugging Face model only has PyTorch weights, the app uses the `.safetensors` copy that Hugging Face's converter proposed to its owner, if there is one. Set `HF_TOKEN` to use private models and ones that ask you to accept their terms.
 
 ### How the recommendation was chosen
 
@@ -268,6 +315,14 @@ tools/eval/run.sh ~/Music/test omni1b omni-1b mdx-voc-ft
 ```sh
 python3 tools/eval/fetch_jamendo.py target/jamendo 6    # six songs per language
 python3 tools/eval/score_words.py target/jamendo music-lyrics none
+python3 tools/eval/score_words.py target/jamendo music-lyrics,omni-1b mdx-voc-ft    # several aligners
+```
+
+`eval_words` scores lyrics written from those songs, and corrections to mistakes it plants in the known lyrics:
+
+```sh
+target/release/eval_words write cohere-transcribe music-lyrics mdx-voc-ft target/jamendo
+target/release/eval_words check cohere-transcribe,qwen3-asr music-lyrics mdx-voc-ft target/jamendo
 ```
 
 `STAR=logp,...` scores the alignment with other costs for the wildcard that covers sounds the lyrics leave out.
@@ -280,4 +335,4 @@ python3 tools/eval/score_words.py target/jamendo music-lyrics none
 
 ## Licences
 
-The code is MIT. The Inter fonts in `crates/app/assets/fonts` are under the SIL Open Font License; their family name is changed so an installed Inter doesn't replace them. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT and Kim Vocal 2 come from the Ultimate Vocal Remover project's public model repository; check their terms before redistributing. The BS-RoFormer ONNX export ([xycld/BS-RoFormer-ONNX](https://huggingface.co/xycld/BS-RoFormer-ONNX)) is MIT; its weights were trained by viperx on MUSDB18-HQ plus other songs, and their terms are unverified. Music Lyrics ([mrfakename/w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc)) is MIT. So is Mel-Band RoFormer, trained by Kimberley Jensen ([ONNX export by audiojs](https://huggingface.co/audiojs/mel-roformer)). Models you add have their own licences, and many on Hugging Face forbid commercial use. The Models panel shows what each one states.
+The code is MIT. The Inter fonts in `crates/app/assets/fonts` are under the SIL Open Font License; their family name is changed so an installed Inter doesn't replace them. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT and Kim Vocal 2 come from the Ultimate Vocal Remover project's public model repository; check their terms before redistributing. The BS-RoFormer ONNX export ([xycld/BS-RoFormer-ONNX](https://huggingface.co/xycld/BS-RoFormer-ONNX)) is MIT; its weights were trained by viperx on MUSDB18-HQ plus other songs, and their terms are unverified. Music Lyrics ([mrfakename/w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc)) is MIT. So is Mel-Band RoFormer, trained by Kimberley Jensen ([ONNX export by audiojs](https://huggingface.co/audiojs/mel-roformer)). Cohere Transcribe 2.0 and Qwen3-ASR are Apache-2.0, and llama.cpp is MIT. Models you add have their own licences, and many on Hugging Face forbid commercial use. The Models panel shows what each one states.
