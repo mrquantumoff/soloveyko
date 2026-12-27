@@ -52,6 +52,7 @@ impl ModelsPanel {
         let chosen = match role {
             Role::Aligner => models.aligner(cx),
             Role::Separator => models.separator(cx),
+            Role::Transcriber => models.transcriber(cx),
         };
         let chosen = chosen.map(|e| e.model.id);
         let mut entries: Vec<_> = models.entries.iter().filter(|e| e.model.role == role).collect();
@@ -251,5 +252,6 @@ impl Render for ModelsPanel {
             )
             .child(self.section("Aligners", Role::Aligner, cx))
             .child(self.section("Vocal separators", Role::Separator, cx))
+            .child(self.section("Transcribers", Role::Transcriber, cx))
     }
 }

@@ -212,6 +212,7 @@ impl SystemInfo {
                 Some(if self.device_for(one_b) == Device::Gpu || fast_cpu { "omni-1b" } else { "omni-300m" })
             }
             Role::Separator => Some("mdx-voc-ft"),
+            Role::Transcriber => Some("cohere-transcribe"),
         }
     }
 }

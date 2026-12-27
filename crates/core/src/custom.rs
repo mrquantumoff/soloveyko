@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{CATALOG, Kind, Model, RemoteFile, Role, models_dir};
+use crate::models::{CATALOG, Kind, Model, RemoteFile, models_dir};
 
 pub const MANIFEST: &str = "model.json";
 
@@ -93,10 +93,7 @@ impl Manifest {
         Box::leak(Box::new(Model {
             id: text(&self.id),
             name: text(&self.name),
-            role: match self.kind {
-                Kind::Aligner(_) => Role::Aligner,
-                Kind::Separator(_) => Role::Separator,
-            },
+            role: self.kind.role(),
             kind: self.kind,
             description: text(&self.description),
             files: files.leak(),

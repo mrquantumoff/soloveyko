@@ -12,13 +12,17 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::aligner::{self, Ctc, Input};
+use crate::llama;
 use crate::separate::{Arch, Layout, MdxNet, Spectral};
+use crate::transcribe::Dialect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Aligner,
     Separator,
+    /// Writes down what is sung.
+    Transcriber,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +30,27 @@ pub enum Role {
 pub enum Kind {
     Aligner(Ctc),
     Separator(Arch),
+    Transcriber(Dialect),
+}
+
+impl Role {
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Aligner => "aligner",
+            Role::Separator => "separator",
+            Role::Transcriber => "transcriber",
+        }
+    }
+}
+
+impl Kind {
+    pub fn role(self) -> Role {
+        match self {
+            Kind::Aligner(_) => Role::Aligner,
+            Kind::Separator(_) => Role::Separator,
+            Kind::Transcriber(_) => Role::Transcriber,
+        }
+    }
 }
 
 pub struct RemoteFile {
@@ -53,7 +78,7 @@ pub struct Model {
     pub cpu_secs_per_min: u32,
     pub license: &'static str,
     pub languages: &'static str,
-    /// The ONNX graph to load, relative to the model directory.
+    /// The ONNX graph (for transcribers the GGUF file) to load, relative to the model directory.
     pub entry: &'static str,
     /// Where the user added it from; None for the built-in models.
     pub source: Option<&'static str>,
@@ -243,6 +268,42 @@ pub static CATALOG: &[Model] = &[
         entry: "mel-roformer.fp16.onnx",
         source: None,
     },
+    Model {
+        id: "cohere-transcribe",
+        name: "Cohere Transcribe 2.0",
+        role: Role::Transcriber,
+        kind: Kind::Transcriber(Dialect::CohereTranscribe),
+        description: "Writes down sung lyrics best in our tests, in the 14 languages it knows.",
+        files: &[
+            RemoteFile { name: "cohere-transcribe-2.0-Q8_0.gguf", url: hf!("ggml-org/cohere-transcribe-2.0-GGUF", "b26fe47af11efd31155c56ae45299a56840fcfb8", "cohere-transcribe-2.0-Q8_0.gguf"), size: 160_930_880, sha256: Some("5f116bff673ecc27741874ee67d1a21e81afac19ea6bdf0444a49d91dbf1077b") },
+            RemoteFile { name: "mmproj-cohere-transcribe-2.0-Q8_0.gguf", url: hf!("ggml-org/cohere-transcribe-2.0-GGUF", "b26fe47af11efd31155c56ae45299a56840fcfb8", "mmproj-cohere-transcribe-2.0-Q8_0.gguf"), size: 2_105_130_240, sha256: Some("0e454afa0be67a1bd0b9bd9ee04ddd3edaec613a0ba709d0ef9b067000b94a7a") },
+        ],
+        vram_mb: 2_700,
+        ram_mb: 2_700,
+        cpu_secs_per_min: 11,
+        license: "Apache-2.0",
+        languages: "Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese",
+        entry: "cohere-transcribe-2.0-Q8_0.gguf",
+        source: None,
+    },
+    Model {
+        id: "qwen3-asr",
+        name: "Qwen3-ASR 1.7B",
+        role: Role::Transcriber,
+        kind: Kind::Transcriber(Dialect::Qwen3Asr),
+        description: "Knows more languages than Cohere Transcribe, Turkish and Russian among them, but gets more words wrong in the ones they share. Its Ukrainian is a rough draft.",
+        files: &[
+            RemoteFile { name: "Qwen3-ASR-1.7B-Q8_0.gguf", url: hf!("ggml-org/Qwen3-ASR-1.7B-GGUF", "3b2c29585c2180452ccb14d3b6b58127f352400d", "Qwen3-ASR-1.7B-Q8_0.gguf"), size: 2_165_035_232, sha256: Some("cd5f5ce9d7c9c03ff47d54d7f2726e63a39e61e3001640c5d08b6e4d3aed1e6d") },
+            RemoteFile { name: "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf", url: hf!("ggml-org/Qwen3-ASR-1.7B-GGUF", "3b2c29585c2180452ccb14d3b6b58127f352400d", "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf"), size: 355_709_376, sha256: Some("24eaf9a96fa94fe36ed0c1de68d44cccdb3f2229ee614e5b1b5bab951bc37883") },
+        ],
+        vram_mb: 3_200,
+        ram_mb: 3_600,
+        cpu_secs_per_min: 22,
+        license: "Apache-2.0",
+        languages: "30 languages, and a rough Ukrainian",
+        entry: "Qwen3-ASR-1.7B-Q8_0.gguf",
+        source: None,
+    },
 ];
 
 /// The built-in models, then the ones the user added.
@@ -283,6 +344,11 @@ impl Model {
         }
     }
 
+    /// The part of a transcriber that hears, which comes as a file of its own.
+    pub fn ear_path(&self) -> Option<PathBuf> {
+        self.files.iter().find(|f| matches!(self.kind, Kind::Transcriber(_)) && f.name != self.entry).map(|f| self.dir().join(f.name))
+    }
+
     /// When the user added it, since another version can take its place under the same id.
     pub fn added(&self) -> Option<SystemTime> {
         self.source?;
@@ -293,14 +359,21 @@ impl Model {
         self.files.iter().map(|f| f.size).sum()
     }
 
-    /// Installed means every file is present with its final size (checksums are verified at download time).
+    /// Installed means every file is present with its final size (checksums are verified at download time), and
+    /// for transcribers also the program that runs them.
     pub fn installed(&self) -> bool {
-        self.files.iter().all(|f| fs::metadata(self.dir().join(f.name)).is_ok_and(|m| m.len() == f.size))
+        self.files.iter().all(|f| fs::metadata(self.dir().join(f.name)).is_ok_and(|m| m.len() == f.size)) && (self.role != Role::Transcriber || llama::installed())
     }
 
     pub fn download(&self, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
-        let total = self.download_bytes();
+        let program = if self.role == Role::Transcriber { llama::missing_bytes() } else { 0 };
+        let total = self.download_bytes() + program;
         let mut done = 0;
+        if self.role == Role::Transcriber {
+            // First, since it tells right away when this computer can't run the model.
+            llama::install(cancel, &mut |n| progress(n, total))?;
+            done += program;
+        }
         for f in self.files {
             let path = self.dir().join(f.name);
             // Stalls and dropped connections are common on multi-GB files; each retry resumes from the .part file.
@@ -375,7 +448,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Downloads `file` to `dest` through `dest.part`, resuming a partial download and verifying the checksum
 /// before the atomic rename. Re-running after success is a no-op.
-fn fetch(file: &RemoteFile, dest: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<()> {
+pub(crate) fn fetch(file: &RemoteFile, dest: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<()> {
     if fs::metadata(dest).is_ok_and(|m| m.len() == file.size) {
         return Ok(());
     }

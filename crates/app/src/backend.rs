@@ -225,7 +225,7 @@ pub struct Aligned {
 pub fn align(job: AlignJob, cancel: &Cancel, progress: &mut dyn FnMut(Stage, f32)) -> Result<Aligned> {
     let mut engine = Engine::lock()?;
     let pipeline = engine.pipeline();
-    let request = Request { audio: job.audio, aligner: job.aligner, separator: job.separator, stems: job.stems };
+    let request = Request { audio: job.audio, aligners: vec![job.aligner], separator: job.separator, stems: job.stems };
     pipeline.emissions(&request, cancel.flag(), progress)?;
     let notices = pipeline.take_notices();
     progress(Stage::Aligning, 0.0);
@@ -240,6 +240,7 @@ pub fn stage_label(stage: Stage) -> &'static str {
         Stage::Decoding => "Decoding audio",
         Stage::Separating => "Separating vocals",
         Stage::Analyzing => "Analyzing",
+        Stage::Transcribing => "Writing down the words",
         Stage::Aligning => "Aligning words",
     }
 }

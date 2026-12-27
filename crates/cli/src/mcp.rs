@@ -66,13 +66,13 @@ impl ServerState {
         Ok(self.pipeline.as_mut().unwrap())
     }
 
-    fn update_cache_info(&mut self, audio: &Path, aligner_id: &str, separator_id: &Option<String>, stems: &Stems) {
+    fn update_cache_info(&mut self, audio: &Path, aligners: &[String], separator_id: &Option<String>, stems: &Stems) {
         if let Some(p) = &self.pipeline
             && let Some(em) = p.cached()
         {
             self.cached = Some(CachedInfo {
                 audio: audio.to_path_buf(),
-                aligner_id: aligner_id.to_string(),
+                aligner_id: aligners.join(","),
                 separator_id: separator_id.clone(),
                 stems: stems.clone(),
                 duration: em.duration(),
@@ -463,6 +463,7 @@ fn stage_label(stage: Stage) -> &'static str {
         Stage::Decoding => "decoding",
         Stage::Separating => "separating",
         Stage::Analyzing => "analyzing",
+        Stage::Transcribing => "transcribing",
         Stage::Aligning => "aligning",
     }
 }
@@ -581,7 +582,7 @@ fn dispatch_tool(
             let format = p.format.unwrap_or(SyncOutputFormat::Ttml);
             let sep = sep_override(p.separator_id);
             let sep_ref: Option<Option<&str>> = p.stems.separator(sep.as_ref().map(|o| o.as_deref()));
-            let (aligner_id, separator_id) =
+            let (aligners, separator_id) =
                 resolve_models_with(&state.system, p.aligner_id.as_deref(), sep_ref, !p.dry_run)?;
 
             let source = if let Some(lp) = p.lyrics_path {
@@ -606,7 +607,7 @@ fn dispatch_tool(
             let opts = SyncOptions {
                 format,
                 language: p.language.unwrap_or_else(|| "en".to_string()),
-                aligner_id: aligner_id.clone(),
+                aligners: aligners.clone(),
                 separator_id: separator_id.clone(),
                 stems: p.stems.clone(),
                 overwrite: p.overwrite,
@@ -643,7 +644,7 @@ fn dispatch_tool(
                 )?
             };
             if !p.dry_run && !res.skipped {
-                state.update_cache_info(&p.audio, &aligner_id, &separator_id, &p.stems);
+                state.update_cache_info(&p.audio, &aligners, &separator_id, &p.stems);
             }
             Ok(serde_json::to_value(res)?)
         }
@@ -728,12 +729,12 @@ fn dispatch_tool(
             if !jobs.is_empty() && jobs.iter().all(|j| j.stems.vocals.is_some()) {
                 sep_ref = Some(None);
             }
-            let (aligner_id, separator_id) =
+            let (aligners, separator_id) =
                 resolve_models_with(&state.system, p.aligner_id.as_deref(), sep_ref, !p.dry_run)?;
 
             let opts = BatchOptions {
                 default_language: p.language.unwrap_or_else(|| "en".to_string()),
-                aligner_id: aligner_id.clone(),
+                aligners: aligners.clone(),
                 separator_id: separator_id.clone(),
                 overwrite: p.overwrite,
                 skip_guessed: p.skip_guessed,
@@ -782,7 +783,7 @@ fn dispatch_tool(
                 })
             };
             if let Some(job) = last_song.map(|i| &jobs[i]) {
-                state.update_cache_info(&job.audio, &aligner_id, &separator_id, &job.stems);
+                state.update_cache_info(&job.audio, &aligners, &separator_id, &job.stems);
             }
             Ok(serde_json::to_value(report)?)
         }
@@ -838,7 +839,7 @@ fn dispatch_tool(
             };
             let sep = sep_override(p.separator_id);
             let sep_ref: Option<Option<&str>> = p.stems.separator(sep.as_ref().map(|o| o.as_deref()));
-            let (aligner_id, separator_id) =
+            let (aligners, separator_id) =
                 resolve_models_with(&state.system, p.aligner_id.as_deref(), sep_ref, !p.dry_run)?;
             let output = if p.dry_run {
                 None
@@ -850,7 +851,7 @@ fn dispatch_tool(
             let realign_opts = RealignOptions {
                 line_ids: p.line_ids,
                 language: p.language.unwrap_or_else(|| "en".to_string()),
-                aligner_id: aligner_id.clone(),
+                aligners: aligners.clone(),
                 separator_id: separator_id.clone(),
                 stems: p.stems.clone(),
                 explicit_range,
@@ -874,7 +875,7 @@ fn dispatch_tool(
                 )?
             };
             if !p.dry_run {
-                state.update_cache_info(&p.audio, &aligner_id, &separator_id, &p.stems);
+                state.update_cache_info(&p.audio, &aligners, &separator_id, &p.stems);
             }
             Ok(serde_json::to_value(res)?)
         }
@@ -935,10 +936,10 @@ fn dispatch_tool(
             let stems = Stems { vocals: p.vocals, adlibs: None };
             let sep = sep_override(p.separator_id);
             let sep_ref: Option<Option<&str>> = stems.separator(sep.as_ref().map(|o| o.as_deref()));
-            let (aligner_id, separator_id) = resolve_models_with(&state.system, p.aligner_id.as_deref(), sep_ref, true)?;
+            let (aligners, separator_id) = resolve_models_with(&state.system, p.aligner_id.as_deref(), sep_ref, true)?;
             let req = Request {
                 audio: p.audio.clone(),
-                aligner: aligner_id.clone(),
+                aligners: aligners.clone(),
                 separator: separator_id.clone(),
                 stems: stems.clone(),
             };
@@ -957,10 +958,10 @@ fn dispatch_tool(
                 let dur = em_res?;
                 (dur, notices, pipeline.transcript().unwrap_or_default())
             };
-            state.update_cache_info(&p.audio, &aligner_id, &separator_id, &stems);
+            state.update_cache_info(&p.audio, &aligners, &separator_id, &stems);
             Ok(json!({
                 "audio": p.audio,
-                "alignerId": aligner_id,
+                "alignerId": aligners.join(","),
                 "separatorId": separator_id,
                 "duration": duration,
                 "notices": notices,

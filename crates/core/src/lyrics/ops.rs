@@ -402,7 +402,7 @@ pub fn apply_aligned(doc: &mut LyricsDoc, aligned: &[(String, LineTimes)]) -> Ap
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum EditOp {
     SetLanguage {
@@ -448,8 +448,12 @@ pub enum EditOp {
         #[serde(alias = "lineId")]
         line_id: String,
     },
+    /// After one line or before another. With neither, at the end.
     InsertLine {
+        #[serde(default)]
         after: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
         text: String,
     },
     DeleteLine {
@@ -647,11 +651,12 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
                 line.end = next.end.or(line.end);
                 applied += 1;
             }
-            EditOp::InsertLine { after, text } => {
+            EditOp::InsertLine { after, before, text } => {
                 let id = fresh_line_id(doc, None);
-                let loc = after.as_deref().and_then(|a| locate_line(doc, a));
-                if after.is_some() && loc.is_none() {
-                    bail!("line {} not found", after.as_deref().unwrap_or(""));
+                let next_to = after.as_deref().or(before.as_deref());
+                let loc = next_to.and_then(|l| locate_line(doc, l));
+                if let (Some(line), None) = (next_to, loc) {
+                    bail!("line {line} not found");
                 }
                 if doc.sections.is_empty() {
                     doc.sections.push(Section { song_part: None, lines: Vec::new() });
@@ -666,7 +671,7 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
                 let mut line = parse_line(text);
                 line.id = id;
                 line.agent = neighbour_agent;
-                let insert_at = loc.map_or(section.lines.len(), |(_, i)| i + 1);
+                let insert_at = loc.map_or(section.lines.len(), |(_, i)| i + usize::from(after.is_some()));
                 section.lines.insert(insert_at, line);
                 applied += 1;
             }

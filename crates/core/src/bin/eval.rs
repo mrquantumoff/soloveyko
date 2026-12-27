@@ -1,5 +1,5 @@
 //! Scores alignment against a line-synced LRC.
-//! `eval <aligner-id> <separator-id|none> <word|line> <audio> <lyrics.lrc>` (models from the catalog)
+//! `eval <aligner-id,...> <separator-id|none> <word|line> <audio> <lyrics.lrc>` (models from the catalog)
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -53,7 +53,7 @@ fn main() -> Result<()> {
     let mut pipeline = Pipeline::new(soloveyko_core::system::detect())?;
     let req = Request {
         audio: PathBuf::from(audio_path),
-        aligner: aligner_id.clone(),
+        aligners: aligner_id.split(',').map(String::from).collect(),
         separator: (sep != "none").then(|| sep.clone()),
         stems: Default::default(),
     };
@@ -71,7 +71,8 @@ fn main() -> Result<()> {
     let times: Vec<Vec<Option<aligner::WordTime>>> = match stars {
         Stars::Word => {
             let texts: Vec<LineText> = lines.iter().map(|(_, l)| LineText::parse(l)).collect();
-            sync::sync_lines(em, None, &|w| pipeline.tokenize(w), &texts, None, &mut |_| {})?
+            pipeline
+                .align(&texts, None, &mut |_| {})?
                 .into_iter()
                 .map(|t| if t.words.is_empty() { t.background } else { t.words })
                 .collect()

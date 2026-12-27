@@ -255,7 +255,7 @@ fn standardize(x: &mut [f32], eps: f64) {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct WordTime {
     pub start: f64,
     pub end: f64,

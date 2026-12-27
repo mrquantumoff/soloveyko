@@ -10,13 +10,16 @@ use ort::environment::Environment;
 use ort::session::Session;
 use serde::{Deserialize, Serialize};
 
+use crate::agree;
 use crate::aligner::{self, Aligner, Alphabet, Emissions};
 use crate::audio::{self, Audio};
 use crate::engine::{self, Device};
 use crate::models::{self, Kind, Role};
+use crate::llama::Server;
 use crate::separate;
 use crate::sync::{self, LineText, LineTimes};
 use crate::system::SystemInfo;
+use crate::transcribe::{self, Clip, Language};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -26,6 +29,8 @@ pub enum Stage {
     Separating,
     Analyzing,
     Aligning,
+    /// Writing down what is sung.
+    Transcribing,
 }
 
 /// Separate recordings of the voices, for songs whose makers have them. Both start when the song does.
@@ -57,7 +62,8 @@ impl Stems {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub audio: PathBuf,
-    pub aligner: String,
+    /// The aligner to use, then any others to ask for a second opinion (see [`agree`]).
+    pub aligners: Vec<String>,
     /// Unused when the stems include the vocals.
     pub separator: Option<String>,
     pub stems: Stems,
@@ -85,31 +91,50 @@ enum Source {
     Stem(PathBuf),
 }
 
-/// What a set of emissions was computed from.
+/// What was listened to, and with which model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Heard {
     audio: PathBuf,
     source: Source,
-    aligner: Version,
+    model: Version,
 }
 
 impl Request {
-    fn voice(&self) -> Heard {
-        self.heard(match (&self.stems.vocals, &self.separator) {
+    fn source(&self) -> Source {
+        match (&self.stems.vocals, &self.separator) {
             (Some(path), _) => Source::Stem(path.clone()),
             (None, Some(separator)) => Source::Separated(separator.as_str().into()),
             (None, None) => Source::Mix,
-        })
+        }
     }
 
-    fn adlibs(&self) -> Option<Heard> {
-        self.stems.adlibs.clone().map(|path| self.heard(Source::Stem(path)))
+    fn voice(&self, model: &str) -> Heard {
+        Heard { audio: self.audio.clone(), source: self.source(), model: model.into() }
     }
 
-    fn heard(&self, source: Source) -> Heard {
-        Heard { audio: self.audio.clone(), source, aligner: self.aligner.as_str().into() }
+    fn adlibs(&self, model: &str) -> Option<Heard> {
+        self.stems.adlibs.clone().map(|path| Heard { audio: self.audio.clone(), source: Source::Stem(path), model: model.into() })
     }
 }
+
+/// What one aligner made of the song.
+struct Ear {
+    heard: Heard,
+    emissions: Emissions,
+    /// What it made of the adlib stem, when there is one.
+    adlibs: Option<(Heard, Emissions)>,
+    alphabet: Arc<Alphabet>,
+}
+
+/// What a transcriber wrote down.
+struct Transcript {
+    heard: Heard,
+    language: Option<Language>,
+    clips: Vec<Clip>,
+}
+
+/// Transcripts kept, enough to compare a few transcribers without asking them again.
+const TRANSCRIPTS: usize = 4;
 
 pub struct Pipeline {
     env: Environment,
@@ -120,9 +145,9 @@ pub struct Pipeline {
     vocals: Option<((PathBuf, Version), Audio)>,
     /// The loaded aligner: which one, the device it runs on, and the model.
     aligner: Option<(Version, Device, Aligner)>,
-    emissions: Option<(Heard, Emissions, Arc<Alphabet>)>,
-    /// Emissions of the adlib stem, when the last request had one.
-    adlibs: Option<(Heard, Emissions, Arc<Alphabet>)>,
+    /// One for each aligner of the last request, in its order.
+    ears: Vec<Ear>,
+    transcripts: Vec<Transcript>,
     /// Things the user should know about the last run, such as a GPU fallback.
     notices: Vec<String>,
 }
@@ -134,7 +159,7 @@ impl Pipeline {
             Ok("gpu") => Some(Device::Gpu),
             _ => None,
         };
-        Ok(Pipeline { env: engine::environment()?, system, force, mix: None, vocals: None, aligner: None, emissions: None, adlibs: None, notices: Vec::new() })
+        Ok(Pipeline { env: engine::environment()?, system, force, mix: None, vocals: None, aligner: None, ears: Vec::new(), transcripts: Vec::new(), notices: Vec::new() })
     }
 
     fn device_for(&self, m: &models::Model) -> Device {
@@ -211,31 +236,37 @@ impl Pipeline {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(Stage, f32),
     ) -> Result<&Emissions> {
-        let (voice, adlibs) = (req.voice(), req.adlibs());
-        self.emissions.take_if(|(heard, ..)| *heard != voice);
-        self.adlibs.take_if(|(heard, ..)| Some(&*heard) != adlibs.as_ref());
-        if self.emissions.is_none() {
-            let (emissions, alphabet) = self.hear(&voice, cancel, progress)?;
-            self.emissions = Some((voice, emissions, alphabet));
+        ensure!(!req.aligners.is_empty(), "no aligner was chosen");
+        let mut kept = std::mem::take(&mut self.ears);
+        // Emissions are large, so ones this request has no use for go before new ones come.
+        kept.retain(|ear| req.aligners.iter().any(|a| req.voice(a) == ear.heard));
+        for aligner in &req.aligners {
+            let (voice, adlibs) = (req.voice(aligner), req.adlibs(aligner));
+            let mut ear = match kept.iter().position(|ear| ear.heard == voice) {
+                Some(i) => kept.swap_remove(i),
+                None => {
+                    let (emissions, alphabet) = self.hear(&voice, cancel, progress)?;
+                    Ear { heard: voice, emissions, adlibs: None, alphabet }
+                }
+            };
+            ear.adlibs.take_if(|(heard, _)| Some(&*heard) != adlibs.as_ref());
+            if let Some(adlibs) = adlibs.filter(|_| ear.adlibs.is_none()) {
+                let (emissions, _) = self.hear(&adlibs, cancel, progress)?;
+                ear.adlibs = Some((adlibs, emissions));
+            }
+            self.ears.push(ear);
         }
-        if let Some(adlibs) = adlibs.filter(|_| self.adlibs.is_none()) {
-            let (emissions, alphabet) = self.hear(&adlibs, cancel, progress)?;
-            self.adlibs = Some((adlibs, emissions, alphabet));
-        }
-        Ok(&self.emissions.as_ref().unwrap().1)
+        Ok(&self.ears[0].emissions)
     }
 
-    fn hear(&mut self, heard: &Heard, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<(Emissions, Arc<Alphabet>)> {
+    /// The song or the voice in it, as the models take it: 16 kHz mono, as long as the song.
+    fn listen(&mut self, audio: &Path, source: &Source, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<Vec<f32>> {
         const RATE: u32 = aligner::SAMPLE_RATE as u32;
-        let aligner_model = models::get(&heard.aligner.id).context("unknown aligner")?;
-        if aligner_model.role != Role::Aligner {
-            bail!("{} is not an aligner", aligner_model.name);
-        }
         progress(Stage::Decoding, 0.0);
-        let duration = self.mix(&heard.audio)?.duration();
-        let source = match &heard.source {
-            Source::Mix => self.mix(&heard.audio)?.clone(),
-            Source::Separated(separator) => self.vocals(&heard.audio, &separator.id, cancel, progress)?.clone(),
+        let duration = self.mix(audio)?.duration();
+        let sound = match source {
+            Source::Mix => self.mix(audio)?.clone(),
+            Source::Separated(separator) => self.vocals(audio, &separator.id, cancel, progress)?.clone(),
             Source::Stem(path) => {
                 let stem = audio::decode(path).with_context(|| format!("reading {}", path.display()))?;
                 self.notices.extend(length_notice(path, stem.duration(), duration));
@@ -243,18 +274,75 @@ impl Pipeline {
             }
         };
         progress(Stage::Decoding, 1.0);
-        let mut wav = source.resampled(RATE)?.to_mono();
-        if let Source::Stem(_) = heard.source {
+        let mut wav = sound.resampled(RATE)?.to_mono();
+        if let Source::Stem(_) = source {
             // Exports often stop at the last word; the lyrics' times cover the whole song.
             wav.resize((duration * f64::from(RATE)).ceil() as usize, 0.0);
         }
+        Ok(wav)
+    }
 
-        if self.aligner.as_ref().is_none_or(|(k, _, _)| *k != heard.aligner) {
+    /// What `transcriber` hears in the voice `req` asks for. Without a language it works that out itself.
+    pub fn transcribe(&mut self, req: &Request, transcriber: &str, language: Option<Language>, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<Vec<Clip>> {
+        let heard = req.voice(transcriber);
+        if let Some(known) = self.transcripts.iter().find(|t| t.heard == heard && t.language == language) {
+            return Ok(known.clips.clone());
+        }
+        let model = models::get(transcriber).context("unknown transcriber")?;
+        let Kind::Transcriber(dialect) = model.kind else { bail!("{} is not a transcriber", model.name) };
+        if let Some(language) = language.filter(|l| !dialect.knows(*l)) {
+            bail!("{} doesn't know {}. Choose another transcriber", model.name, language.name);
+        }
+        ensure_installed(model)?;
+        let ear = model.ear_path().context("the model has no part that listens")?;
+        let wav = self.listen(&heard.audio, &heard.source, cancel, progress)?;
+        let spans = transcribe::clips(&wav);
+        let mut clips = Vec::new();
+        if !spans.is_empty() {
+            progress(Stage::LoadingModel, 0.0);
+            // Large models never share the GPU.
+            self.aligner = None;
+            let mut write = |device| -> Result<Vec<Clip>> {
+                let server = Server::start(&model.entry_path(), &ear, device, cancel)?;
+                let mut clips = Vec::with_capacity(spans.len());
+                for (n, &(start, end)) in spans.iter().enumerate() {
+                    progress(Stage::Transcribing, n as f32 / spans.len() as f32);
+                    let at = |secs: f64| ((secs * aligner::SAMPLE_RATE as f64) as usize).min(wav.len());
+                    let text = server.transcribe(&wav[at(start)..at(end)], dialect, language, cancel)?;
+                    clips.push(Clip { start, end, text: transcribe::unstuck(&text) });
+                }
+                Ok(clips)
+            };
+            let device = self.device_for(model);
+            clips = match write(device) {
+                Err(e) if device == Device::Gpu && !cancel.load(Ordering::Relaxed) => {
+                    self.gpu_failed(model, &e);
+                    write(Device::Cpu)?
+                }
+                result => result?,
+            };
+            progress(Stage::Transcribing, 1.0);
+        }
+        if self.transcripts.len() >= TRANSCRIPTS {
+            self.transcripts.remove(0);
+        }
+        self.transcripts.push(Transcript { heard, language, clips: clips.clone() });
+        Ok(clips)
+    }
+
+    fn hear(&mut self, heard: &Heard, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<(Emissions, Arc<Alphabet>)> {
+        let aligner_model = models::get(&heard.model.id).context("unknown aligner")?;
+        if aligner_model.role != Role::Aligner {
+            bail!("{} is not an aligner", aligner_model.name);
+        }
+        let wav = self.listen(&heard.audio, &heard.source, cancel, progress)?;
+
+        if self.aligner.as_ref().is_none_or(|(k, _, _)| *k != heard.model) {
             ensure_installed(aligner_model)?;
             progress(Stage::LoadingModel, 0.0);
             self.aligner = None;
             let (session, device) = self.load(aligner_model, self.device_for(aligner_model))?;
-            self.aligner = Some((heard.aligner.clone(), device, Aligner::new(aligner_model, session)?));
+            self.aligner = Some((heard.model.clone(), device, Aligner::new(aligner_model, session)?));
         }
         let (_, device, aligner) = self.aligner.as_mut().unwrap();
         match aligner.emissions(&wav, cancel, &mut |p| progress(Stage::Analyzing, p)) {
@@ -266,19 +354,23 @@ impl Pipeline {
                 let mut aligner = Aligner::new(aligner_model, session)?;
                 let em = aligner.emissions(&wav, cancel, &mut |p| progress(Stage::Analyzing, p))?;
                 let alphabet = aligner.alphabet();
-                self.aligner = Some((heard.aligner.clone(), device, aligner));
+                self.aligner = Some((heard.model.clone(), device, aligner));
                 Ok((em, alphabet))
             }
             result => Ok((result?, aligner.alphabet())),
         }
     }
 
-    /// Word times for `lines` within `range` (the whole song when `None`), from the last
+    /// Word times for `lines`, settled between the aligners asked, within `range` (the whole song when `None`), from the last
     /// [`Pipeline::emissions`] call.
     pub fn align(&self, lines: &[LineText], range: Option<(f64, f64)>, progress: &mut dyn FnMut(f32)) -> Result<Vec<LineTimes>> {
-        let voice = self.cached().context("emissions missing after computation")?;
-        let adlibs = self.adlibs.as_ref().map(|(_, e, _)| e);
-        sync::sync_lines(voice, adlibs, &|w| self.tokenize(w), lines, range, progress)
+        ensure!(!self.ears.is_empty(), "emissions missing after computation");
+        let of = self.ears.len() as f32;
+        let runs = self.ears.iter().enumerate().map(|(n, ear)| {
+            let adlibs = ear.adlibs.as_ref().map(|(_, e)| e);
+            sync::sync_lines(&ear.emissions, adlibs, &|w| ear.alphabet.tokenize(w), lines, range, &mut |p| progress((n as f32 + p) / of))
+        });
+        Ok(agree::settle(runs.collect::<Result<_>>()?))
     }
 
     /// The audio `req`'s emissions came from: the separated vocals, or the mix when there is no separator.
@@ -289,19 +381,19 @@ impl Pipeline {
         }
     }
 
-    /// Emissions from the last successful [`Pipeline::emissions`] call.
+    /// The main aligner's emissions from the last successful [`Pipeline::emissions`] call.
     pub fn cached(&self) -> Option<&Emissions> {
-        self.emissions.as_ref().map(|(_, e, _)| e)
+        self.ears.first().map(|ear| &ear.emissions)
     }
 
     /// Greedy transcript of the cached emissions (a check on what the model hears).
     pub fn transcript(&self) -> Option<String> {
-        self.emissions.as_ref().map(|(_, emissions, alphabet)| alphabet.greedy_transcript(emissions))
+        self.ears.first().map(|ear| ear.alphabet.greedy_transcript(&ear.emissions))
     }
 
     /// Token ids for `word` as the aligner of the cached emissions spells it.
     pub fn tokenize(&self, word: &str) -> Vec<u32> {
-        self.emissions.as_ref().map(|(_, _, alphabet)| alphabet.tokenize(word)).unwrap_or_default()
+        self.ears.first().map(|ear| ear.alphabet.tokenize(word)).unwrap_or_default()
     }
 }
 
@@ -326,15 +418,15 @@ mod tests {
 
     #[test]
     fn supplied_vocals_replace_separation() {
-        let mut req = Request { audio: "song.flac".into(), aligner: "a".into(), separator: Some("sep".into()), stems: Stems::default() };
-        assert_eq!(req.voice().source, Source::Separated("sep".into()));
-        assert_eq!(req.adlibs(), None);
-        let voice = req.voice();
+        let mut req = Request { audio: "song.flac".into(), aligners: vec!["a".into()], separator: Some("sep".into()), stems: Stems::default() };
+        assert_eq!(req.voice("a").source, Source::Separated("sep".into()));
+        assert_eq!(req.adlibs("a"), None);
+        let voice = req.voice("a");
         req.stems.adlibs = Some("adlibs.wav".into());
-        assert_eq!(req.voice(), voice, "adding adlibs keeps what was heard of the lead");
-        assert_eq!(req.adlibs().unwrap().source, Source::Stem("adlibs.wav".into()));
+        assert_eq!(req.voice("a"), voice, "adding adlibs keeps what was heard of the lead");
+        assert_eq!(req.adlibs("a").unwrap().source, Source::Stem("adlibs.wav".into()));
         req.stems.vocals = Some("acapella.wav".into());
-        assert_eq!(req.voice().source, Source::Stem("acapella.wav".into()));
+        assert_eq!(req.voice("a").source, Source::Stem("acapella.wav".into()));
     }
 
     #[test]

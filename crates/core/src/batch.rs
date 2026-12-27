@@ -370,11 +370,12 @@ pub fn resolve_models(
     system: &SystemInfo,
     aligner: Option<&str>,
     separator: Option<Option<&str>>,
-) -> Result<(String, Option<String>)> {
+) -> Result<(Vec<String>, Option<String>)> {
     resolve_models_with(system, aligner, separator, true)
 }
 
-/// Resolves aligner and separator IDs from caller overrides or machine recommendations.
+/// Resolves aligner and separator IDs from caller overrides or machine recommendations. `aligner` may name
+/// several, separated by commas.
 ///
 /// When `require_installed` is `false` (e.g. dry runs), model IDs and roles are still validated
 /// without failing if weights have not been downloaded yet.
@@ -383,22 +384,26 @@ pub fn resolve_models_with(
     aligner: Option<&str>,
     separator: Option<Option<&str>>,
     require_installed: bool,
-) -> Result<(String, Option<String>)> {
-    let aligner_id = match aligner {
-        Some(id) => id,
+) -> Result<(Vec<String>, Option<String>)> {
+    let chosen = match aligner {
+        Some(ids) => ids,
         None => system.recommended(Role::Aligner).context("no aligner recommended for this machine")?,
     };
-    let aligner_model = models::get(aligner_id).with_context(|| format!("unknown aligner model '{aligner_id}'"))?;
-    if aligner_model.role != Role::Aligner {
-        bail!("'{}' is a separator, not an aligner", aligner_model.id);
+    let mut aligners: Vec<String> = Vec::new();
+    for id in chosen.split(',').map(str::trim).filter(|id| !id.is_empty()) {
+        let model = models::get(id).with_context(|| format!("unknown aligner model '{id}'"))?;
+        if model.role != Role::Aligner {
+            bail!("'{}' is a {}, not an aligner", model.id, model.role.name());
+        }
+        if require_installed && !model.installed() {
+            bail!("Aligner '{}' ({}) is not downloaded yet. Run `soloveyko models download {}` first.", model.name, model.id, model.id);
+        }
+        if !aligners.iter().any(|a| a == model.id) {
+            aligners.push(model.id.to_string());
+        }
     }
-    if require_installed && !aligner_model.installed() {
-        bail!(
-            "Aligner '{}' ({}) is not downloaded yet. Run `soloveyko models download {}` first.",
-            aligner_model.name,
-            aligner_model.id,
-            aligner_model.id
-        );
+    if aligners.is_empty() {
+        bail!("no aligner was named");
     }
 
     let separator_id = match separator {
@@ -406,7 +411,7 @@ pub fn resolve_models_with(
         Some(Some(id)) => {
             let sep = models::get(id).with_context(|| format!("unknown separator model '{id}'"))?;
             if sep.role != Role::Separator {
-                bail!("'{}' is an aligner, not a separator", sep.id);
+                bail!("'{}' is a {}, not a separator", sep.id, sep.role.name());
             }
             if require_installed && !sep.installed() {
                 bail!(
@@ -437,7 +442,7 @@ pub fn resolve_models_with(
         }
     };
 
-    Ok((aligner_model.id.to_string(), separator_id))
+    Ok((aligners, separator_id))
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -498,7 +503,8 @@ pub enum SyncSource {
 pub struct SyncOptions {
     pub format: SyncOutputFormat,
     pub language: String,
-    pub aligner_id: String,
+    /// The aligner to use, then any others to ask for a second opinion.
+    pub aligners: Vec<String>,
     pub separator_id: Option<String>,
     pub stems: Stems,
     pub overwrite: bool,
@@ -512,7 +518,8 @@ pub struct SyncOptions {
 pub struct RealignOptions {
     pub line_ids: Vec<String>,
     pub language: String,
-    pub aligner_id: String,
+    /// The aligner to use, then any others to ask for a second opinion.
+    pub aligners: Vec<String>,
     pub separator_id: Option<String>,
     pub stems: Stems,
     pub explicit_range: Option<(f64, f64)>,
@@ -639,7 +646,7 @@ pub fn sync_song(
 
     let req = Request {
         audio: audio.to_path_buf(),
-        aligner: opts.aligner_id.clone(),
+        aligners: opts.aligners.clone(),
         separator: opts.separator_id.clone(),
         stems: opts.stems.clone(),
     };
@@ -742,7 +749,7 @@ pub fn realign_song(
 
     let req = Request {
         audio: audio.to_path_buf(),
-        aligner: opts.aligner_id.clone(),
+        aligners: opts.aligners.clone(),
         separator: opts.separator_id.clone(),
         stems: opts.stems.clone(),
     };
@@ -789,7 +796,8 @@ pub struct BatchJob {
 #[derive(Debug, Clone)]
 pub struct BatchOptions {
     pub default_language: String,
-    pub aligner_id: String,
+    /// The aligner to use, then any others to ask for a second opinion.
+    pub aligners: Vec<String>,
     pub separator_id: Option<String>,
     pub overwrite: bool,
     pub skip_guessed: bool,
@@ -965,7 +973,7 @@ pub fn batch_sync(
         let sync_opts = SyncOptions {
             format: SyncOutputFormat::Ttml,
             language: job.language.clone().unwrap_or_else(|| opts.default_language.clone()),
-            aligner_id: opts.aligner_id.clone(),
+            aligners: opts.aligners.clone(),
             separator_id: opts.separator_id.clone(),
             stems: job.stems.clone(),
             overwrite: opts.overwrite,

@@ -16,6 +16,8 @@ pub struct Prefs {
     /// The chosen aligner's id; none until the user picks one.
     pub aligner: Option<String>,
     pub separator: Separator,
+    /// The chosen transcriber's id; none until the user picks one.
+    pub transcriber: Option<String>,
     /// Register the MCP server with every detected agent at startup.
     pub mcp_auto_enable: bool,
 }
@@ -33,7 +35,7 @@ pub enum Separator {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { layout: Layout::default(), volume: 1.0, aligner: None, separator: Separator::default(), mcp_auto_enable: false }
+        Prefs { layout: Layout::default(), volume: 1.0, aligner: None, separator: Separator::default(), transcriber: None, mcp_auto_enable: false }
     }
 }
 

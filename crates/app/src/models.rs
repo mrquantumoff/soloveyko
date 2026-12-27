@@ -81,6 +81,11 @@ impl Models {
         }
     }
 
+    /// The one that writes lyrics down.
+    pub fn transcriber(&self, cx: &App) -> Option<&Entry> {
+        pick(&self.entries, Role::Transcriber, prefs::get(cx).transcriber.as_deref())
+    }
+
     /// `None` as the model means no vocal separation, and only makes sense for separators.
     pub fn choose(&mut self, role: Role, model: Option<&'static Model>, cx: &mut Context<Self>) {
         // Both choices are written down together, so a later catalogue doesn't change the one left alone.
@@ -93,6 +98,8 @@ impl Models {
                 (Role::Aligner, None) => {}
                 (Role::Separator, Some(m)) => prefs.separator = Separator::Model(m.id.into()),
                 (Role::Separator, None) => prefs.separator = Separator::None,
+                (Role::Transcriber, Some(m)) => prefs.transcriber = Some(m.id.into()),
+                (Role::Transcriber, None) => {}
             }
         });
         cx.notify();

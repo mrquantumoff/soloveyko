@@ -487,6 +487,7 @@ fn stage_label(stage: Stage) -> &'static str {
         Stage::Decoding => "decoding",
         Stage::Separating => "separating vocals",
         Stage::Analyzing => "analyzing",
+        Stage::Transcribing => "writing down the words",
         Stage::Aligning => "aligning",
     }
 }
@@ -623,12 +624,9 @@ fn cmd_models(args: ModelsArgs) -> Result<()> {
                 let width = entries.iter().map(|e| e.id.len()).max().unwrap_or(0);
                 for e in entries {
                     println!(
-                        "{:<width$} {:<9} {:>6.2} GB  {:<11} installed={:<5} {}",
+                        "{:<width$} {:<11} {:>6.2} GB  {:<11} installed={:<5} {}",
                         e.id,
-                        match e.role {
-                            Role::Aligner => "aligner",
-                            Role::Separator => "separator",
-                        },
+                        e.role.name(),
                         e.download_bytes as f64 / 1e9,
                         fit_label(e.fit),
                         e.installed,
@@ -659,8 +657,7 @@ fn cmd_models(args: ModelsArgs) -> Result<()> {
                 if jsonl {
                     println!("{}", serde_json::json!({ "event": "added", "id": m.id, "name": m.name, "role": m.role }));
                 } else if !json {
-                    let role = if m.role == Role::Aligner { "aligner" } else { "separator" };
-                    println!("added {} ({role}, {:.2} GB)", m.id, m.download_bytes() as f64 / 1e9);
+                    println!("added {} ({}, {:.2} GB)", m.id, m.role.name(), m.download_bytes() as f64 / 1e9);
                 }
             }
             if !no_download {
@@ -779,7 +776,7 @@ fn cmd_sync(args: SyncArgs) -> Result<()> {
     let format: SyncOutputFormat = args.format.into();
     let stems = Stems::from(args.stems);
     let separator = stems.separator(parse_separator_arg(args.separator.as_deref()));
-    let (aligner_id, separator_id) = resolve_models_with(&system, args.aligner.as_deref(), separator, !args.dry_run)?;
+    let (aligners, separator_id) = resolve_models_with(&system, args.aligner.as_deref(), separator, !args.dry_run)?;
 
     let lyrics_source = if let Some(p) = args.lyrics {
         SyncSource::File(p)
@@ -815,7 +812,7 @@ fn cmd_sync(args: SyncArgs) -> Result<()> {
     let opts = SyncOptions {
         format,
         language: args.lang,
-        aligner_id,
+        aligners,
         separator_id,
         stems,
         overwrite: args.overwrite,
@@ -1001,11 +998,11 @@ fn cmd_batch(args: BatchArgs) -> Result<i32> {
     if !jobs.is_empty() && jobs.iter().all(|j| j.stems.vocals.is_some()) {
         sep_opt = Some(None);
     }
-    let (aligner_id, separator_id) = resolve_models_with(&system, aligner_override.as_deref(), sep_opt, !dry_run)?;
+    let (aligners, separator_id) = resolve_models_with(&system, aligner_override.as_deref(), sep_opt, !dry_run)?;
 
     let opts = BatchOptions {
         default_language,
-        aligner_id,
+        aligners,
         separator_id,
         overwrite,
         skip_guessed,
@@ -1094,7 +1091,7 @@ fn cmd_realign(args: RealignArgs) -> Result<()> {
     let system = system::detect();
     let stems = Stems::from(args.stems);
     let separator = stems.separator(parse_separator_arg(args.separator.as_deref()));
-    let (aligner_id, separator_id) = resolve_models_with(&system, args.aligner.as_deref(), separator, !args.dry_run)?;
+    let (aligners, separator_id) = resolve_models_with(&system, args.aligner.as_deref(), separator, !args.dry_run)?;
 
     let explicit_range = match (args.from, args.to) {
         (Some(f), Some(t)) => Some((f, t)),
@@ -1120,7 +1117,7 @@ fn cmd_realign(args: RealignArgs) -> Result<()> {
     let realign_opts = RealignOptions {
         line_ids: args.lines,
         language: args.lang,
-        aligner_id,
+        aligners,
         separator_id,
         stems,
         explicit_range,
@@ -1343,11 +1340,11 @@ fn cmd_transcribe(audio: &Path, aligner: Option<&str>, separator: Option<&str>, 
         bail!("audio file does not exist: {}", audio.display());
     }
     let system = system::detect();
-    let (aligner_id, separator_id) = resolve_models_with(&system, aligner, parse_separator_arg(separator), true)?;
+    let (aligners, separator_id) = resolve_models_with(&system, aligner, parse_separator_arg(separator), true)?;
     let mut pipeline = Pipeline::new(system)?;
     let req = Request {
         audio: audio.to_path_buf(),
-        aligner: aligner_id.clone(),
+        aligners: aligners.clone(),
         separator: separator_id.clone(),
         stems: Stems::default(),
     };
@@ -1369,7 +1366,7 @@ fn cmd_transcribe(audio: &Path, aligner: Option<&str>, separator: Option<&str>, 
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "audio": audio,
-                "alignerId": aligner_id,
+                "alignerId": aligners.join(","),
                 "separatorId": separator_id,
                 "duration": duration,
                 "notices": notices,

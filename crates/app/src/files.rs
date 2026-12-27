@@ -18,7 +18,7 @@ fn dialog(kind: Kind) -> AsyncFileDialog {
         Kind::Audio => ("Audio", AUDIO_EXTENSIONS),
         Kind::Lyrics => ("Lyrics", LYRICS_EXTENSIONS),
         Kind::Ttml => ("TTML", &["ttml", "xml"][..]),
-        Kind::Model => ("Models", &["onnx", "safetensors"][..]),
+        Kind::Model => ("Models", &["onnx", "safetensors", "gguf"][..]),
     };
     AsyncFileDialog::new().add_filter(name, extensions)
 }

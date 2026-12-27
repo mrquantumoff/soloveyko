@@ -19,12 +19,14 @@ use crate::models::{self, CATALOG, Kind, Model};
 use crate::native::{self, Config, Net};
 use crate::onnx_header::{self, Header, Port};
 use crate::separate::{Arch, Layout, MdxNet, Spectral, vocals_among};
-use crate::{fbank, safetensors, vocab};
+use crate::transcribe::Dialect;
+use crate::{fbank, gguf, safetensors, vocab};
 
 /// Looks at the model `source` points to and lists it among the user's models, ready to download.
 ///
 /// `source` is a Hugging Face model (`owner/name` or a link to it, one of its folders or files), a ModelScope
-/// link, a direct link to an `.onnx` file, or a file or folder on this computer.
+/// link, a direct link to an `.onnx` file, or a file or folder on this computer. Aligners and separators are ONNX
+/// files or safetensors checkpoints, transcribers GGUF files.
 pub fn add(source: &str) -> Result<&'static Model> {
     inspect(source)?.save()
 }
@@ -57,7 +59,7 @@ pub fn inspect(source: &str) -> Result<Manifest> {
         entry: found.entry,
         license: repo.license.clone(),
         languages: match found.kind {
-            Kind::Aligner(_) => repo.languages.clone(),
+            Kind::Aligner(_) | Kind::Transcriber(_) => repo.languages.clone(),
             Kind::Separator(_) => "any".into(),
         },
         vram_mb: needs.vram_mb,
@@ -179,7 +181,7 @@ fn hugging_face(repo: &str, revision: &str, path: Option<String>) -> Result<Repo
     }
     let info = |revision: &str| -> Result<Info> { json(&format!("https://huggingface.co/api/models/{repo}/revision/{}?blobs=true", encode(revision).replace('/', "%2F"))) };
     let mut info_now = info(revision).with_context(|| format!("Hugging Face has no public model '{repo}'. If it is private or asks you to accept terms, set HF_TOKEN"))?;
-    let runs = |i: &Info| i.siblings.iter().any(|f| f.rfilename.ends_with(".onnx") || f.rfilename.ends_with(".safetensors"));
+    let runs = |i: &Info| i.siblings.iter().any(|f| [".onnx", ".safetensors", ".gguf"].iter().any(|e| f.rfilename.ends_with(e)));
     if !runs(&info_now)
         && let Some(converted) = converted(repo).and_then(|revision| info(&revision).ok()).filter(runs)
     {
@@ -318,7 +320,8 @@ impl Repo {
             return match file.path.rsplit('.').next() {
                 Some("onnx") => self.onnx(file),
                 Some("safetensors") => self.checkpoint(folder(&file.path), Some(file)),
-                _ => bail!("{} isn't a model file. Link to an .onnx or .safetensors file, or to the whole model", file.path),
+                Some("gguf") => self.transcriber(folder(&file.path), Some(file)),
+                _ => bail!("{} isn't a model file. Link to an .onnx, .safetensors or .gguf file, or to the whole model", file.path),
             };
         }
         let dir = self.wanted.as_deref().unwrap_or("");
@@ -338,10 +341,13 @@ impl Repo {
             if has(&["int8", "int4", "quant", "q4", "q8", "bnb"]) { 2 } else { usize::from(has(&["fp16", "bf16"])) }
         };
         let Some(best) = onnx.iter().map(|f| rank(f)).min() else {
+            if self.files.iter().any(|f| folder(&f.path) == dir && f.path.ends_with(".gguf")) {
+                return self.transcriber(dir, None);
+            }
             if self.files.iter().filter(inside).any(|f| [".bin", ".pt", ".pth", ".ckpt", ".nemo"].iter().any(|e| f.path.ends_with(e))) {
                 bail!("this model only comes as PyTorch files (.bin, .pt, .ckpt), which can't be run. Look for an ONNX or safetensors version of it");
             }
-            bail!("there is no .onnx or .safetensors model here");
+            bail!("there is no .onnx, .safetensors or .gguf model here");
         };
         let best: Vec<&Listed> = onnx.into_iter().filter(|f| rank(f) == best).collect();
         if best.len() > 1 {
@@ -420,6 +426,43 @@ impl Repo {
         files.extend([config_file, vocab_file]);
         let kind = Kind::Aligner(Ctc { input, blank, holds: false, late: 0 });
         Ok(Found { kind, files, entry, what: "A speech recognition model that writes single characters.", weights: floats })
+    }
+
+    /// A model for llama.cpp that hears: one file that writes, and another ("mmproj") that listens.
+    fn transcriber(&self, dir: &str, wanted: Option<&Listed>) -> Result<Found> {
+        let (ears, writers): (Vec<&Listed>, Vec<&Listed>) =
+            self.files.iter().filter(|f| folder(&f.path) == dir && f.path.ends_with(".gguf")).partition(|f| file_name(&f.path).to_ascii_lowercase().contains("mmproj"));
+        // The same weights come in several sizes. 8 bits lose nothing that can be heard; below 4, words go missing.
+        let best = |files: &[&Listed]| -> Option<usize> {
+            const SIZES: [&str; 7] = ["q8_0", "q6_k", "q5_k_m", "q4_k_m", "q4_0", "-f16", "-bf16"];
+            let rank = |f: &Listed| SIZES.iter().position(|s| f.path.to_ascii_lowercase().contains(s)).unwrap_or(SIZES.len());
+            (0..files.len()).min_by_key(|&i| rank(files[i]))
+        };
+        let writer = match wanted {
+            Some(f) if ears.iter().any(|e| e.path == f.path) => bail!("{} is only the part that listens. Link to the model itself", f.path),
+            Some(f) => f,
+            None => writers[best(&writers).context("there is no .gguf model here that writes")?],
+        };
+        ensure!(!file_name(&writer.path).contains("-of-0"), "the model is split over several files. Link to a smaller version in one file");
+        let ear = ears[best(&ears).context("this model can only read text. One that hears comes with a file named mmproj")?];
+        let about = gguf::read(&mut ear.open()?).with_context(|| format!("reading {}", ear.path))?;
+        ensure!(about.get("clip.has_audio_encoder") == Some(&gguf::Value::Bool(true)), "this model sees pictures but can't hear");
+        let text = |key: &str| match about.get(key) {
+            Some(gguf::Value::Text(t)) => t.as_str(),
+            _ => "",
+        };
+        let hears = [text("clip.projector_type"), text("clip.audio.projector_type")];
+        let dialect = if hears.contains(&"cohere_asr_v2") {
+            Dialect::CohereTranscribe
+        } else if hears.contains(&"qwen3a") && text("general.name").to_ascii_lowercase().contains("asr") {
+            Dialect::Qwen3Asr
+        } else {
+            Dialect::Other
+        };
+        let files = vec![writer.file()?, ear.file()?];
+        ensure!(files[0].name != files[1].name, "both of the model's files have the same name");
+        let weights = files.iter().map(|f| f.size).sum();
+        Ok(Found { kind: Kind::Transcriber(dialect), entry: files[0].name.clone(), files, what: "Writes down what is sung.", weights })
     }
 
     fn onnx(&self, model: &Listed) -> Result<Found> {
@@ -601,6 +644,7 @@ impl Needs {
         match kind {
             Kind::Aligner(_) => Needs { vram_mb: mb + 1_400, ram_mb: mb * 3 / 2 + 1_400, cpu_secs_per_min: 4 + mb / 150 },
             Kind::Separator(Arch::MdxNet(_)) => Needs { vram_mb: 2_600, ram_mb: 2_500, cpu_secs_per_min: 25 },
+            Kind::Transcriber(_) => Needs { vram_mb: mb + 1_300, ram_mb: mb + 1_300, cpu_secs_per_min: 4 + mb / 130 },
             Kind::Separator(_) => Needs { vram_mb: 8_000, ram_mb: 9_000, cpu_secs_per_min: 600 },
         }
     }
