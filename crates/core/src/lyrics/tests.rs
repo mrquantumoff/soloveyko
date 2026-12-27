@@ -4,6 +4,7 @@ use super::ops::{
     EditOp, align_lines_input, apply_aligned, apply_edits, doc_timing, inspect_doc, line_begin, line_end, match_words,
     overlapping, realign_range, snap_overlaps,
 };
+use super::patch::patch;
 use super::plain::{parse_plain_lyrics, to_plain_text};
 use super::ttml::{format_time, parse_time, parse_ttml, serialize_ttml};
 use super::{detect_format, parse_lyrics};
@@ -631,4 +632,109 @@ fn every_line_of_a_file_has_a_name_of_its_own() {
     assert_eq!(ids()[0], "L2");
     assert!(ids()[1] != ids()[2] && !ids()[1..].contains(&"L2".to_string()), "{:?}", ids());
     assert_eq!(ids(), ids(), "the same every time");
+}
+
+/// The lines of `xml` with the translations and transliterations that go with them.
+fn translated(xml: &str) -> Vec<(String, Vec<String>)> {
+    let doc = roxmltree::Document::parse(xml).unwrap();
+    let text = |n: roxmltree::Node<'_, '_>| n.descendants().filter(|d| d.is_text()).filter_map(|d| d.text()).collect::<String>();
+    let named = |name: &'static str| doc.descendants().filter(move |n| n.tag_name().name() == name);
+    let of = |key: &str| named("text").filter(|t| t.attribute("for") == Some(key)).map(text).collect();
+    let lines: Vec<_> = named("p").map(|p| (text(p), of(p.attributes().find(|a| a.name() == "key").unwrap().value()))).collect();
+    assert_eq!(lines.iter().map(|(_, t): &(_, Vec<_>)| t.len()).sum::<usize>(), named("text").count(), "none is left over: {xml}");
+    lines
+}
+
+#[test]
+fn ttml_translations_follow_their_lines() {
+    let xml = concat!(
+        r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal"><head><metadata>"#,
+        r#"<iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal"><translations><translation xml:lang="de"><text for="L1">eins</text><text for="L2">zwei</text><text for="L3">drei</text></translation></translations>"#,
+        r#"<transliterations><transliteration xml:lang="x"><text for="L2"><span begin="2.000" end="3.000" xmlns="http://www.w3.org/ns/ttml">tu</span></text>"#,
+        "\n<text\n for='L3' />",
+        r#"</transliteration></transliterations></iTunesMetadata></metadata></head>"#,
+        r#"<body><div><p itunes:key="L1">one</p><p itunes:key="L2">two</p><p itunes:key="L3">three</p></div></body></tt>"#,
+    );
+    let doc = parse_ttml(xml).unwrap();
+    assert!(serialize_ttml(&doc).contains(&doc.extra_metadata), "nothing changes when the lines don't");
+
+    let edited = |ops: &[EditOp]| {
+        let mut doc = parse_ttml(xml).unwrap();
+        apply_edits(&mut doc, ops).unwrap();
+        let once = serialize_ttml(&doc);
+        assert_eq!(serialize_ttml(&parse_ttml(&once).unwrap()), once);
+        let lines = translated(&once);
+        lines.into_iter().map(|(line, of)| format!("{line}: {}", of.join("/"))).collect::<Vec<_>>()
+    };
+    let insert = |after: Option<&str>, before: Option<&str>| EditOp::InsertLine { after: after.map(Into::into), before: before.map(Into::into), text: "new".into() };
+    let delete = |id: &str| EditOp::DeleteLine { line_id: id.into() };
+    assert_eq!(edited(&[insert(None, Some("L1"))]), ["new: ", "one: eins", "two: zwei/tu", "three: drei/"]);
+    assert_eq!(edited(&[delete("L1")]), ["two: zwei/tu", "three: drei/"]);
+    assert_eq!(edited(&[delete("L3"), insert(Some("L1"), None), delete("L1")]), ["new: ", "two: zwei/tu"], "a new line isn't a deleted one");
+    let empty = EditOp::EditLine { line_id: "L2".into(), text: String::new() };
+    assert_eq!(edited(&[empty]), ["one: eins", "three: drei/"]);
+
+    let mut doc = parse_ttml(xml).unwrap();
+    apply_edits(&mut doc, &[delete("L3")]).unwrap();
+    apply_edits(&mut doc, &[insert(Some("L2"), None)]).unwrap();
+    assert_eq!(translated(&serialize_ttml(&doc))[2], ("new".into(), vec![]), "nor when it comes later");
+}
+
+#[test]
+fn a_line_keeps_its_time_when_all_its_words_change() {
+    let mut doc = parse_lrc("[00:01.00]<00:01.00>one <00:02.00>two <00:03.00>", "");
+    apply_edits(&mut doc, &[EditOp::EditLine { line_id: "L1".into(), text: "something else entirely".into() }]).unwrap();
+    assert_eq!(to_lrc(&doc, true), "[00:01.00]something else entirely");
+}
+
+#[test]
+fn lrc_offsets_move_words_too() {
+    let doc = parse_lrc("[offset:500]\n[00:01.00]<00:01.00>one <00:02.00>two <00:03.00>", "");
+    assert_eq!(to_lrc(&doc, true), "[00:00.50]<00:00.50>one <00:01.50>two <00:02.50>");
+}
+
+/// `text` after `ops`, with everything they don't touch as it was.
+fn patched(name: &str, text: &str, ops: &[EditOp]) -> Option<String> {
+    let (before, format) = parse_lyrics(text, "", Some(name)).unwrap();
+    let mut after = before.clone();
+    apply_edits(&mut after, ops).unwrap();
+    patch(text, format, &before, &after)
+}
+
+#[test]
+fn patches_only_the_lines_that_changed() {
+    let line = |id: &str| id.to_string();
+    let edit = |id: &str, text: &str| EditOp::EditLine { line_id: line(id), text: text.into() };
+    let insert = |after: Option<&str>, before: Option<&str>, text: &str| EditOp::InsertLine { after: after.map(line), before: before.map(line), text: text.into() };
+    let delete = |id: &str| EditOp::DeleteLine { line_id: line(id) };
+
+    let text = "\u{feff}[Verse 1: HILA]\r\n  (ooh) one  \r\ntwo\r\n\r\n\r\n[Guitar Solo]\r\n\r\nthree\r\nfour (yeah) five";
+    assert_eq!(patched("a.txt", text, &[]).as_deref(), Some(text));
+    let ops = [insert(None, Some("L1"), "zero"), edit("L2", "too"), delete("L3"), insert(Some("L4"), None, "six"), insert(Some("L4"), None, "after")];
+    let after = "\u{feff}[Verse 1: HILA]\r\nzero\r\n  (ooh) one  \r\ntoo\r\n\r\n\r\n[Guitar Solo]\r\n\r\nfour (yeah) five\r\nafter\r\nsix";
+    assert_eq!(patched("a.txt", text, &ops).as_deref(), Some(after));
+    assert_eq!(patched("a.txt", "one\ntwo\nthree\n", &[delete("L3"), insert(Some("L1"), None, "new")]).as_deref(), Some("one\nnew\ntwo\n"));
+    assert_eq!(patched("a.txt", "one\ntwo\n", &[delete("L1"), delete("L2"), insert(None, None, "new")]).as_deref(), Some("new\n"));
+    assert_eq!(patched("a.txt", "one two\n[Solo]\nthree", &[EditOp::SplitLine { line_id: line("L1"), at: 1 }]).as_deref(), Some("one\ntwo\n[Solo]\nthree"));
+}
+
+#[test]
+fn patches_lrc_around_its_tags_and_shared_lines() {
+    let edit = |id: &str, text: &str| EditOp::EditLine { line_id: id.into(), text: text.into() };
+    let text = "[by:me]\n[ti:Old]\n[offset:+500]\n[00:01.234]<00:01.23>one <00:02.00>two\n[00:03.00] [00:09.123]three (ooh) four\n[00:05.00]\nnotes\n[00:06.5]six";
+    assert_eq!(patched("a.lrc", text, &[]).as_deref(), Some(text));
+    let after = patched("a.lrc", text, &[edit("L1", "won two"), edit("L2", "tree")]).unwrap();
+    assert_eq!(after, "[by:me]\n[ti:Old]\n[offset:+500]\n[00:01.23]<00:01.23>won <00:02.00>two <00:03.00>\n [00:09.123]three (ooh) four\n[00:03.00]tree\n[00:05.00]\nnotes\n[00:06.5]six");
+    let title = EditOp::SetSongInfo { title: Some("New".into()), artists: None, album: None, isrc: None, songwriters: None, agents: None };
+    assert_eq!(patched("a.lrc", text, &[title]).unwrap(), format!("[ti:New]\n{}", text.replace("[ti:Old]\n", "")));
+    assert_eq!(patched("a.lrc", "[00:01.00]one", &[EditOp::InsertLine { after: None, before: None, text: "lost".into() }]), None, "LRC only has lines with times");
+}
+
+#[test]
+fn leaves_what_it_cannot_patch_to_a_rewrite() {
+    let part = EditOp::SetSongPart { section: 0, song_part: Some("Chorus".into()) };
+    assert_eq!(patched("a.txt", "[Verse]\none", &[part]), None);
+    let header = EditOp::InsertLine { after: None, before: None, text: "[Verse]".into() };
+    assert_eq!(patched("a.txt", "one", &[header]), None);
+    assert_eq!(patched("a.ttml", r#"<tt><body><div><p>one</p></div></body></tt>"#, &[]), None);
 }

@@ -31,12 +31,13 @@ fn re_punct_only() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^[\p{P}\p{S}]+$").unwrap())
 }
 
-fn is_cjk(ch: char) -> bool {
+/// Whether `ch` is of a script that leaves no spaces between words.
+pub fn is_unspaced(ch: char) -> bool {
     let mut buf = [0u8; 4];
     re_cjk().is_match(ch.encode_utf8(&mut buf))
 }
 
-fn is_mark(ch: char) -> bool {
+pub fn is_mark(ch: char) -> bool {
     let mut buf = [0u8; 4];
     re_mark().is_match(ch.encode_utf8(&mut buf))
 }
@@ -64,11 +65,11 @@ pub fn split_words(text: &str) -> Vec<Word> {
     for (index, chunk) in chunks.iter().enumerate() {
         let start = words.len();
         let mut run = String::new();
-        let mut last_is_cjk = false;
+        let mut last_unspaced = false;
         for ch in chunk.chars() {
             if is_mark(ch) && run.is_empty() && words.len() > start {
                 words.last_mut().unwrap().text.push(ch);
-            } else if is_cjk(ch) {
+            } else if is_unspaced(ch) {
                 let prefix = if is_punct_only(&run) {
                     std::mem::take(&mut run)
                 } else {
@@ -80,12 +81,12 @@ pub fn split_words(text: &str) -> Vec<Word> {
                 let mut w = prefix;
                 w.push(ch);
                 words.push(word(w));
-                last_is_cjk = true;
-            } else if last_is_cjk && run.is_empty() && is_trailing_punct(ch) {
+                last_unspaced = true;
+            } else if last_unspaced && run.is_empty() && is_trailing_punct(ch) {
                 words.last_mut().unwrap().text.push(ch);
             } else {
                 run.push(ch);
-                last_is_cjk = false;
+                last_unspaced = false;
             }
         }
         if !run.is_empty() {

@@ -3,7 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::aligner::{SAMPLE_RATE, WordTime};
+use crate::aligner::SAMPLE_RATE;
+use crate::lyrics::{Word, plain};
 
 /// How a transcriber is asked, and which languages it knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,11 +135,12 @@ pub fn clips(voice: &[f32]) -> Vec<(f64, f64)> {
 
 /// Models get stuck on held notes and write one phrase over and over. That many repeats become two.
 pub fn unstuck(text: &str) -> String {
-    const LONGEST_PHRASE: usize = 12;
+    // Scripts without spaces have a word for each character.
+    const LONGEST_PHRASE: usize = 30;
     const REPEATS: usize = 5;
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let keys: Vec<String> = words.iter().map(|w| w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()).collect();
-    let mut out: Vec<&str> = Vec::new();
+    let words = plain::split_words(text);
+    let keys: Vec<String> = words.iter().map(|w| w.text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()).collect();
+    let mut out = Vec::new();
     let mut at = 0;
     while at < words.len() {
         let stuck = (1..=LONGEST_PHRASE).find_map(|n| {
@@ -148,16 +150,19 @@ pub fn unstuck(text: &str) -> String {
         });
         match stuck {
             Some((n, times)) => {
-                out.extend(&words[at..at + 2 * n]);
+                out.extend_from_slice(&words[at..at + 2 * n]);
                 at += n * times;
             }
             None => {
-                out.push(words[at]);
+                out.push(words[at].clone());
                 at += 1;
             }
         }
     }
-    out.iter().map(|w| squeezed(w)).collect::<Vec<_>>().join(" ")
+    for word in &mut out {
+        word.text = squeezed(&word.text);
+    }
+    plain::words_to_text(&out)
 }
 
 /// "Mmmmmmmmm" with at most three of a letter in a row.
@@ -175,17 +180,17 @@ fn squeezed(word: &str) -> String {
     out
 }
 
-/// A line of written lyrics and when each of its words is sung.
+/// A line of written lyrics.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Written {
     pub text: String,
-    #[serde(skip)]
-    pub times: Vec<Option<WordTime>>,
+    /// When its first word with a time is sung.
+    pub begin: Option<f64>,
 }
 
 /// Cuts words into lines the way lyrics are written: where a sentence ends, where the singer pauses, and
 /// where a line would grow too long.
-pub fn lines(words: &[(String, Option<WordTime>)]) -> Vec<Written> {
+pub fn lines(words: &[Word]) -> Vec<Written> {
     const LONG: usize = 44;
     let mut out = Vec::new();
     let mut from = 0;
@@ -200,24 +205,34 @@ pub fn lines(words: &[(String, Option<WordTime>)]) -> Vec<Written> {
 }
 
 /// How much the end of a word looks like the end of a line; 1 or more certainly is one.
-fn breaks(words: &[(String, Option<WordTime>)], at: usize) -> f64 {
-    let word = words[at].0.trim_end_matches(['"', '\'', '”', '’', ')', '»']);
+fn breaks(words: &[Word], at: usize) -> f64 {
+    let word = words[at].text.trim_end_matches(['"', '\'', '”', '’', ')', '»', '」', '』', '）', '》']);
     let written = if word.ends_with(['.', '!', '?', '…', '。', '！', '？']) {
         1.0
-    } else if word.ends_with([',', ';', ':', '，', '、']) {
+    } else if word.ends_with([',', ';', ':', '，', '、', '；', '：']) || words[at].space_after && word.ends_with(plain::is_unspaced) {
+        // Scripts without spaces between words have them between phrases.
         0.5
     } else {
         0.0
     };
-    let pause = match (words[at].1, words.get(at + 1).and_then(|w| w.1)) {
-        (Some(a), Some(b)) => (b.start - a.end).max(0.0),
+    let pause = match (words[at].end, words.get(at + 1).and_then(|w| w.begin)) {
+        (Some(end), Some(begin)) => (begin - end).max(0.0),
         _ => 0.0,
     };
     written + pause / 0.8
 }
 
-fn split(words: &[(String, Option<WordTime>)], long: usize, out: &mut Vec<Written>) {
-    let length = |w: &[(String, Option<WordTime>)]| w.iter().map(|w| w.0.chars().count() + 1).sum::<usize>().saturating_sub(1);
+/// How long `words` look, in letters. A Chinese character stands for a syllable or two, a kana for one.
+fn length(words: &[Word]) -> usize {
+    let wide = |c: char| match c {
+        '\u{3040}'..='\u{30ff}' => 2,
+        '\u{3400}'..='\u{9fff}' => 3,
+        _ => 1,
+    };
+    plain::words_to_text(words).chars().map(wide).sum()
+}
+
+fn split(words: &[Word], long: usize, out: &mut Vec<Written>) {
     let whole = length(words);
     if whole > long && words.len() > 3 {
         // The likeliest place, the nearer the middle the better.
@@ -227,12 +242,12 @@ fn split(words: &[(String, Option<WordTime>)], long: usize, out: &mut Vec<Writte
         split(&words[at + 1..], long, out);
         return;
     }
-    let text = words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ");
+    let text = plain::words_to_text(words);
     // Lyrics don't end lines with full stops or commas.
-    let text = if text.ends_with("...") { &text } else { text.trim_end_matches(['.', ',', ';', '。', '，']) };
+    let text = if text.ends_with("...") { &text } else { text.trim_end_matches(['.', ',', ';', '。', '，', '、', '；']) };
     let mut chars = text.chars();
     let text: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-    out.push(Written { text, times: words.iter().map(|w| w.1).collect() });
+    out.push(Written { text, begin: words.iter().find_map(|w| w.begin) });
 }
 
 #[cfg(test)]
@@ -267,6 +282,7 @@ mod tests {
         assert_eq!(unstuck("I love you I love you I love you"), "I love you I love you I love you");
         assert_eq!(unstuck(&format!("Hey {}", "la la land ".repeat(9))), "Hey la la land la la land");
         assert_eq!(unstuck("Hmmmmmmmm in 1000000"), "Hmmm in 1000000");
+        assert_eq!(unstuck(&"我爱你".repeat(20)), "我爱你我爱你");
         assert_eq!(unstuck(""), "");
     }
 
@@ -282,23 +298,24 @@ mod tests {
 
     #[test]
     fn breaks_lines_at_sentences_pauses_and_commas() {
-        let timed = |text: &str, gaps: &[usize]| -> Vec<(String, Option<WordTime>)> {
+        let timed = |text: &str, gaps: &[usize]| -> Vec<Word> {
             let mut at = 0.0;
-            text.split_whitespace()
-                .enumerate()
-                .map(|(i, w)| {
-                    at += if gaps.contains(&i) { 1.2 } else { 0.05 };
-                    let start = at;
-                    at += 0.3;
-                    (w.to_string(), Some(WordTime { start, end: at, confidence: 0.0 }))
-                })
-                .collect()
+            let mut words = plain::tokenize_words(text);
+            for (i, word) in words.iter_mut().enumerate() {
+                at += if gaps.contains(&i) { 1.2 } else { 0.05 };
+                word.begin = Some(at);
+                at += 0.3;
+                word.end = Some(at);
+            }
+            words
         };
         let text = |l: Vec<Written>| l.into_iter().map(|l| l.text).collect::<Vec<_>>();
         assert_eq!(text(lines(&timed("Hold me now. don't let go baby stay", &[6]))), ["Hold me now", "Don't let go", "Baby stay"]);
         assert_eq!(text(lines(&timed("I was walking down the empty street, thinking of the things you said to me", &[]))), ["I was walking down the empty street", "Thinking of the things you said to me"]);
         assert!(lines(&[]).is_empty());
-        let l = lines(&timed("One two. three", &[]));
-        assert_eq!(l.iter().map(|l| l.times.len()).collect::<Vec<_>>(), [2, 1]);
+        let begins: Vec<_> = lines(&timed("One two. three", &[2])).iter().map(|l| l.begin.unwrap()).collect();
+        assert!(begins[0] < 0.1 && begins[1] > 1.8, "{begins:?}");
+        assert_eq!(text(lines(&timed("我爱你。你爱我。他恨她们吗？我好爱你", &[]))), ["我爱你", "你爱我", "他恨她们吗？", "我好爱你"]);
+        assert_eq!(text(lines(&timed("我爱你你爱我", &[3]))), ["我爱你", "你爱我"], "at a pause");
     }
 }

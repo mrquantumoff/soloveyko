@@ -10,7 +10,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use soloveyko_core::batch::{
     self, BatchEvent, BatchJob, BatchOptions, BatchSongStatus, DEFAULT_MAX_DEPTH, RealignOptions, SongInfoPatch,
-    SyncOptions, SyncOutputFormat, SyncSource, atomic_write_text, base_name, discover_pairs, find_adjacent_lyrics,
+    SyncOptions, SyncOutputFormat, SyncSource, atomic_write_text, base_name, discover_pairs,
     output_path, resolve_models_with,
 };
 use soloveyko_core::lyrics::lrc::to_lrc;
@@ -25,7 +25,7 @@ use soloveyko_core::system::{self, Fit};
 use soloveyko_core::words::Correction;
 
 use crate::integrations::{self, McpClientId};
-use crate::words::{self, Check, SEVERAL_ALIGNERS, SEVERAL_TRANSCRIBERS, Song, default_output, nullable, render_for};
+use crate::words::{self, Check, Original, SEVERAL_ALIGNERS, SEVERAL_TRANSCRIBERS, Song, adjacent_lyrics, default_output, guess_notice, nullable};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -334,7 +334,7 @@ struct WriteArgs {
 struct CheckArgs {
     #[command(flatten)]
     song: SongArgs,
-    /// The lyrics to check [default: the matching file next to the audio].
+    /// The lyrics to check [default: the file next to the audio that is named like it].
     #[arg(short, long)]
     lyrics: Option<PathBuf>,
     /// The language sung, as a code or a name (`es`, `Spanish`). Left out, the lyrics tell.
@@ -342,7 +342,8 @@ struct CheckArgs {
     lang: Option<String>,
     #[arg(long, value_name = "ID,...", help = SEVERAL_TRANSCRIBERS)]
     transcriber: Option<String>,
-    /// Make the corrections in the lyrics file. Lines with times get new ones where words were added.
+    /// Make the corrections in the lyrics file. In timed lyrics, lines that get new words are timed again.
+    /// Plain text and LRC keep all other lines as they were written.
     #[arg(long)]
     apply: bool,
     /// Write the corrected lyrics here and leave the lyrics file alone.
@@ -884,7 +885,10 @@ fn cmd_sync(args: SyncArgs) -> Result<()> {
         let mut text = String::new();
         io::stdin().read_to_string(&mut text).context("reading lyrics from stdin")?;
         SyncSource::Inline { text, file_name: None }
-    } else if let Some(adj) = find_adjacent_lyrics(&args.audio) {
+    } else if let Some((adj, guessed)) = adjacent_lyrics(&args.audio) {
+        if guessed {
+            eprintln!("notice: {}", guess_notice(&args.audio, &adj));
+        }
         SyncSource::File(adj)
     } else {
         bail!(
@@ -1018,10 +1022,12 @@ fn cmd_check(args: CheckArgs) -> Result<()> {
     for correction in &res.corrections {
         println!("{}", correction_text(correction));
     }
+    let lyrics = res.lyrics_path.as_deref().map(base_name).unwrap_or_default();
     match (res.corrections.len(), &res.output) {
-        (0, _) => println!("Nothing to correct."),
+        (0, None) => println!("Nothing to correct in {lyrics}."),
+        (0, Some(path)) => println!("Nothing to correct in {lyrics}. Wrote the same lyrics -> {}", path.display()),
         (n, Some(path)) => println!("Made {n} correction(s) -> {}", path.display()),
-        (n, None) => println!("{n} correction(s) suggested. Pass --apply to make them, or --min-gain to keep only the surer ones."),
+        (n, None) => println!("{n} correction(s) suggested for {lyrics}. Pass --apply to make them, or --min-gain to keep only the surer ones."),
     }
     Ok(())
 }
@@ -1368,7 +1374,8 @@ fn cmd_edit(args: EditArgs) -> Result<()> {
         bail!("use -o <path> or --stdout when editing lyrics from stdin");
     }
     let (raw, file_name) = read_input(&args.lyrics)?;
-    let (mut doc, format) = lyrics::parse_lyrics(&raw, "", file_name.as_deref())?;
+    let original = Original::read(raw, file_name.as_deref())?;
+    let mut doc = original.doc.clone();
 
     let mut edit_ops: Vec<EditOp> = Vec::new();
     if let Some(patch_arg) = &args.patch {
@@ -1417,9 +1424,8 @@ fn cmd_edit(args: EditArgs) -> Result<()> {
         edit_ops.push(EditOp::SnapOverlaps);
     }
 
-    let timing = doc.timing;
     let applied = ops::apply_edits(&mut doc, &edit_ops)?;
-    let insp = ops::inspect_doc(&doc, Some(format));
+    let insp = ops::inspect_doc(&doc, Some(original.format));
 
     if args.stdout {
         let rendered = serialize_ttml(&doc);
@@ -1428,8 +1434,11 @@ fn cmd_edit(args: EditArgs) -> Result<()> {
     }
 
     let out_path = args.output.unwrap_or_else(|| PathBuf::from(&args.lyrics));
-    let rendered = render_for(&doc, Some(&out_path), timing)?;
-    atomic_write_text(&out_path, &rendered)?;
+    let rendered = original.render(&doc, Some(&out_path))?;
+    atomic_write_text(&out_path, &rendered.text)?;
+    if let Some(notice) = rendered.notice {
+        eprintln!("notice: {notice}");
+    }
 
     if args.json {
         println!(

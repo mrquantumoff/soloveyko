@@ -2,8 +2,8 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-use super::model::{Line, LyricsDoc, Seconds, Section, Word};
-use super::ops::{is_empty_line, line_begin, line_end, new_doc};
+use super::model::{Line, LyricsDoc, Seconds, Section, SongInfo, Word};
+use super::ops::{is_empty_line, line_begin, line_end, new_doc, shift_line};
 use super::plain::{line_to_text, parse_line};
 use super::punctuation::attach_punctuation;
 
@@ -32,15 +32,21 @@ fn to_seconds(m: &str, s: &str, frac: Option<&str>) -> Seconds {
     ((mins * 60.0 + secs + frac_secs) * 1000.0).round() / 1000.0
 }
 
-struct Entry {
+pub(super) struct Entry<'a> {
     time: Seconds,
-    text: String,
+    pub text: &'a str,
+    /// Its time tag, as written.
+    pub tag: &'a str,
+    /// The number of its line in the file, from 0.
+    pub source: usize,
+    /// How much later than the tags say the file wants its lines.
+    offset: Seconds,
 }
 
-fn read_entries(text: &str) -> Vec<Entry> {
+fn read_entries(text: &str) -> Vec<Entry<'_>> {
     let mut entries = Vec::new();
     let mut offset = 0.0;
-    for raw in text.lines() {
+    for (source, raw) in text.lines().enumerate() {
         if let Some(off) = re_offset_tag().captures(raw) {
             if let Ok(ms) = off[1].parse::<f64>() {
                 offset = ms / 1000.0;
@@ -50,11 +56,12 @@ fn read_entries(text: &str) -> Vec<Entry> {
         let mut times = Vec::new();
         let mut rest = raw;
         while let Some(caps) = re_line_tag().captures(rest) {
-            times.push(to_seconds(&caps[1], &caps[2], caps.get(3).map(|m| m.as_str())));
-            rest = &rest[caps.get(0).unwrap().end()..];
+            let (tag, after) = rest.split_at(caps.get(0).unwrap().end());
+            times.push((to_seconds(&caps[1], &caps[2], caps.get(3).map(|m| m.as_str())), tag));
+            rest = after;
         }
-        for time in times {
-            entries.push(Entry { time: (time - offset).max(0.0), text: rest.to_string() });
+        for (time, tag) in times {
+            entries.push(Entry { time: (time - offset).max(0.0), text: rest, tag, source, offset });
         }
     }
     entries.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -66,8 +73,8 @@ struct Unit<'a> {
     text: &'a str,
 }
 
-fn enhanced_words(entry: &Entry, line_end_hint: Option<Seconds>) -> Vec<Word> {
-    let caps: Vec<_> = re_word_tag().captures_iter(&entry.text).collect();
+fn enhanced_words(entry: &Entry<'_>, line_end_hint: Option<Seconds>) -> Vec<Word> {
+    let caps: Vec<_> = re_word_tag().captures_iter(entry.text).collect();
     let mut units: Vec<Unit<'_>> = Vec::new();
     let first_start = caps.first().map_or(entry.text.len(), |c| c.get(0).unwrap().start());
     let lead = &entry.text[..first_start];
@@ -78,7 +85,7 @@ fn enhanced_words(entry: &Entry, line_end_hint: Option<Seconds>) -> Vec<Word> {
         let start = c.get(0).unwrap().end();
         let end = caps.get(i + 1).map_or(entry.text.len(), |n| n.get(0).unwrap().start());
         let t = to_seconds(&c[1], &c[2], c.get(3).map(|m| m.as_str()));
-        units.push(Unit { time: t, text: &entry.text[start..end] });
+        units.push(Unit { time: (t - entry.offset).max(0.0), text: &entry.text[start..end] });
     }
     let mut words: Vec<Word> = Vec::new();
     for (i, unit) in units.iter().enumerate() {
@@ -108,18 +115,25 @@ fn enhanced_words(entry: &Entry, line_end_hint: Option<Seconds>) -> Vec<Word> {
 
 /// Parses `[mm:ss.xx]` line-synced LRC and enhanced `<mm:ss.xx>` word-synced LRC.
 pub fn parse_lrc(text: &str, language: &str) -> LyricsDoc {
-    let entries = read_entries(text);
-    let mut lines: Vec<Line> = Vec::new();
-    for (i, entry) in entries.iter().enumerate() {
-        let next = entries.get(i + 1).map(|e| e.time);
+    let lines: Vec<Line> = read_lines(text).into_iter().map(|(_, line)| line).collect();
+    let sections = if lines.is_empty() { Vec::new() } else { vec![Section { song_part: None, lines }] };
+    new_doc(language, sections)
+}
+
+/// The lines sung in `text`, in the order they are sung, each with where it is written.
+pub(super) fn read_lines(text: &str) -> Vec<(Entry<'_>, Line)> {
+    let mut lines = Vec::new();
+    let mut entries = read_entries(text).into_iter().peekable();
+    while let Some(entry) = entries.next() {
+        let next = entries.peek().map(|e| e.time);
         let body = entry.text.trim();
         if body.is_empty() {
             continue;
         }
         if re_word_tag().is_match(body) {
-            let words = enhanced_words(entry, next);
+            let words = enhanced_words(&entry, next);
             if !words.is_empty() {
-                lines.push(Line {
+                let line = Line {
                     id: String::new(),
                     agent: "v1".to_string(),
                     words,
@@ -127,7 +141,8 @@ pub fn parse_lrc(text: &str, language: &str) -> LyricsDoc {
                     begin: None,
                     end: None,
                     given_begin: None,
-                });
+                };
+                lines.push((entry, line));
             }
             continue;
         }
@@ -137,10 +152,9 @@ pub fn parse_lrc(text: &str, language: &str) -> LyricsDoc {
         // Adlibs written first are what the time belongs to, and nobody says when the lead follows.
         let adlibs_first = body.starts_with('(') && !line.words.is_empty();
         line.given_begin = line.begin.filter(|_| !adlibs_first);
-        lines.push(line);
+        lines.push((entry, line));
     }
-    let sections = if lines.is_empty() { Vec::new() } else { vec![Section { song_part: None, lines }] };
-    new_doc(language, sections)
+    lines
 }
 
 pub fn format_lrc_time(t: Seconds) -> String {
@@ -151,54 +165,59 @@ pub fn format_lrc_time(t: Seconds) -> String {
     format!("{m:02}:{s:02}.{frac:02}")
 }
 
-/// Serializes `doc` as standard line-synced LRC or enhanced word-synced LRC.
-pub fn to_lrc(doc: &LyricsDoc, enhanced: bool) -> String {
-    let mut out = Vec::new();
-    if !doc.info.title.trim().is_empty() {
-        out.push(format!("[ti:{}]", doc.info.title.trim()));
-    }
-    let artists: Vec<&str> = doc.info.artists.iter().map(String::as_str).filter(|s| !s.trim().is_empty()).collect();
-    if !artists.is_empty() {
-        out.push(format!("[ar:{}]", artists.join(", ")));
-    }
-    if !doc.info.album.trim().is_empty() {
-        out.push(format!("[al:{}]", doc.info.album.trim()));
-    }
-    for section in &doc.sections {
-        for line in &section.lines {
-            if is_empty_line(line) {
-                continue;
+/// The tags that name the song.
+pub(super) fn info_tags(info: &SongInfo) -> Vec<String> {
+    let artists: Vec<&str> = info.artists.iter().map(String::as_str).filter(|s| !s.trim().is_empty()).collect();
+    [("ti", info.title.trim()), ("ar", &artists.join(", ")), ("al", info.album.trim())]
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(tag, value)| format!("[{tag}:{value}]"))
+        .collect()
+}
+
+/// `line` the way it is written next to `entry`.
+pub(super) fn line_beside(line: &Line, entry: &Entry<'_>) -> String {
+    let mut line = line.clone();
+    shift_line(&mut line, entry.offset);
+    line_to_lrc(&line, true)
+}
+
+fn line_to_lrc(line: &Line, enhanced: bool) -> String {
+    let start = line_begin(line);
+    if enhanced && line.words.iter().any(|w| w.begin.is_some()) {
+        let mut s = format!("[{}]", format_lrc_time(start.unwrap_or(0.0)));
+        for (i, w) in line.words.iter().enumerate() {
+            if let Some(b) = w.begin {
+                s.push('<');
+                s.push_str(&format_lrc_time(b));
+                s.push('>');
             }
-            let start = line_begin(line);
-            if enhanced && line.words.iter().any(|w| w.begin.is_some()) {
-                let mut s = format!("[{}]", format_lrc_time(start.unwrap_or(0.0)));
-                for (i, w) in line.words.iter().enumerate() {
-                    if let Some(b) = w.begin {
-                        s.push('<');
-                        s.push_str(&format_lrc_time(b));
-                        s.push('>');
-                    }
-                    s.push_str(&w.text);
-                    if w.space_after && i + 1 < line.words.len() {
-                        s.push(' ');
-                    }
-                }
-                if let Some(end) = line_end(line) {
-                    s.push_str(&format!(" <{}>", format_lrc_time(end)));
-                }
-                if !line.background.is_empty() {
-                    let bg = super::plain::words_to_text(&line.background);
-                    let wrapped = if bg.starts_with('(') && bg.ends_with(')') { bg } else { format!("({bg})") };
-                    s.push(' ');
-                    s.push_str(&wrapped);
-                }
-                out.push(s);
-            } else if let Some(t) = start {
-                out.push(format!("[{}]{}", format_lrc_time(t), line_to_text(line)));
-            } else {
-                out.push(line_to_text(line));
+            s.push_str(&w.text);
+            if w.space_after && i + 1 < line.words.len() {
+                s.push(' ');
             }
         }
+        if let Some(end) = line_end(line) {
+            s.push_str(&format!(" <{}>", format_lrc_time(end)));
+        }
+        if !line.background.is_empty() {
+            let bg = super::plain::words_to_text(&line.background);
+            let wrapped = if bg.starts_with('(') && bg.ends_with(')') { bg } else { format!("({bg})") };
+            s.push(' ');
+            s.push_str(&wrapped);
+        }
+        s
+    } else if let Some(t) = start {
+        format!("[{}]{}", format_lrc_time(t), line_to_text(line))
+    } else {
+        line_to_text(line)
     }
+}
+
+/// Serializes `doc` as standard line-synced LRC, or as enhanced LRC with the words that have times.
+pub fn to_lrc(doc: &LyricsDoc, enhanced: bool) -> String {
+    let lines = doc.sections.iter().flat_map(|s| &s.lines).filter(|l| !is_empty_line(l));
+    let mut out = info_tags(&doc.info);
+    out.extend(lines.map(|line| line_to_lrc(line, enhanced)));
     out.join("\n")
 }

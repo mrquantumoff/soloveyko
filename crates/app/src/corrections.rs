@@ -1,20 +1,27 @@
 //! What a check of the lyrics found, until it is accepted or dismissed.
 
 use std::ops::Range;
-use std::sync::Arc;
 
 use soloveyko_core::lyrics::ops::{EditOp, all_lines, find_line};
-use soloveyko_core::lyrics::plain::{line_to_text, parse_line, split_words};
-use soloveyko_core::lyrics::{Line, LyricsDoc, Word};
+use soloveyko_core::lyrics::plain::{line_to_text, split_words};
+use soloveyko_core::lyrics::{LyricsDoc, Word};
 use soloveyko_core::words::Correction;
 
+use crate::editor::Editor;
+
 pub struct Corrections {
-    /// The lyrics as they were when the check ended.
-    doc: Arc<LyricsDoc>,
     all: Vec<Correction>,
+    /// The lines as they were when the check ended, with the missing ones where they go.
+    order: Vec<Spot>,
     dismissed: Vec<usize>,
     /// The user knows that new words have no times.
     pub told: bool,
+}
+
+enum Spot {
+    Line(String),
+    /// By its correction's number.
+    Missing(usize),
 }
 
 /// The line a correction is about, or for a missing line the one it goes after or before.
@@ -27,33 +34,67 @@ pub fn anchor(edit: &EditOp) -> Option<&str> {
 }
 
 impl Corrections {
-    /// Leaves out what is about lines that changed between `checked` and `doc`, while the check ran.
-    pub fn new(mut all: Vec<Correction>, checked: &LyricsDoc, doc: Arc<LyricsDoc>) -> Self {
-        let unchanged = |id: &str| {
-            let text = |doc: &LyricsDoc| find_line(doc, id).map(line_to_text);
-            text(checked).is_some() && text(checked) == text(&doc)
-        };
-        all.retain(|c| anchor(&c.edit).is_some_and(unchanged));
-        Corrections { doc, all, dismissed: Vec::new(), told: false }
-    }
-
-    /// The ones that still fit `doc`. An accepted one doesn't, until it is undone.
-    pub fn open(&self, doc: &LyricsDoc) -> Vec<(usize, &Correction)> {
-        self.all.iter().enumerate().filter(|(i, c)| !self.dismissed.contains(i) && self.fits(c, doc)).collect()
-    }
-
-    fn fits(&self, correction: &Correction, doc: &LyricsDoc) -> bool {
-        let EditOp::InsertLine { after, text, .. } = &correction.edit else {
-            return anchor(&correction.edit).and_then(|id| find_line(doc, id)).is_some_and(|l| Some(line_to_text(l)) == correction.now);
-        };
+    /// None when the lines they are about all changed between `checked` and `doc`, while the check ran.
+    pub fn new(mut all: Vec<Correction>, checked: &LyricsDoc, doc: &LyricsDoc) -> Option<Self> {
         let lines = all_lines(doc);
-        let Some(at) = anchor(&correction.edit).and_then(|id| lines.iter().position(|l| l.id == id)) else { return false };
-        // Accepting it puts a line there that the checked lyrics didn't have.
-        let text = line_to_text(&parse_line(text));
-        let is_new = |l: &&&Line| find_line(&self.doc, &l.id).is_none();
-        let is_it = |l: &&Line| line_to_text(l) == text;
-        let there = if after.is_some() { lines[at + 1..].iter().take_while(is_new).any(is_it) } else { lines[..at].iter().rev().take_while(is_new).any(is_it) };
-        !there
+        let unchanged = |edit: &EditOp| {
+            let id = anchor(edit)?;
+            let at = lines.iter().position(|l| l.id == id)?;
+            let beside = match edit {
+                EditOp::InsertLine { after: Some(_), .. } => lines.get(at + 1),
+                EditOp::InsertLine { .. } => at.checked_sub(1).map(|i| &lines[i]),
+                _ => None,
+            };
+            // The missing line may have been added by hand.
+            let added = beside.is_some_and(|l| find_line(checked, &l.id).is_none());
+            Some(!added && line_to_text(find_line(checked, id)?) == line_to_text(lines[at]))
+        };
+        all.retain(|c| unchanged(&c.edit) == Some(true));
+        if all.is_empty() {
+            return None;
+        }
+        let missing = |line: &str, behind: bool| {
+            let of_line = |c: &Correction| matches!(&c.edit, EditOp::InsertLine { after, .. } if after.is_some() == behind) && anchor(&c.edit) == Some(line);
+            all.iter().enumerate().filter(|(_, c)| of_line(c)).map(|(i, _)| Spot::Missing(i)).collect::<Vec<_>>()
+        };
+        let mut order = Vec::new();
+        for line in lines {
+            order.extend(missing(&line.id, false));
+            order.push(Spot::Line(line.id.clone()));
+            order.extend(missing(&line.id, true));
+        }
+        Some(Corrections { all, order, dismissed: Vec::new(), told: false })
+    }
+
+    /// The ones that still fit the lyrics, by their number. Undo brings back an accepted one.
+    pub fn open(&self, editor: &Editor) -> Vec<(usize, Correction)> {
+        let open = self.all.iter().enumerate().filter(|(i, _)| !self.dismissed.contains(i) && !editor.accepted().contains_key(i));
+        open.filter_map(|(i, c)| Some((i, Correction { edit: self.fitted(i, c, editor)?, ..c.clone() }))).collect()
+    }
+
+    /// The edit a correction takes now, if it still fits.
+    fn fitted(&self, number: usize, correction: &Correction, editor: &Editor) -> Option<EditOp> {
+        let EditOp::InsertLine { after, text, .. } = &correction.edit else {
+            let line = find_line(editor.doc(), anchor(&correction.edit)?)?;
+            return (Some(line_to_text(line)) == correction.now).then(|| correction.edit.clone());
+        };
+        // The line it goes next to may be gone, and lines that were missing beside it may be there by now.
+        let at = self.place(number)?;
+        let there = |spot: &Spot| {
+            let id = match spot {
+                Spot::Line(id) => id,
+                Spot::Missing(n) => editor.accepted().get(n)?,
+            };
+            find_line(editor.doc(), id).map(|l| l.id.clone())
+        };
+        let above = self.order[..at].iter().rev().find_map(there);
+        let below = self.order[at..].iter().find_map(there);
+        let (after, before) = if above.is_some() && (after.is_some() || below.is_none()) { (above, None) } else { (None, Some(below?)) };
+        Some(EditOp::InsertLine { after, before, text: text.clone() })
+    }
+
+    fn place(&self, missing: usize) -> Option<usize> {
+        self.order.iter().position(|s| matches!(s, Spot::Missing(n) if *n == missing))
     }
 
     pub fn dismiss(&mut self, which: &[usize]) {
@@ -62,14 +103,14 @@ impl Corrections {
 
     /// The edits that make these corrections. Lines come in while the ones they go next to are still there,
     /// and of several after the same line the last goes first.
-    pub fn edits(&self, which: &[usize]) -> Vec<EditOp> {
-        let picked = || which.iter().filter_map(|&i| self.all.get(i)).map(|c| c.edit.clone());
-        let after = |e: &EditOp| matches!(e, EditOp::InsertLine { after: Some(_), .. });
-        let before = |e: &EditOp| matches!(e, EditOp::InsertLine { after: None, .. });
-        let mut edits: Vec<EditOp> = picked().filter(after).collect();
+    pub fn edits(&self, which: &[usize], editor: &Editor) -> Vec<(usize, EditOp)> {
+        let picked: Vec<_> = self.open(editor).into_iter().filter(|(i, _)| which.contains(i)).map(|(i, c)| (i, c.edit)).collect();
+        let (mut missing, rest): (Vec<_>, Vec<_>) = picked.into_iter().partition(|(_, e)| matches!(e, EditOp::InsertLine { .. }));
+        missing.sort_by_key(|(i, _)| self.place(*i));
+        let (mut edits, before): (Vec<_>, Vec<_>) = missing.into_iter().partition(|(_, e)| matches!(e, EditOp::InsertLine { after: Some(_), .. }));
         edits.reverse();
-        edits.extend(picked().filter(before));
-        edits.extend(picked().filter(|e| !after(e) && !before(e)));
+        edits.extend(before);
+        edits.extend(rest);
         edits
     }
 }
@@ -148,7 +189,6 @@ mod tests {
     use soloveyko_core::lyrics::plain::{parse_plain_lyrics, to_plain_text};
 
     use super::*;
-    use crate::editor::Editor;
 
     fn edit(line: &str, now: &str, text: &str) -> Correction {
         Correction { edit: EditOp::EditLine { line_id: line.into(), text: text.into() }, now: Some(now.into()), at: None, gain: 9.0 }
@@ -165,12 +205,16 @@ mod tests {
 
     fn setup(all: Vec<Correction>) -> (Editor, Corrections) {
         let editor = Editor::new(parse_plain_lyrics("one two\nthree four\n\nfive\nfive", "en"));
-        let corrections = Corrections::new(all, editor.doc(), editor.doc().clone());
+        let corrections = Corrections::new(all, editor.doc(), editor.doc()).unwrap();
         (editor, corrections)
     }
 
     fn open(corrections: &Corrections, editor: &Editor) -> Vec<usize> {
-        corrections.open(editor.doc()).into_iter().map(|(i, _)| i).collect()
+        corrections.open(editor).into_iter().map(|(i, _)| i).collect()
+    }
+
+    fn accept(editor: &mut Editor, corrections: &Corrections, which: &[usize]) {
+        editor.correct(&corrections.edits(which, editor));
     }
 
     fn text(editor: &Editor) -> String {
@@ -179,26 +223,27 @@ mod tests {
 
     #[test]
     fn a_correction_disappears_when_its_line_changes_and_comes_back_with_it() {
-        let (mut editor, corrections) = setup(vec![edit("L1", "one two", "one too"), delete("L2", "three four"), insert(Some("L2"), None, "six")]);
-        assert_eq!(open(&corrections, &editor), [0, 1, 2]);
+        let (mut editor, corrections) = setup(vec![edit("L1", "one two", "one too"), delete("L2", "three four")]);
+        assert_eq!(open(&corrections, &editor), [0, 1]);
         editor.edit_line("L1", "won two");
-        assert_eq!(open(&corrections, &editor), [1, 2]);
+        assert_eq!(open(&corrections, &editor), [1]);
         editor.delete_line("L2");
         assert!(open(&corrections, &editor).is_empty());
         editor.undo();
         editor.undo();
-        assert_eq!(open(&corrections, &editor), [0, 1, 2]);
+        assert_eq!(open(&corrections, &editor), [0, 1]);
     }
 
     #[test]
-    fn lines_edited_during_the_check_lose_their_corrections() {
-        let checked = parse_plain_lyrics("one two\nthree four", "en");
+    fn lines_changed_during_the_check_lose_their_corrections() {
+        let checked = parse_plain_lyrics("one two\nthree four\nfive", "en");
         let mut editor = Editor::new(checked.clone());
         editor.edit_line("L1", "won two");
-        let all = vec![insert(None, Some("L1"), "zero"), edit("L2", "three four", "three for")];
-        let corrections = Corrections::new(all, &checked, editor.doc().clone());
-        assert_eq!(open(&corrections, &editor), [0]);
-        assert_eq!(corrections.edits(&[0]), [EditOp::EditLine { line_id: "L2".into(), text: "three for".into() }]);
+        editor.insert_line(Some("L2"));
+        let all = vec![insert(None, Some("L1"), "zero"), insert(Some("L2"), None, "added by hand"), insert(Some("L3"), None, "six"), edit("L2", "three four", "three for")];
+        let corrections = Corrections::new(all[..].to_vec(), &checked, editor.doc()).unwrap();
+        assert_eq!(corrections.edits(&open(&corrections, &editor), &editor).into_iter().map(|(_, e)| e).collect::<Vec<_>>(), [all[2].edit.clone(), all[3].edit.clone()]);
+        assert!(Corrections::new(all[..2].to_vec(), &checked, editor.doc()).is_none());
     }
 
     #[test]
@@ -214,7 +259,7 @@ mod tests {
         ];
         let (mut editor, corrections) = setup(all);
         let everything = open(&corrections, &editor);
-        editor.correct(&corrections.edits(&everything));
+        accept(&mut editor, &corrections, &everything);
         assert_eq!(text(&editor), "Zero/half/one too/a/b (oh)/five/five/end");
         assert!(open(&corrections, &editor).is_empty());
         editor.undo();
@@ -224,15 +269,89 @@ mod tests {
     }
 
     #[test]
+    fn accepting_one_by_one_in_any_order_gives_the_same_as_all_at_once() {
+        let all = || {
+            vec![
+                insert(None, Some("L1"), "zero"),
+                insert(None, Some("L1"), "half"),
+                delete("L1", "one two"),
+                insert(Some("L1"), None, "a"),
+                insert(Some("L1"), None, "b"),
+                delete("L2", "three four"),
+                insert(Some("L2"), None, "c"),
+                delete("L3", "five"),
+                delete("L4", "five"),
+                insert(Some("L4"), None, "end"),
+            ]
+        };
+        let count = all().len();
+        for step in [1, 3, 7, 9] {
+            for first in 0..count {
+                let (mut editor, corrections) = setup(all());
+                for n in 0..count {
+                    accept(&mut editor, &corrections, &[(first + n * step) % count]);
+                }
+                assert_eq!(text(&editor), "zero/half/a/b/c/end", "from {first} by {step}");
+                assert!(open(&corrections, &editor).is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn accepting_one_missing_line_leaves_the_others() {
         let (mut editor, mut corrections) = setup(vec![insert(Some("L3"), None, "five"), insert(Some("L4"), None, "five"), insert(None, Some("L1"), "zero")]);
-        editor.correct(&corrections.edits(&[0]));
+        accept(&mut editor, &corrections, &[0]);
         assert_eq!(open(&corrections, &editor), [1, 2]);
-        editor.correct(&corrections.edits(&[2]));
+        accept(&mut editor, &corrections, &[2]);
         assert_eq!(text(&editor), "zero/one two/three four/five/five/five");
         assert_eq!(open(&corrections, &editor), [1]);
         corrections.dismiss(&[1]);
         assert!(open(&corrections, &editor).is_empty());
+    }
+
+    #[test]
+    fn touching_up_a_corrected_line_keeps_its_suggestion_away_until_it_is_undone() {
+        let touch_ups: [fn(&mut Editor); 5] = [
+            |e| e.edit_line("L5", "Give me your hand"),
+            |e| e.split_line("L5", 2),
+            |e| e.merge_next("L1"),
+            |e| e.delete_line("L5"),
+            |e| e.edit_line("L2", "three four"),
+        ];
+        for touch_up in touch_ups {
+            let (mut editor, corrections) = setup(vec![insert(Some("L1"), None, "give me you hand"), edit("L2", "three four", "three for")]);
+            accept(&mut editor, &corrections, &[0, 1]);
+            assert_eq!(text(&editor), "one two/give me you hand/three for/five/five");
+            touch_up(&mut editor);
+            assert!(open(&corrections, &editor).is_empty(), "{}", text(&editor));
+            editor.undo();
+            assert!(open(&corrections, &editor).is_empty());
+            editor.undo();
+            assert_eq!(open(&corrections, &editor), [0, 1]);
+            editor.redo();
+            assert!(open(&corrections, &editor).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_new_line_never_passes_for_one_that_is_gone() {
+        let (mut editor, corrections) = setup(vec![delete("L4", "five"), insert(Some("L1"), None, "new"), insert(Some("L4"), None, "end")]);
+        accept(&mut editor, &corrections, &[0]);
+        accept(&mut editor, &corrections, &[1]);
+        assert_eq!(open(&corrections, &editor), [2]);
+        accept(&mut editor, &corrections, &[2]);
+        assert_eq!(text(&editor), "one two/new/three four/five/end");
+    }
+
+    #[test]
+    fn another_check_starts_over() {
+        let (mut editor, corrections) = setup(vec![delete("L4", "five")]);
+        accept(&mut editor, &corrections, &[0]);
+        editor.forget_accepted();
+        let corrections = Corrections::new(vec![edit("L1", "one two", "one too")], editor.doc(), editor.doc()).unwrap();
+        assert_eq!(open(&corrections, &editor), [0]);
+        editor.undo();
+        assert_eq!(open(&corrections, &editor), [0]);
     }
 
     #[test]

@@ -64,6 +64,8 @@ pub struct Session {
     pub file: Option<PathBuf>,
     pub sync: Option<Sync>,
     corrections: Option<Corrections>,
+    /// A line is being typed in, and what was typed isn't in the lyrics yet.
+    pub typing: bool,
 }
 
 impl EventEmitter<Notice> for Session {}
@@ -83,7 +85,7 @@ impl Session {
             anyhow::Ok(())
         })
         .detach();
-        Session { editor: Editor::new(new_doc(DEFAULT_LANGUAGE, Vec::new())), player, song: None, stems: Stems::default(), part: Mix::Song, voices: Vec::new(), track: None, file: None, sync: None, corrections: None }
+        Session { editor: Editor::new(new_doc(DEFAULT_LANGUAGE, Vec::new())), player, song: None, stems: Stems::default(), part: Mix::Song, voices: Vec::new(), track: None, file: None, sync: None, corrections: None, typing: false }
     }
 
     pub fn doc(&self) -> &Arc<LyricsDoc> {
@@ -276,19 +278,18 @@ impl Session {
         let write = move |cancel: &Cancel, progress: &mut dyn FnMut(Stage, f32)| backend::write_lyrics(&request, &transcriber, language, cancel, progress);
         self.start_job(Job::Write, "Couldn't write the lyrics", write, cx, move |this, (written, notices), cx| {
             notices.into_iter().for_each(|n| cx.emit(Notice(n)));
-            if !this.plays(&song) || !Arc::ptr_eq(this.doc(), &doc) {
+            if !this.plays(&song) || this.typing || !this.editor.replace_lyrics(written, &doc) {
                 return cx.emit(Notice("The song or its lyrics changed while new ones were written, so the new ones were dropped.".into()));
             }
             this.corrections = None;
-            this.editor.replace_lyrics(written);
         });
     }
 
-    /// Looks for mistakes in the lyrics, which then wait in [`Session::corrections`].
+    /// Looks for mistakes in the lyrics, which then wait in [`Session::corrections`]. Those of an earlier check stay
+    /// until then.
     pub fn start_check(&mut self, transcribers: Vec<String>, language: Option<Language>, aligners: Vec<String>, separator: Option<String>, cx: &mut Context<Self>) {
         let Some(song) = self.song.clone() else { return };
         let checked = self.doc().clone();
-        self.corrections = None;
         let request = Request { audio: song.path.clone(), aligners, separator, stems: self.stems.clone() };
         let check = {
             let doc = checked.clone();
@@ -296,13 +297,17 @@ impl Session {
         };
         self.start_job(Job::Check, "Couldn't check the lyrics", check, cx, move |this, (found, notices), cx| {
             notices.into_iter().for_each(|n| cx.emit(Notice(n)));
+            if !this.plays(&song) {
+                return cx.emit(Notice("The song changed during the check, so its suggestions were dropped.".into()));
+            }
             if found.is_empty() {
+                this.corrections = None;
                 return cx.emit(Notice("The check found nothing to correct.".into()));
             }
-            let corrections = Corrections::new(found, &checked, this.doc().clone());
-            if !this.plays(&song) || corrections.open(this.doc()).is_empty() {
-                return cx.emit(Notice("The song or its lyrics changed during the check, so its suggestions were dropped.".into()));
-            }
+            let Some(corrections) = Corrections::new(found, &checked, this.doc()) else {
+                return cx.emit(Notice("The lyrics changed during the check, so its suggestions were dropped.".into()));
+            };
+            this.editor.forget_accepted();
             this.corrections = Some(corrections);
         });
     }
@@ -312,14 +317,14 @@ impl Session {
     }
 
     /// What a check found and is still to be accepted or dismissed, each with its number.
-    pub fn corrections(&self) -> Vec<(usize, &Correction)> {
-        self.corrections.as_ref().map(|c| c.open(self.doc())).unwrap_or_default()
+    pub fn corrections(&self) -> Vec<(usize, Correction)> {
+        self.corrections.as_ref().map(|c| c.open(&self.editor)).unwrap_or_default()
     }
 
     pub fn accept(&mut self, which: &[usize], cx: &mut Context<Self>) {
         let Some(corrections) = &mut self.corrections else { return };
         let (was_timed, was_all) = word_counts(self.editor.doc());
-        self.editor.correct(&corrections.edits(which));
+        self.editor.correct(&corrections.edits(which, &self.editor));
         let (timed, all) = word_counts(self.editor.doc());
         if timed > 0 && all - timed > was_all - was_timed && !corrections.told {
             corrections.told = true;

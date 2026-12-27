@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use anyhow::{Result, bail};
-use regex::Regex;
+use regex::{Captures, Regex};
 use roxmltree::{Document, Node};
 
 use super::model::{Agent, AgentType, Line, LyricsDoc, Seconds, Section, SongInfo, Timing, Word};
@@ -526,19 +527,33 @@ fn info_xml(info: &SongInfo) -> String {
     out
 }
 
-fn extra_xml(doc: &LyricsDoc) -> String {
+fn extra_xml(doc: &LyricsDoc, metadata: String) -> String {
     static RE_ITUNES_OPEN: OnceLock<Regex> = OnceLock::new();
     let names: Vec<&str> = doc.songwriters.iter().map(String::as_str).filter(|s| !s.trim().is_empty()).collect();
     if names.is_empty() {
-        return doc.extra_metadata.clone();
+        return metadata;
     }
     let sw_inner: String = names.iter().map(|n| format!("<songwriter>{}</songwriter>", escape_text(n))).collect();
     let songwriters = format!("<songwriters>{sw_inner}</songwriters>");
     let re = RE_ITUNES_OPEN.get_or_init(|| Regex::new(r"<iTunesMetadata\b[^>]*[^/]>").unwrap());
-    match re.find(&doc.extra_metadata) {
-        None => format!("{}<iTunesMetadata xmlns=\"{NS_ITUNES}\">{songwriters}</iTunesMetadata>", doc.extra_metadata),
-        Some(m) => format!("{}{}{}", &doc.extra_metadata[..m.end()], songwriters, &doc.extra_metadata[m.end()..]),
+    match re.find(&metadata) {
+        None => format!("{metadata}<iTunesMetadata xmlns=\"{NS_ITUNES}\">{songwriters}</iTunesMetadata>"),
+        Some(m) => format!("{}{}{}", &metadata[..m.end()], songwriters, &metadata[m.end()..]),
     }
+}
+
+/// Points the translations and transliterations in `metadata` at the lines' new `keys`, by their old ones.
+/// Those of lines that are gone go too.
+fn follow_lines(metadata: &str, keys: &HashMap<String, String>) -> String {
+    static RE_TEXT: OnceLock<Regex> = OnceLock::new();
+    let re = RE_TEXT.get_or_init(|| {
+        Regex::new(r#"(?s)(<(?:\w+:)?text\b[^>]*?\sfor\s*=\s*["'])([^"']*)(["'][^>]*?(?:/>|>.*?</(?:\w+:)?text\s*>))"#).unwrap()
+    });
+    re.replace_all(metadata, |c: &Captures<'_>| match keys.get(&c[2]) {
+        Some(key) => format!("{}{key}{}", &c[1], &c[3]),
+        None => String::new(),
+    })
+    .into_owned()
 }
 
 /// Compact single-line output like Apple's files. Never indents inside `<p>`.
@@ -562,6 +577,7 @@ pub fn serialize_ttml(doc: &LyricsDoc) -> String {
     }
 
     let mut n = 0usize;
+    let mut keys = HashMap::new();
     let mut divs = String::new();
     for s in &sections {
         let (begin, end) = extent(&s.lines);
@@ -575,7 +591,9 @@ pub fn serialize_ttml(doc: &LyricsDoc) -> String {
         divs.push('>');
         for l in &s.lines {
             n += 1;
-            divs.push_str(&line_xml(l, &format!("L{n}")));
+            let key = format!("L{n}");
+            divs.push_str(&line_xml(l, &key));
+            keys.entry(escape_attr(&l.id)).or_insert(key);
         }
         divs.push_str("</div>");
     }
@@ -599,6 +617,6 @@ pub fn serialize_ttml(doc: &LyricsDoc) -> String {
     format!(
         "<tt{root}><head><metadata>{}{agents_xml}{}</metadata></head><body{body_attrs}>{divs}</body></tt>",
         info_xml(&doc.info),
-        extra_xml(doc)
+        extra_xml(doc, follow_lines(&doc.extra_metadata, &keys))
     )
 }

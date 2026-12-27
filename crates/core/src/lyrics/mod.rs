@@ -1,6 +1,7 @@
 pub mod lrc;
 pub mod model;
 pub mod ops;
+pub mod patch;
 pub mod plain;
 pub mod punctuation;
 pub mod ttml;
@@ -14,6 +15,8 @@ use regex::Regex;
 pub use model::{
     Agent, AgentType, LOW_CONFIDENCE, Lane, Line, LyricsDoc, LyricsFormat, Seconds, Section, SongInfo, Timing, Word, WordRef,
 };
+
+const BYTE_ORDER_MARK: char = '\u{feff}';
 
 fn re_lrc_sniff() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -44,6 +47,7 @@ pub fn detect_format(text: &str, file_name: Option<&str>) -> LyricsFormat {
 
 /// Picks the parser from the file extension when known, otherwise sniffs the text.
 pub fn parse_lyrics(text: &str, language: &str, file_name: Option<&str>) -> Result<(LyricsDoc, LyricsFormat)> {
+    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
     let format = detect_format(text, file_name);
     let mut doc = match format {
         LyricsFormat::Ttml => ttml::parse_ttml(text)?,

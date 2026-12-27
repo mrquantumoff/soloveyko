@@ -3,12 +3,14 @@
 //! The server only listens on this computer, only answers to a key made up for the run, and never outlives the
 //! app: it runs for one song and is ended as soon as the song is done.
 
+use std::ffi::OsStr;
+use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
@@ -47,16 +49,20 @@ const ARCHIVE: Option<RemoteFile> = Some(archive!("macos-arm64.tar.gz", 17_924_2
 #[cfg(not(any(all(target_os = "linux", target_arch = "x86_64"), all(windows, target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64"))))]
 const ARCHIVE: Option<RemoteFile> = None;
 
-/// The start of the folder's name, whatever the version. No model's id has a dot in it.
+/// The start of the name of every folder of ours. No model's id has a dot in it.
 const FOLDER: &str = "llama.cpp-";
+const PROGRAM: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
+fn folder(name: &str) -> PathBuf {
+    models::models_dir().join(format!("{FOLDER}{name}"))
+}
 
 fn dir() -> PathBuf {
-    models::models_dir().join(concat!("llama.cpp-", release!()))
+    folder(release!())
 }
 
 fn program() -> PathBuf {
-    let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
-    dir().join(name)
+    dir().join(PROGRAM)
 }
 
 pub fn installed() -> bool {
@@ -68,35 +74,133 @@ pub fn missing_bytes() -> u64 {
     if installed() { 0 } else { ARCHIVE.map_or(0, |a| a.size) }
 }
 
+/// The right to change our folders, which only one thread of one process has at a time.
+struct Lock {
+    _file: File,
+    _thread: MutexGuard<'static, ()>,
+}
+
+impl Lock {
+    /// None while somebody else has it.
+    fn take(models: &Path) -> Result<Option<Lock>> {
+        static THREAD: Mutex<()> = Mutex::new(());
+        let thread = match THREAD.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(None),
+        };
+        fs::create_dir_all(models)?;
+        let file = File::create(models.join("llama.cpp.lock"))?;
+        match file.try_lock() {
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            // Not every network drive has locks.
+            Ok(()) | Err(fs::TryLockError::Error(_)) => Ok(Some(Lock { _file: file, _thread: thread })),
+        }
+    }
+}
+
 pub fn install(cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<()> {
     if installed() {
         return Ok(());
     }
     let archive = ARCHIVE.context("llama.cpp, which runs this model, has no version for this kind of computer")?;
-    let folder = models::models_dir();
-    let packed = folder.join(archive.name);
-    models::fetch(&archive, &packed, cancel, progress)?;
-    // Unpacked beside its final place, so a half-unpacked one never looks installed.
-    let fresh = folder.join(format!("{FOLDER}{}.new", std::process::id()));
-    fs::remove_dir_all(&fresh).ok();
-    fs::create_dir_all(&fresh)?;
-    let unpacked = (|| {
-        // Windows has had this tar since 2018, and it reads zip files too.
-        let tar = Command::new("tar").arg("-xf").arg(&packed).arg("-C").arg(&fresh).stdin(Stdio::null()).output().context("couldn't start tar to unpack llama.cpp")?;
-        ensure!(tar.status.success(), "couldn't unpack llama.cpp: {}", String::from_utf8_lossy(&tar.stderr).trim());
-        // The tar files keep everything in a folder, the zip files don't.
-        let inner = fresh.join(concat!("llama-", release!()));
-        let from = if inner.is_dir() { inner } else { fresh.clone() };
-        for old in fs::read_dir(&folder)?.flatten().filter(|d| d.file_name().to_string_lossy().starts_with(FOLDER) && d.path() != fresh) {
-            fs::remove_dir_all(old.path()).ok();
+    let _lock = loop {
+        ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
+        match Lock::take(&models::models_dir())? {
+            Some(lock) => break lock,
+            None => thread::sleep(Duration::from_millis(100)),
         }
-        fs::rename(&from, dir()).or_else(|e| if installed() { Ok(()) } else { Err(e) }).context("couldn't put llama.cpp in place")?;
-        ensure!(installed(), "llama.cpp's download has no server in it");
-        Ok(())
-    })();
-    fs::remove_dir_all(&fresh).ok();
-    fs::remove_file(&packed).ok();
-    unpacked
+    };
+    // Whoever had the lock may have installed it.
+    if installed() {
+        return Ok(());
+    }
+    // Everything happens beside the final place, so a half-unpacked one never looks installed.
+    let work = folder("new");
+    fs::remove_dir_all(&work).ok();
+    let done = put_in_place(&archive, &work, cancel, progress);
+    fs::remove_dir_all(&work).ok();
+    done?;
+    remove_all_but(Some(&dir()));
+    Ok(())
+}
+
+fn put_in_place(archive: &RemoteFile, work: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<()> {
+    models::fetch(archive, &work.join(archive.name), cancel, progress)?;
+    let unpacked = work.join("unpacked");
+    fs::create_dir(&unpacked)?;
+    // Windows has had this tar since 2018, and it reads zip files too. It garbles letters of other languages in its
+    // arguments, so it gets no path that could have any.
+    let tar = quiet("tar").arg("-xf").arg(Path::new("..").join(archive.name)).current_dir(&unpacked).stdin(Stdio::null()).output().context("couldn't start tar to unpack llama.cpp")?;
+    ensure!(tar.status.success(), "couldn't unpack llama.cpp: {}", String::from_utf8_lossy(&tar.stderr).trim());
+    // The tar files keep everything in a folder, the zip files don't.
+    let inner = unpacked.join(concat!("llama-", release!()));
+    let from = if inner.is_dir() { inner } else { unpacked };
+    ensure!(from.join(PROGRAM).is_file(), "llama.cpp's download has no server in it");
+    fs::remove_dir_all(dir()).ok();
+    let started = Instant::now();
+    // Windows can't move a folder while a virus scanner reads the new files in it.
+    while let Err(e) = fs::rename(&from, dir()) {
+        ensure!(started.elapsed() < Duration::from_secs(5), "couldn't put llama.cpp in place: {e}");
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// Removes llama.cpp, unless somebody is installing it right now or it is still `needed`.
+pub fn remove_unless(needed: impl FnOnce() -> bool) -> Result<()> {
+    if let Some(_lock) = Lock::take(&models::models_dir())?
+        && !needed()
+    {
+        remove_all_but(None);
+    }
+    Ok(())
+}
+
+fn remove_all_but(kept: Option<&Path>) {
+    let away = folder("old");
+    fs::remove_dir_all(&away).ok();
+    for old in fs::read_dir(models::models_dir()).into_iter().flatten().flatten() {
+        if old.file_name().to_string_lossy().starts_with(FOLDER) && Some(old.path().as_path()) != kept {
+            // One that is running can't be moved on Windows. Deleting it there would leave half of it behind, which
+            // still looks installed.
+            fs::rename(old.path(), &away).and_then(|()| fs::remove_dir_all(&away)).ok();
+        }
+    }
+}
+
+/// Runs `program` without the console window that Windows would open for it.
+fn quiet(program: impl AsRef<OsStr>) -> Command {
+    #[cfg_attr(not(windows), expect(unused_mut))]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// Hides the settings of a llama.cpp the user runs themselves, which would change ours. It also moves an old
+/// settings file it finds to a new place.
+fn unsettled(command: &mut Command) -> &mut Command {
+    for (name, _) in std::env::vars_os().filter(|(n, _)| ["LLAMA_", "MTMD_"].iter().any(|own| n.to_string_lossy().starts_with(own))) {
+        command.env_remove(name);
+    }
+    // No such folder exists.
+    command.env(if cfg!(windows) { "APPDATA" } else { "XDG_CONFIG_HOME" }, dir().join("settings"))
+}
+
+/// Whether llama.cpp finds a GPU it can use. Without one it runs on the CPU and says nothing.
+pub fn finds_gpu() -> bool {
+    let listed = unsettled(quiet(program()).arg("--list-devices")).stdin(Stdio::null()).output();
+    listed.is_ok_and(|o| has_device(&String::from_utf8_lossy(&o.stdout)))
+}
+
+/// A line like "  Vulkan0: NVIDIA GeForce RTX 5080 (16303 MiB, 10371 MiB free)" for each device, or "  (none)".
+fn has_device(listed: &str) -> bool {
+    listed.lines().any(|l| l.starts_with("  ") && l.contains(": "))
 }
 
 /// A running server with one model loaded.
@@ -124,23 +228,13 @@ impl Process {
     fn start(args: &[String], key: &str) -> Result<Process> {
         #[cfg(unix)]
         let mut command = {
-            let mut c = Command::new("/bin/sh");
+            let mut c = quiet("/bin/sh");
             c.arg("-c").arg(GUARD).arg(program());
             c
         };
         #[cfg(windows)]
-        let mut command = {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let mut c = Command::new(program());
-            c.creation_flags(CREATE_NO_WINDOW);
-            c
-        };
-        // Settings of a llama.cpp the user runs themselves would change ours.
-        for (name, _) in std::env::vars_os().filter(|(n, _)| n.to_string_lossy().starts_with("LLAMA_")) {
-            command.env_remove(name);
-        }
-        let mut child = command.args(args).env("LLAMA_API_KEY", key).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().context("couldn't start llama.cpp")?;
+        let mut command = quiet(program());
+        let mut child = unsettled(&mut command).args(args).env("LLAMA_API_KEY", key).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().context("couldn't start llama.cpp")?;
         #[cfg(windows)]
         let job = job::Job::holding(&child).inspect_err(|_| {
             child.kill().ok();
@@ -209,9 +303,12 @@ impl Server {
         let mut args = vec!["-m".into(), text(model), "--mmproj".into(), text(audio)];
         let port_text = port.to_string();
         args.extend(["--host", "127.0.0.1", "--port", &port_text, "--offline", "--no-ui", "-np", "1", "-c", "4096", "--reasoning", "off"].map(String::from));
-        if device == Device::Cpu {
-            args.extend(["-dev", "none", "-ngl", "0", "--no-mmproj-offload"].map(String::from));
-        }
+        // Settings for the whole computer can't be hidden from it, so the ones that would stop it are set again.
+        args.extend(["--api-prefix", "", "--ssl-key-file", "", "--chat-template", ""].map(String::from));
+        args.extend(match device {
+            Device::Gpu => ["-ngl", "auto", "--mmproj-offload"].map(String::from).to_vec(),
+            Device::Cpu => ["-ngl", "0", "--no-mmproj-offload", "-dev", "none"].map(String::from).to_vec(),
+        });
         let key = key();
         let process = Arc::new(Process::start(&args, &key)?);
         let agent = ureq::Agent::config_builder().http_status_as_error(false).proxy(None).build().into();
@@ -372,6 +469,28 @@ mod tests {
         assert_eq!(&file[..4], b"RIFF");
         assert_eq!(u32::from_le_bytes(file[4..8].try_into().unwrap()), 42);
         assert_eq!(&file[44..], [0, 0, 255, 127, 1, 128]);
+    }
+
+    #[test]
+    fn a_computer_without_a_gpu_is_noticed() {
+        assert!(has_device("Available devices:\r\n  Vulkan0: NVIDIA GeForce RTX 5080 (16303 MiB, 10371 MiB free)\r\n"));
+        assert!(!has_device("Available devices:\n  (none)\n"));
+        assert!(!has_device(""));
+    }
+
+    #[test]
+    fn only_one_at_a_time_changes_the_folders() {
+        let dir = std::env::temp_dir().join(format!("soloveyko-lock-{}", std::process::id()));
+        let first = Lock::take(&dir).unwrap();
+        assert!(first.is_some());
+        thread::scope(|s| s.spawn(|| assert!(Lock::take(&dir).unwrap().is_none())).join().unwrap());
+        drop(first);
+        // A process another test starts at this moment holds the file open for an instant.
+        assert!((0..200).any(|_| {
+            thread::sleep(Duration::from_millis(10));
+            Lock::take(&dir).unwrap().is_some()
+        }));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]

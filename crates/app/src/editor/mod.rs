@@ -5,7 +5,7 @@ mod give_way;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use soloveyko_core::aligner::WordTime;
@@ -28,10 +28,14 @@ pub const MAX_AUTO_END: Seconds = 3.0;
 /// Alignment confidence per word. Editor-only; never written to TTML.
 pub type Confidence = HashMap<WordRef, f32>;
 
+/// The corrections that were made, by their number, and the line each one changed, added or removed.
+pub type Accepted = HashMap<usize, String>;
+
 #[derive(Clone)]
 struct Snapshot {
     doc: Arc<LyricsDoc>,
     confidence: Arc<Confidence>,
+    accepted: Arc<Accepted>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -83,20 +87,24 @@ pub struct Editor {
     /// The gesture that made the latest history entry.
     gesture: Option<Gesture>,
     tap: Option<Tap>,
+    /// Every line id so far, so that a new line never passes for one that is gone.
+    ids: HashSet<String>,
 }
 
 impl Editor {
     pub fn new(mut doc: LyricsDoc) -> Self {
         settle(&mut doc);
+        let ids = all_lines(&doc).into_iter().map(|l| l.id.clone()).collect();
         let doc = Arc::new(doc);
         Editor {
-            now: Snapshot { doc: doc.clone(), confidence: Arc::default() },
+            now: Snapshot { doc: doc.clone(), confidence: Arc::default(), accepted: Arc::default() },
             saved: doc,
             selection: Selection::default(),
             past: Vec::new(),
             future: Vec::new(),
             gesture: None,
             tap: None,
+            ids,
         }
     }
 
@@ -118,6 +126,23 @@ impl Editor {
 
     pub fn can_redo(&self) -> bool {
         !self.future.is_empty()
+    }
+
+    pub fn accepted(&self) -> &Accepted {
+        &self.now.accepted
+    }
+
+    /// Another check numbers its corrections anew.
+    pub fn forget_accepted(&mut self) {
+        for snapshot in self.past.iter_mut().chain(&mut self.future).chain([&mut self.now]) {
+            snapshot.accepted = Arc::default();
+        }
+    }
+
+    fn new_id(&mut self) -> String {
+        let id = fresh_line_id(&self.now.doc, Some(&self.ids));
+        self.ids.insert(id.clone());
+        id
     }
 
     pub fn is_low_confidence(&self, word: &WordRef) -> bool {
@@ -201,7 +226,8 @@ impl Editor {
         snap_all(&mut doc);
         sync_line_times(&mut doc);
         doc.timing = doc_timing(&doc);
-        let before = std::mem::replace(&mut self.now, Snapshot { doc: Arc::new(doc), confidence: Arc::new(confidence) });
+        let after = Snapshot { doc: Arc::new(doc), confidence: Arc::new(confidence), accepted: self.now.accepted.clone() };
+        let before = std::mem::replace(&mut self.now, after);
         if !folds {
             if self.past.len() == HISTORY_LIMIT {
                 self.past.remove(0);
@@ -404,33 +430,32 @@ impl Editor {
         });
     }
 
-    /// Makes `edits` in one step. Nothing changes when one of them has no line any more.
-    pub fn correct(&mut self, edits: &[EditOp]) {
-        self.edit(None, |doc, confidence| {
-            let before = doc.clone();
-            if apply_edits(doc, edits).is_err() {
-                return false;
-            }
-            for edit in edits {
-                let (EditOp::EditLine { line_id, .. } | EditOp::DeleteLine { line_id }) = edit else { continue };
-                let Some(old) = find_line(&before, line_id) else { continue };
-                let known = LaneConfidence::take(confidence, old);
-                if let Some(mut line) = find_line(doc, line_id).cloned() {
-                    let main = retokenize(&old.words, &mut line.words, &known.main);
-                    let bg = retokenize(&old.background, &mut line.background, &known.bg);
-                    LaneConfidence { main, bg }.put(confidence, line_id);
-                }
-            }
-            true
+    /// Makes corrections in one step. Nothing changes when one of them has no line any more.
+    pub fn correct(&mut self, corrections: &[(usize, EditOp)]) {
+        let mut made = Accepted::clone(&self.now.accepted);
+        let ids: Vec<String> = corrections.iter().map(|_| self.new_id()).collect();
+        let corrected = self.edit(None, |doc, confidence| {
+            !corrections.is_empty() && corrections.iter().zip(ids).all(|((number, edit), id)| correct(doc, confidence, edit, id).map(|line| made.insert(*number, line)).is_some())
         });
+        if corrected {
+            self.now.accepted = Arc::new(made);
+        }
     }
 
-    /// Takes over the lines of `written` and the language they are in. What is known about the song stays.
-    pub fn replace_lyrics(&mut self, written: LyricsDoc) {
+    /// Takes over the lines of `written` and the language they are in, unless the lines aren't those of `old` any
+    /// more. What is known about the song stays.
+    pub fn replace_lyrics(&mut self, mut written: LyricsDoc, old: &LyricsDoc) -> bool {
+        if self.doc().sections != old.sections {
+            return false;
+        }
         self.selection = Selection::default();
         self.tap = None;
+        all_lines_mut(&mut written).into_iter().for_each(|line| line.id = self.new_id());
         self.edit(None, |doc, confidence| {
-            (doc.sections, doc.language) = (written.sections, written.language);
+            doc.sections = written.sections;
+            if doc.language == old.language {
+                doc.language = written.language;
+            }
             if doc.agents.is_empty() {
                 doc.agents = written.agents;
             }
@@ -438,14 +463,14 @@ impl Editor {
             all_lines_mut(doc).into_iter().for_each(|line| line.agent = singer.clone());
             confidence.clear();
             true
-        });
+        })
     }
 
     /// Splits a line before its main word `at`, taking later backing vocals along.
     pub fn split_line(&mut self, line_id: &str, at: usize) {
+        let id = self.new_id();
         self.edit(None, |doc, confidence| {
             let Some((section, index)) = locate_line(doc, line_id) else { return false };
-            let id = fresh_line_id(doc, None);
             let line = &mut doc.sections[section].lines[index];
             if at == 0 || at >= line.words.len() {
                 return false;
@@ -498,7 +523,7 @@ impl Editor {
 
     /// Adds an empty line and selects it. Returns its id.
     pub fn insert_line(&mut self, after: Option<&str>) -> String {
-        let id = fresh_line_id(self.doc(), None);
+        let id = self.new_id();
         self.edit(None, |doc, _| {
             let at = after.and_then(|id| locate_line(doc, id));
             if doc.sections.is_empty() {
@@ -713,6 +738,29 @@ impl LaneConfidence {
             }
         }
     }
+}
+
+/// Makes one correction, and returns the line it is about. A line it adds gets the id `new`.
+fn correct(doc: &mut LyricsDoc, confidence: &mut Confidence, edit: &EditOp, new: String) -> Option<String> {
+    let old = match edit {
+        EditOp::EditLine { line_id, .. } | EditOp::DeleteLine { line_id } => Some(find_line(doc, line_id)?.clone()),
+        _ => None,
+    };
+    apply_edits(doc, std::slice::from_ref(edit)).ok()?;
+    if let Some(old) = old {
+        let known = LaneConfidence::take(confidence, &old);
+        if let Some(line) = find_line_mut(doc, &old.id) {
+            let main = retokenize(&old.words, &mut line.words, &known.main);
+            let bg = retokenize(&old.background, &mut line.background, &known.bg);
+            LaneConfidence { main, bg }.put(confidence, &old.id);
+        }
+        return Some(old.id);
+    }
+    let EditOp::InsertLine { after, before, .. } = edit else { return None };
+    let (section, beside) = locate_line(doc, after.as_ref().or(before.as_ref())?)?;
+    let added = if after.is_some() { beside + 1 } else { beside.checked_sub(1)? };
+    doc.sections[section].lines[added].id = new.clone();
+    Some(new)
 }
 
 /// Takes a line out, and its section when that leaves it empty.

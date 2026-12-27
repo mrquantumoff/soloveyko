@@ -18,6 +18,10 @@ pub struct Entry {
     pub fit: Fit,
     pub fit_reason: String,
     pub installed: bool,
+    /// Bytes still to download.
+    pub missing: u64,
+    /// Why a model that is partly here can't run yet.
+    pub incomplete: Option<String>,
 }
 
 pub struct Download {
@@ -36,7 +40,11 @@ pub struct Models {
 impl EventEmitter<Notice> for Models {}
 
 fn entries(system: &SystemInfo) -> Vec<Entry> {
-    system::fits(system).into_iter().map(|(model, fit, fit_reason)| Entry { model, fit, fit_reason, installed: model.installed() }).collect()
+    let entry = |(model, fit, fit_reason): (&'static Model, _, _)| {
+        let (why, missing) = (model.missing(), model.missing_bytes());
+        Entry { model, fit, fit_reason, installed: why.is_none(), missing, incomplete: why.filter(|_| missing < model.download_bytes()) }
+    };
+    system::fits(system).into_iter().map(entry).collect()
 }
 
 /// The chosen model of a role if the catalogue still has it, else the one that suits this machine.
@@ -205,7 +213,7 @@ impl Models {
             return;
         }
         let cancel = Cancel::default();
-        self.downloads.insert(model.id, Download { downloaded: 0, total: model.download_bytes(), cancel: cancel.clone() });
+        self.downloads.insert(model.id, Download { downloaded: 0, total: model.missing_bytes(), cancel: cancel.clone() });
         cx.notify();
         let (sender, mut progress) = backend::progress();
         let job = blocking({
@@ -272,7 +280,7 @@ mod tests {
     use super::*;
 
     fn entry(id: &str, fit: Fit, installed: bool) -> Entry {
-        Entry { model: models::get(id).unwrap(), fit, fit_reason: String::new(), installed }
+        Entry { model: models::get(id).unwrap(), fit, fit_reason: String::new(), installed, missing: 0, incomplete: None }
     }
 
     #[test]

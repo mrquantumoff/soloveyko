@@ -118,7 +118,8 @@ pub fn fresh_line_id(doc: &LyricsDoc, extra_taken: Option<&HashSet<String>>) -> 
         taken.extend(extra.iter().cloned());
     }
     let mut n = taken.len() + 1;
-    while taken.contains(&format!("L{n}")) {
+    // A deleted line's translation still goes by its id.
+    while taken.contains(&format!("L{n}")) || doc.extra_metadata.contains(&format!("\"L{n}\"")) {
         n += 1;
     }
     format!("L{n}")
@@ -476,6 +477,16 @@ fn shift(t: Option<Seconds>, delta: Seconds) -> Option<Seconds> {
     t.map(|v| clamp_time(v + delta))
 }
 
+pub(super) fn shift_line(line: &mut Line, delta: Seconds) {
+    line.begin = shift(line.begin, delta);
+    line.end = shift(line.end, delta);
+    line.given_begin = shift(line.given_begin, delta);
+    for w in line.words.iter_mut().chain(&mut line.background) {
+        w.begin = shift(w.begin, delta);
+        w.end = shift(w.end, delta);
+    }
+}
+
 fn retokenize(old: &[Word], mut fresh: Vec<Word>) -> Vec<Word> {
     let old_texts: Vec<&str> = old.iter().map(|w| w.text.as_str()).collect();
     let new_texts: Vec<&str> = fresh.iter().map(|w| w.text.as_str()).collect();
@@ -491,6 +502,8 @@ fn retokenize(old: &[Word], mut fresh: Vec<Word>) -> Vec<Word> {
 
 pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
     let mut applied = 0usize;
+    // A new line never takes the id of a deleted one.
+    let ids: HashSet<String> = all_lines(doc).iter().map(|l| l.id.clone()).collect();
     for op in ops {
         match op {
             EditOp::SetLanguage { language } => {
@@ -523,6 +536,8 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
                     bail!("line {line_id} not found");
                 };
                 let parsed = parse_line(text);
+                // The line is still sung then, whatever its words say now.
+                (line.begin, line.end) = (line_begin(line), line_end(line));
                 line.words = retokenize(&line.words, parsed.words);
                 line.background = retokenize(&line.background, parsed.background);
                 applied += 1;
@@ -550,13 +565,7 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
                     if line_ids.as_ref().is_some_and(|ids| !ids.iter().any(|id| id == &line.id)) {
                         continue;
                     }
-                    line.begin = shift(line.begin, *delta);
-                    line.end = shift(line.end, *delta);
-                    line.given_begin = shift(line.given_begin, *delta);
-                    for w in line.words.iter_mut().chain(&mut line.background) {
-                        w.begin = shift(w.begin, *delta);
-                        w.end = shift(w.end, *delta);
-                    }
+                    shift_line(line, *delta);
                 }
                 applied += 1;
             }
@@ -585,7 +594,7 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
                 let Some((sec_idx, line_idx)) = locate_line(doc, line_id) else {
                     bail!("line {line_id} not found");
                 };
-                let new_id = fresh_line_id(doc, None);
+                let new_id = fresh_line_id(doc, Some(&ids));
                 let lines = &mut doc.sections[sec_idx].lines;
                 let line = &mut lines[line_idx];
                 if *at == 0 || *at >= line.words.len() {
@@ -652,7 +661,7 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
                 applied += 1;
             }
             EditOp::InsertLine { after, before, text } => {
-                let id = fresh_line_id(doc, None);
+                let id = fresh_line_id(doc, Some(&ids));
                 let next_to = after.as_deref().or(before.as_deref());
                 let loc = next_to.and_then(|l| locate_line(doc, l));
                 if let (Some(line), None) = (next_to, loc) {

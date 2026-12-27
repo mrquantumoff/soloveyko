@@ -362,19 +362,44 @@ impl Model {
     /// Installed means every file is present with its final size (checksums are verified at download time), and
     /// for transcribers also the program that runs them.
     pub fn installed(&self) -> bool {
-        self.files.iter().all(|f| fs::metadata(self.dir().join(f.name)).is_ok_and(|m| m.len() == f.size)) && (self.role != Role::Transcriber || llama::installed())
+        self.missing().is_none()
     }
 
+    /// Why this model can't run yet.
+    pub fn missing(&self) -> Option<String> {
+        if self.missing_files().next().is_some() {
+            Some(format!("{} is not downloaded yet", self.name))
+        } else if self.role == Role::Transcriber && !llama::installed() {
+            Some(format!("llama.cpp, the program that runs {}, is not downloaded yet", self.name))
+        } else {
+            None
+        }
+    }
+
+    fn missing_files(&self) -> impl Iterator<Item = &'static RemoteFile> {
+        let dir = self.dir();
+        self.files.iter().filter(move |f| !fs::metadata(dir.join(f.name)).is_ok_and(|m| m.len() == f.size))
+    }
+
+    fn missing_program(&self) -> u64 {
+        if self.role == Role::Transcriber { llama::missing_bytes() } else { 0 }
+    }
+
+    /// What [`Model::download`] still has to fetch. A file that has only partly arrived counts as a whole.
+    pub fn missing_bytes(&self) -> u64 {
+        self.missing_program() + self.missing_files().map(|f| f.size).sum::<u64>()
+    }
+
+    /// Fetches what is missing. `progress` gets the bytes done and [`Model::missing_bytes`] as it was at the start.
     pub fn download(&self, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
-        let program = if self.role == Role::Transcriber { llama::missing_bytes() } else { 0 };
-        let total = self.download_bytes() + program;
-        let mut done = 0;
+        let files: Vec<_> = self.missing_files().collect();
+        let mut done = self.missing_program();
+        let total = done + files.iter().map(|f| f.size).sum::<u64>();
         if self.role == Role::Transcriber {
             // First, since it tells right away when this computer can't run the model.
             llama::install(cancel, &mut |n| progress(n, total))?;
-            done += program;
         }
-        for f in self.files {
+        for f in files {
             let path = self.dir().join(f.name);
             // Stalls and dropped connections are common on multi-GB files; each retry resumes from the .part file.
             let mut attempt = 0;
@@ -392,6 +417,10 @@ impl Model {
             }
             done += f.size;
         }
+        if self.role == Role::Transcriber {
+            // Deleting another transcriber before this one's files began to arrive takes llama.cpp along.
+            llama::install(cancel, &mut |_| {})?;
+        }
         progress(total, total);
         Ok(())
     }
@@ -400,7 +429,16 @@ impl Model {
         if self.dir().exists() {
             fs::remove_dir_all(self.dir())?;
         }
+        if self.role == Role::Transcriber {
+            llama::remove_unless(|| all().iter().any(|m| m.role == Role::Transcriber && m.begun()))?;
+        }
         Ok(())
+    }
+
+    /// Whether any file of it has arrived, or some of one.
+    fn begun(&self) -> bool {
+        let dir = self.dir();
+        self.files.iter().any(|f| dir.join(f.name).exists() || with_suffix(&dir.join(f.name), ".part").exists())
     }
 }
 

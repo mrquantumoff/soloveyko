@@ -82,9 +82,10 @@ impl WriteLyrics {
         let model = entry.model;
         let models = self.models.clone();
         let progress = self.models.read(cx).downloads.get(model.id).map(|d| (d.downloaded, d.total));
-        let why = match language {
-            Some(language) => format!("A model that writes down {} is needed. It runs on this computer.", language.name),
-            None => "A model that writes down songs is needed. It runs on this computer.".into(),
+        let why = match (&entry.incomplete, language) {
+            (Some(why), _) => format!("{why}."),
+            (None, Some(language)) => format!("A model that writes down {} is needed. It runs on this computer.", language.name),
+            (None, None) => "A model that writes down songs is needed. It runs on this computer.".into(),
         };
         div()
             .flex()
@@ -123,8 +124,8 @@ impl WriteLyrics {
                 Button::new("write-download")
                     .primary()
                     .icon(IconName::Download)
-                    .label(format!("Download ({})", bytes(model.download_bytes())))
-                    .accessibility_label(format!("Download {}, {}", model.name, bytes(model.download_bytes())))
+                    .label(format!("Download ({})", bytes(entry.missing)))
+                    .accessibility_label(format!("Download {}, {}", model.name, bytes(entry.missing)))
                     .on_click(move |_, _, cx| models.update(cx, |models, cx| models.download(model, cx)))
             })
     }

@@ -172,6 +172,31 @@ fn cli_inspect_edit_convert_and_dry_run_batch() {
 }
 
 #[test]
+fn cli_edit_keeps_what_it_was_not_asked_to_change() {
+    let dir = temp_dir("patch");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let run = |args: &[&str]| {
+        let out = Command::new(bin()).arg("edit").args(args).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    fs::write(dir.join("song"), "[Verse 1: Ada]\r\none\r\n\r\n[Solo]\r\ntwo").unwrap();
+    assert_eq!(run(&[&path("song"), "--set-line", "L2=too"]), (true, String::new()));
+    assert_eq!(fs::read_to_string(dir.join("song")).unwrap(), "[Verse 1: Ada]\r\none\r\n\r\n[Solo]\r\ntoo");
+
+    // A word that gets the last missing time makes a word-timed file.
+    fs::write(dir.join("song.ttml"), r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p><span begin="1" end="2">one</span> <span>two</span></p></div></body></tt>"#).unwrap();
+    fs::write(dir.join("patch.json"), r#"[{"op":"set_word_time","lineId":"L1","lane":"main","index":1,"begin":2,"end":3}]"#).unwrap();
+    assert!(run(&[&path("song.ttml"), "--patch", &path("patch.json"), "-o", &path("song.lrc")]).0);
+    assert_eq!(fs::read_to_string(dir.join("song.lrc")).unwrap(), "[00:01.00]<00:01.00>one <00:02.00>two <00:03.00>");
+
+    fs::write(dir.join("part.json"), r#"[{"op":"set_song_part","section":0,"songPart":"Chorus"}]"#).unwrap();
+    let (done, notice) = run(&[&path("song"), "--patch", &path("part.json")]);
+    assert!(done && notice.contains("written anew"), "{notice}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn mcp_stdio_lifecycle_tools_resources_prompts_and_errors() {
     let dir = temp_dir("mcp");
     let lyrics_path = dir.join("song.txt");
@@ -419,7 +444,10 @@ fn cli_write_and_check_explain_what_is_missing() {
     assert!(run(&["write", "--lang", "tr"]).contains("models download qwen3-asr"));
     assert!(run(&["write", "--lang", "klingon"]).contains("Turkish (tr)"));
     assert!(run(&["check"]).contains("no lyrics"));
+    fs::write(dir.join("a song.txt"), "hello world").unwrap();
+    assert!(run(&["check"]).contains("a song.txt"), "a guess isn't taken");
     fs::write(dir.join("song.txt"), "hello world").unwrap();
+    assert!(run(&["check", "--apply", "-o", "song.lrc"]).contains("\"hello world\" has no time"));
     assert!(run(&["check"]).contains("models download"));
     assert!(run(&["check", "--transcriber", "cohere-transcribe,mdx-voc-ft"]).contains("cohere-transcribe"));
 

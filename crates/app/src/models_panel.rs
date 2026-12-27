@@ -4,10 +4,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::Radio;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, FontWeight, SharedString, Window, div, px};
+use gpui_kit::{App, Context, Entity, FontWeight, ScrollHandle, SharedString, Window, div, px};
 use soloveyko_core::models::{Model, Role};
 use soloveyko_core::system::{Fit, SystemInfo};
 
@@ -18,16 +19,25 @@ use crate::theme::palette;
 use crate::ui::{badge, progress_bar};
 use crate::workspace::confirm;
 
+const SECTIONS: [(&str, Role); 3] = [("Aligners", Role::Aligner), ("Vocal separators", Role::Separator), ("Transcribers", Role::Transcriber)];
+
 pub struct ModelsPanel {
     models: Entity<Models>,
+    scroll: ScrollHandle,
 }
 
 impl ModelsPanel {
-    pub fn open(models: Entity<Models>, window: &mut Window, cx: &mut App) {
+    /// Opens at the models of `role`, or at the top.
+    pub fn open(models: Entity<Models>, role: Option<Role>, window: &mut Window, cx: &mut App) {
         models.update(cx, |models, cx| models.refresh(cx));
         let panel = cx.new(|cx| {
             cx.observe(&models, |_, _, cx| cx.notify()).detach();
-            ModelsPanel { models }
+            let scroll = ScrollHandle::new();
+            if let Some(section) = SECTIONS.iter().position(|(_, r)| Some(*r) == role) {
+                // After the hardware and the button that adds a model.
+                scroll.scroll_to_top_of_item(2 + section);
+            }
+            ModelsPanel { models, scroll }
         });
         window.open_sheet(cx, move |sheet, _, _| sheet.title("Models").size(px(470.0)).child(panel.clone()));
     }
@@ -122,7 +132,8 @@ impl ModelsPanel {
                 cancelling.read(cx).cancel_download(m.id);
             }))
         } else {
-            let button = Button::new(id("download")).primary().icon(IconName::Download).label("Download");
+            let label = if entry.incomplete.is_some() { format!("Download {}", bytes(entry.missing)) } else { "Download".into() };
+            let button = Button::new(id("download")).primary().icon(IconName::Download).label(label);
             (!entry.installed).then(|| {
                 button.accessibility_label(format!("Download {}", m.name)).on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -132,7 +143,7 @@ impl ModelsPanel {
         };
         // A model the user added leaves the list with its files, so it can go before it is downloaded too.
         let added = m.source.is_some();
-        let delete = (download.is_none() && (entry.installed || added)).then(|| {
+        let delete = (download.is_none() && (entry.installed || entry.incomplete.is_some() || added)).then(|| {
             Button::new(id("delete"))
                 .ghost()
                 .icon(IconName::Trash)
@@ -178,6 +189,7 @@ impl ModelsPanel {
                             .when(entry.installed, |d| d.child(badge("Installed", p.muted, p.active))),
                     )
                     .child(div().text_color(p.muted).child(m.description))
+                    .children(entry.incomplete.as_ref().map(|why| div().text_color(p.warn).child(format!("{why}."))))
                     .child(div().flex().flex_wrap().gap_x(px(16.0)).gap_y(px(4.0)).text_size(px(12.0)).children(
                         specs.map(|(name, value)| div().max_w_full().flex().gap(px(4.0)).child(div().flex_none().text_color(p.faint).child(name)).child(div().min_w_0().child(value))),
                     ))
@@ -202,7 +214,7 @@ impl ModelsPanel {
 fn asking_several(role: Role) -> Option<&'static str> {
     match role {
         Role::Aligner => Some(
-            "Asking three puts more words within 0.1 s of where they are sung (89.0% against 85.9% for the best one alone); two don't time \
+            "Asking three puts more words within 0.1 s of where they are sung (89.0% against 86.8% for the best one alone); two don't time \
              words better, but flag most of the badly placed ones.",
         ),
         Role::Transcriber => Some(
@@ -261,8 +273,14 @@ fn hardware(system: &SystemInfo, cx: &App) -> impl IntoElement {
 impl Render for ModelsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let system = self.models.read(cx).system;
-        v_flex()
+        // The sheet scrolls by itself, but can't be told where to.
+        let content = v_flex()
+            .id("models")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .gap(px(20.0))
+            .px(px(16.0))
             .pb(px(16.0))
             .text_size(px(13.0))
             .map(|d| match system {
@@ -279,8 +297,7 @@ impl Render for ModelsPanel {
                         .on_click(cx.listener(|this, _, window, cx| add_model::open(this.models.clone(), window, cx))),
                 ),
             )
-            .child(self.section("Aligners", Role::Aligner, cx))
-            .child(self.section("Vocal separators", Role::Separator, cx))
-            .child(self.section("Transcribers", Role::Transcriber, cx))
+            .children(SECTIONS.map(|(title, role)| self.section(title, role, cx)));
+        div().absolute().inset_0().child(content).child(Scrollbar::vertical(&self.scroll))
     }
 }

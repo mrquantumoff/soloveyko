@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use soloveyko_core::batch::{
     self, BatchEvent, BatchJob, BatchOptions, DEFAULT_MAX_DEPTH, RealignOptions, SongInfoPatch, SyncOptions,
-    SyncOutputFormat, SyncSource, atomic_write_text, base_name, discover_pairs, find_adjacent_lyrics, output_path,
+    SyncOutputFormat, SyncSource, atomic_write_text, base_name, discover_pairs, output_path,
     resolve_models_with,
 };
 use soloveyko_core::lyrics::lrc::to_lrc;
@@ -25,7 +25,7 @@ use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::system::{self, SystemInfo};
 
 use crate::cli::build_model_entries;
-use crate::words::{Check, Plan, SEVERAL_ALIGNERS, SEVERAL_TRANSCRIBERS, Song, Write as WriteLyrics, default_output, nullable, render_for, untimed};
+use crate::words::{Check, Original, Plan, SEVERAL_ALIGNERS, SEVERAL_TRANSCRIBERS, Song, Write as WriteLyrics, adjacent_lyrics, default_output, guess_notice, nullable, untimed};
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_VERSION: &str = "2025-03-26";
@@ -610,11 +610,13 @@ fn dispatch_tool(
             let (aligners, separator_id) =
                 resolve_models_with(&state.system, p.aligner_id.as_deref(), sep_ref, !p.dry_run)?;
 
+            let mut guess = None;
             let source = if let Some(lp) = p.lyrics_path {
                 SyncSource::File(lp)
             } else if let Some(text) = p.lyrics_text {
                 SyncSource::Inline { text, file_name: p.lyrics_file_name }
-            } else if let Some(adj) = find_adjacent_lyrics(&p.audio) {
+            } else if let Some((adj, guessed)) = adjacent_lyrics(&p.audio) {
+                guess = guessed.then(|| guess_notice(&p.audio, &adj));
                 SyncSource::File(adj)
             } else {
                 bail!("no lyricsPath/lyricsText provided and no matching lyrics file found next to {}", p.audio.display());
@@ -635,7 +637,7 @@ fn dispatch_tool(
                 info_patch: p.info,
             };
 
-            let res = {
+            let mut res = {
                 let pipeline = state.pipeline()?;
                 batch::sync_song(
                     pipeline,
@@ -647,6 +649,7 @@ fn dispatch_tool(
                     &mut stage_progress(writer, token, &p.audio),
                 )?
             };
+            res.notices.extend(guess);
             if !p.dry_run && !res.skipped {
                 state.update_cache_info(&p.audio, &aligners, &separator_id, &p.stems, &[]);
             }
@@ -957,26 +960,29 @@ fn dispatch_tool(
                 (None, Some(text)) => (text, p.file_name, None),
                 (None, None) => bail!("provide `path` or `text`"),
             };
-            let (mut doc, format) = lyrics::parse_lyrics(&raw, "", fname.as_deref())?;
-            let timing = doc.timing;
+            let original = Original::read(raw, fname.as_deref())?;
+            let mut doc = original.doc.clone();
             let applied = ops::apply_edits(&mut doc, &p.ops)?;
-            let insp = ops::inspect_doc(&doc, Some(format));
+            let insp = ops::inspect_doc(&doc, Some(original.format));
             let out_target = p.output_path.or(default_out);
-            let rendered = render_for(&doc, out_target.as_deref(), timing)?;
-            // Files number their lines anew, and the next call goes by those numbers.
-            let untimed_lines = match lyrics::parse_lyrics(&rendered, "", out_target.as_deref().map(base_name).as_deref())? {
-                (saved, LyricsFormat::Ttml) => untimed(&saved, timing),
-                _ => Vec::new(),
-            };
+            let rendered = original.render(&doc, out_target.as_deref())?;
+            let mut untimed_lines = Vec::new();
+            if lyrics::detect_format(&rendered.text, None) == LyricsFormat::Ttml {
+                let ids = untimed(&original.doc, &doc);
+                // Files number their lines anew, and the next call goes by those numbers.
+                let numbered = ops::all_lines(&doc).into_iter().filter(|l| !ops::is_empty_line(l)).zip(1..);
+                untimed_lines.extend(numbered.filter(|(l, _)| ids.contains(&l.id)).map(|(_, n)| format!("L{n}")));
+            }
             if let Some(out) = &out_target {
-                atomic_write_text(out, &rendered)?;
+                atomic_write_text(out, &rendered.text)?;
             }
             Ok(json!({
                 "applied": applied,
                 "output": out_target,
                 "inspection": insp,
                 "untimedLines": untimed_lines,
-                "rendered": out_target.is_none().then_some(rendered),
+                "notices": rendered.notice.as_slice(),
+                "rendered": out_target.is_none().then_some(rendered.text),
             }))
         }
         "transcribe_audio" => {
@@ -1267,12 +1273,12 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "check_lyrics",
-            "description": "Compare lyrics with what is sung and suggest corrections: words sung differently, missing lines, lines nobody sings. Each one has to fit the voice better than what is there, but some are still wrong, so look them over. Needs an installed transcriber. Every correction has an `edit` that `edit_lyrics` takes in `ops` as it is, in the order given, for the same file or text; `now` is what the line says, `at` when it is sung in seconds, and `gain` how much better the correction fits (5 is slight, 50 is clear). With `apply: true` all of them are made right away.",
+            "description": "Compare lyrics with what is sung and suggest corrections: words sung differently, missing lines, lines nobody sings. Each one has to fit the voice better than what is there, but some are still wrong, so look them over. Needs an installed transcriber. Every correction has an `edit` that `edit_lyrics` takes in `ops` as it is, in the order given, for the same file or text; `now` is what the line says, `at` when it is sung in seconds, and `gain` how much better the correction fits (5 is slight, 50 is clear). With `apply: true` all of them are made right away, and new lines get times: for timed LRC, which can't hold lines without times, that is the way to add them.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "audio": { "type": "string", "description": "Path to audio file (mp3, flac, m4a, ogg, opus, wav)" },
-                    "lyricsPath": { "type": "string", "description": "Path to plain text, LRC, or TTML lyrics file (defaults to the matching file next to the audio)" },
+                    "lyricsPath": { "type": "string", "description": "Path to plain text, LRC, or TTML lyrics file (defaults to the file next to the audio that is named like it)" },
                     "lyricsText": { "type": "string", "description": "Inline lyrics text (plain, LRC, or TTML)" },
                     "lyricsFileName": { "type": "string", "description": "Optional virtual filename hint when passing lyricsText. Pass the same one to `edit_lyrics`" },
                     "language": { "type": "string", "description": "The language sung, as a code or a name (es, Spanish). Left out, the lyrics tell" },
@@ -1282,7 +1288,7 @@ fn tool_definitions() -> Value {
                     "vocals": { "type": "string", "description": "Path to the song's own acapella, starting when the song does; used instead of separating the vocals" },
                     "adlibs": { "type": "string", "description": "Path to a track of only the adlibs, starting when the song does; (parenthesised) backing vocals are timed from it" },
                     "minGain": { "type": "number", "description": "Drop corrections that gain less than this (default 0)" },
-                    "apply": { "type": "boolean", "description": "Make the corrections in the lyrics file. In timed lyrics, lines that get new words are timed again. With lyricsText the result comes back as `rendered` TTML" },
+                    "apply": { "type": "boolean", "description": "Make the corrections in the lyrics file. In timed lyrics, lines that get new words are timed again. Plain text and LRC keep all other lines as they were written. With lyricsText the result comes back as `rendered` TTML" },
                     "outputPath": { "type": "string", "description": "With `apply`, write the corrected lyrics here instead" }
                 },
                 "required": ["audio"],
@@ -1332,7 +1338,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "edit_lyrics",
-            "description": "Apply structured edits to a lyrics/TTML file (edit_line preserving aligned timings, set_song_info, offset, fill_gaps, snap_overlaps, set_word_time, split_line, merge_next, insert_line, delete_line, set_song_part, set_agent, set_language). Takes the `edit` of `check_lyrics` corrections as it is. Lines are named by id: the key in TTML, else L1, L2 and so on in order, as `inspect_lyrics` with `includeWords` shows them. Ids change when lines are added or removed, so make all edits in one call, or inspect the result before the next one. New words come without times. In timed TTML, pass the lines in `untimedLines` to `realign_lines`, one call for each run of neighbouring lines.",
+            "description": "Apply structured edits to a lyrics/TTML file (edit_line preserving aligned timings, set_song_info, offset, fill_gaps, snap_overlaps, set_word_time, split_line, merge_next, insert_line, delete_line, set_song_part, set_agent, set_language). Takes the `edit` of `check_lyrics` corrections as it is. Lines are named by id: the key in TTML, else L1, L2 and so on in order, as `inspect_lyrics` with `includeWords` shows them. Ids change when lines are added or removed, so make all edits in one call, or inspect the result before the next one. New words come without times. LRC can't hold lines without any, so inserting one there is an error: use `check_lyrics` with `apply: true`, or an `outputPath` that ends in .ttml. In timed TTML, pass the lines in `untimedLines` to `realign_lines`, one call for each run of neighbouring lines.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1463,6 +1469,24 @@ mod tests {
         let edited = edit(json!([{ "op": "insert_line", "after": null, "before": "L2", "text": "new" }, { "op": "edit_line", "line_id": "L2", "text": "three four" }]));
         assert_eq!(edited["untimedLines"], json!(["L2", "L3"]), "as the result numbers them");
         assert_eq!(edit(json!([{ "op": "edit_line", "lineId": "L1", "text": "one too" }]))["untimedLines"], json!([]));
+    }
+
+    #[test]
+    fn timed_lrc_takes_no_lines_without_times() {
+        let dir = std::env::temp_dir().join(format!("soloveyko-untimed-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (path, text) = (dir.join("song.lrc"), "[by:me]\n[00:01.00]<00:01.00>one <00:02.00>\n");
+        fs::write(&path, text).unwrap();
+        let insert = json!({ "op": "insert_line", "after": "L1", "text": "a new line" });
+        let error = call("edit_lyrics", json!({ "path": path, "ops": [insert] })).unwrap_err().to_string();
+        assert!(error.contains("a new line") && error.contains(".ttml"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        let edited = call("edit_lyrics", json!({ "path": path, "outputPath": dir.join("song.ttml"), "ops": [insert] })).unwrap();
+        assert_eq!(edited["untimedLines"], json!(["L2"]));
+        let begin = json!({ "op": "set_word_time", "lineId": "L2", "lane": "main", "index": 0, "begin": 3.0, "end": 4.0 });
+        call("edit_lyrics", json!({ "path": path, "ops": [insert, begin] })).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{text}[00:03.00]<00:03.00>a new line <00:04.00>\n"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

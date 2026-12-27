@@ -11,9 +11,10 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Focusable as _,
-    AnyElement, ClickEvent, Context, Entity, FontWeight, HighlightStyle, ListAlignment, ListOffset, ListState, Modifiers, MouseButton, Role, SharedString, StrikethroughStyle, StyledText,
-    Subscription, Toggled, WeakEntity, Window, div, list, px, relative,
+use gpui_kit::{
+    AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle, ListAlignment, ListOffset, ListState, Modifiers,
+    MouseButton, MouseMoveEvent, Pixels, Point, Role, SharedString, StrikethroughStyle, StyledText, Subscription, Toggled, WeakEntity, Window, div, list,
+    px, relative,
 };
 use soloveyko_core::lyrics::ops::{EditOp, all_lines, find_line, is_empty_line, lane_words, overlapping};
 use soloveyko_core::lyrics::plain::line_to_text;
@@ -66,12 +67,12 @@ impl Place {
     }
 }
 
-fn items(doc: &LyricsDoc, corrections: &[(usize, &Correction)]) -> Vec<Item> {
+fn items(doc: &LyricsDoc, corrections: &[(usize, Correction)]) -> Vec<Item> {
     let mut items = Vec::new();
     // Changes to a line stand below it, lines that are missing where they would go.
     let beside = |line: &str, section: usize, place: Place| {
         let of_line = corrections.iter().filter(|(_, c)| anchor(&c.edit) == Some(line) && Place::of(&c.edit) == place);
-        of_line.map(|&(index, _)| Item::Correction { index, section }).collect::<Vec<_>>()
+        of_line.map(|&(index, ..)| Item::Correction { index, section }).collect::<Vec<_>>()
     };
     let mut number = 0;
     for (section, Section { lines, .. }) in doc.sections.iter().enumerate() {
@@ -108,8 +109,19 @@ pub fn click_selection(doc: &LyricsDoc, selected: &[String], line: &str, modifie
     lines
 }
 
+/// The line to go on from when the correction in `row` was the last one: the one it stood beside, or what took its place.
+fn line_beside(items: &[Item], row: usize) -> Option<(usize, &str)> {
+    let mut lines = items.iter().enumerate().filter_map(|(row, item)| match item {
+        Item::Line { id, .. } => Some((row, id.as_str())),
+        _ => None,
+    });
+    lines.clone().find(|(at, _)| at + 1 >= row).or_else(|| lines.next_back())
+}
+
 struct Editing {
     line: String,
+    /// The line's text before.
+    text: String,
     input: Entity<InputState>,
     _subscription: Subscription,
 }
@@ -119,6 +131,8 @@ pub struct LyricsList {
     session: Entity<Session>,
     /// The document `items` was built from.
     doc: Arc<LyricsDoc>,
+    /// What a check found, by number.
+    corrections: Vec<(usize, Correction)>,
     items: Vec<Item>,
     list: ListState,
     editing: Option<Editing>,
@@ -126,6 +140,10 @@ pub struct LyricsList {
     hovered: Option<String>,
     /// The word last scrolled to, so scrolling away from it sticks.
     revealed: Option<WordRef>,
+    /// Where a suggestion was clicked away, until the pointer moves. The row that took its place is under it now.
+    settled_at: Option<Point<Pixels>>,
+    /// The line whose number the keyboard goes on from after the last suggestion.
+    resume: Option<(String, FocusHandle)>,
 }
 
 impl LyricsList {
@@ -134,16 +152,30 @@ impl LyricsList {
         let doc = session.read(cx).doc().clone();
         let items = items(&doc, &[]);
         let list = ListState::new(items.len(), ListAlignment::Top, px(100.0));
-        LyricsList { workspace, session, doc, items, list, editing: None, hovered: None, revealed: None }
+        LyricsList {
+            workspace,
+            session,
+            doc,
+            corrections: Vec::new(),
+            items,
+            list,
+            editing: None,
+            hovered: None,
+            revealed: None,
+            settled_at: None,
+            resume: None,
+        }
     }
 
     fn refresh(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
         let editor = &session.read(cx).editor;
         let corrections = session.read(cx).corrections();
-        let had = self.corrections().count();
-        if !Arc::ptr_eq(&self.doc, editor.doc()) || corrections.len() != had {
+        if !Arc::ptr_eq(&self.doc, editor.doc()) || corrections != self.corrections {
+            // Of a new check, unlike one that was undone while others are left.
+            let new = !corrections.iter().any(|c| self.corrections.contains(c));
             self.doc = editor.doc().clone();
-            let items = items(&self.doc, &corrections);
+            self.corrections = corrections;
+            let items = items(&self.doc, &self.corrections);
             // Only the rows that changed place are measured again, so the list keeps its scroll position.
             let same = |(a, b): &(&Item, &Item)| a == b;
             let head = self.items.iter().zip(&items).take_while(same).count();
@@ -153,8 +185,8 @@ impl LyricsList {
                 self.list.splice(head..self.items.len() - tail, items.len() - tail - head);
             }
             self.items = items;
-            if let (0, Some(first)) = (had, self.corrections().next()) {
-                self.reveal_correction(first);
+            if let (true, Some(first)) = (new, self.correction_rows().next()) {
+                self.reveal_in_context(first);
             }
         }
         let target = editor.tap().and_then(|t| t.next.clone()).or_else(|| editor.selection.word.clone());
@@ -164,8 +196,10 @@ impl LyricsList {
             }
             self.revealed = target;
         }
-        if self.editing.as_ref().is_some_and(|e| find_line(&self.doc, &e.line).is_none()) {
+        // Other lyrics may have taken the place of these.
+        if self.editing.as_ref().is_some_and(|e| find_line(&self.doc, &e.line).is_none_or(|l| line_to_text(l) != e.text)) {
             self.editing = None;
+            session.update(cx, |s, _| s.typing = false);
             window.blur(cx);
         }
         cx.notify();
@@ -178,7 +212,7 @@ impl LyricsList {
     }
 
     /// The rows of the corrections.
-    fn corrections(&self) -> impl Iterator<Item = usize> {
+    fn correction_rows(&self) -> impl Iterator<Item = usize> {
         self.items.iter().enumerate().filter(|(_, i)| matches!(i, Item::Correction { .. })).map(|(row, _)| row)
     }
 
@@ -191,7 +225,7 @@ impl LyricsList {
         }
     }
 
-    fn reveal_correction(&self, row: usize) {
+    fn reveal_in_context(&self, row: usize) {
         if self.list.bounds_for_item(row).is_some() {
             return self.reveal_row(row);
         }
@@ -206,19 +240,23 @@ impl LyricsList {
     fn start_editing(&mut self, line_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(line) = find_line(&self.doc, line_id) else { return };
         let text = line_to_text(line);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type lyrics; (parentheses) become backing vocals").default_value(text));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type lyrics; (parentheses) become backing vocals").default_value(text.clone()));
         input.update(cx, |input, cx| input.focus(window, cx));
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.finish_editing(true, window, cx);
+        let subscription = cx.subscribe_in(&input, window, |this, input, event, window, cx| match event {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.finish_editing(true, window, cx),
+            InputEvent::Change => {
+                let typing = this.editing.as_ref().is_some_and(|e| input.read(cx).value() != e.text);
+                this.session.update(cx, |s, _| s.typing = typing);
             }
+            _ => {}
         });
-        self.editing = Some(Editing { line: line_id.to_string(), input, _subscription: subscription });
+        self.editing = Some(Editing { line: line_id.to_string(), text, input, _subscription: subscription });
         cx.notify();
     }
 
     fn finish_editing(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editing) = self.editing.take() else { return };
+        self.session.update(cx, |s, _| s.typing = false);
         if editing.input.read(cx).focus_handle(cx).is_focused(window) {
             window.blur(cx);
         }
@@ -347,6 +385,7 @@ impl LyricsList {
                 .aria_toggled(if selected { Toggled::True } else { Toggled::False })
                 .accessibility_label(format!("Line {number}"))
                 .tooltip(|window, cx| Tooltip::new("Select line (Shift/Ctrl to extend)").build(window, cx))
+                .when_some(self.resume.as_ref().filter(|(line, _)| *line == id), |b, (_, focus)| b.track_focus(focus))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     let selection = &this.session.read(cx).editor.selection;
@@ -404,10 +443,9 @@ impl LyricsList {
 
     fn correction_row(&self, row: usize, which: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
-        let corrections = self.session.read(cx).corrections();
-        let Some((_, correction)) = corrections.into_iter().find(|(i, _)| *i == which) else { return div().into_any_element() };
+        let Some((_, correction)) = self.corrections.iter().find(|(i, _)| *i == which) else { return div().into_any_element() };
         // Counted anew as they go, so the focus moves on to the next one when a button's row disappears.
-        let nth = self.corrections().take_while(|r| *r < row).count();
+        let nth = self.correction_rows().take_while(|r| *r < row).count();
         let id = |what: &str| SharedString::from(format!("{what}-correction-{nth}"));
         let (icon, name) = match &correction.edit {
             EditOp::InsertLine { .. } => (IconName::Plus, "Add"),
@@ -431,16 +469,13 @@ impl LyricsList {
         let words = StyledText::new(text).with_highlights(marks);
         let at = correction.at;
         let word = correction.now.as_ref().and_then(|_| line_words(find_line(&self.doc, anchor(&correction.edit)?)?).next());
-        let settle = |id: SharedString, label: &'static str, change: fn(&mut Session, &[usize], &mut Context<Session>)| {
+        let settle = |id: SharedString, label: &'static str, change: Settle| {
             Button::new(id).xsmall().h(px(24.0)).label(label).accessibility_label(format!("{label}: {what}")).on_click(cx.listener(
                 move |this, event: &ClickEvent, window, cx| {
-                    this.session.update(cx, |s, cx| change(s, &[which], cx));
+                    this.settle(&[which], change, event, window, cx);
                     // The keyboard goes on to the next one, which may be out of view.
-                    if event.is_keyboard() {
-                        this.refresh(this.session.clone(), window, cx);
-                        if let Some(row) = this.corrections().nth(nth) {
-                            this.reveal_correction(row);
-                        }
+                    if let Some(row) = this.correction_rows().nth(nth).filter(|_| event.is_keyboard()) {
+                        this.reveal_in_context(row);
                     }
                 },
             ))
@@ -505,15 +540,30 @@ impl LyricsList {
             .into_any_element()
     }
 
+    fn settle(&mut self, which: &[usize], change: Settle, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.items.iter().position(|i| matches!(i, Item::Correction { index, .. } if which.contains(index)));
+        self.session.update(cx, |s, cx| change(s, which, cx));
+        self.settled_at = (!event.is_keyboard()).then_some(event.position());
+        self.refresh(self.session.clone(), window, cx);
+        // The buttons are gone with the last suggestion, and the keyboard must not start over from the top bar.
+        if event.is_keyboard()
+            && self.corrections.is_empty()
+            && let Some((row, id)) = row.and_then(|row| line_beside(&self.items, row))
+        {
+            let focus = cx.focus_handle();
+            self.resume = Some((id.to_string(), focus.clone()));
+            self.reveal_in_context(row);
+            focus.focus(window, cx);
+        }
+    }
+
     /// What is left of a check, above the list.
     fn correction_bar(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
-        let all = |id: &'static str, label: &'static str, change: fn(&mut Session, &[usize], &mut Context<Session>)| {
-            Button::new(id).small().label(label).accessibility_label(format!("{label} suggestions")).on_click(cx.listener(move |this, _, _, cx| {
-                this.session.update(cx, |s, cx| {
-                    let open: Vec<usize> = s.corrections().iter().map(|(i, _)| *i).collect();
-                    change(s, &open, cx);
-                });
+        let all = |id: &'static str, label: &'static str, change: Settle| {
+            Button::new(id).small().label(label).accessibility_label(format!("{label} suggestions")).on_click(cx.listener(move |this, event, window, cx| {
+                let open: Vec<usize> = this.corrections.iter().map(|(i, _)| *i).collect();
+                this.settle(&open, change, event, window, cx);
             }))
         };
         div()
@@ -554,7 +604,11 @@ impl LyricsList {
                 .xsmall()
                 .size(px(ACTION_SIZE))
                 .disabled(!enabled)
-                .on_click(cx.listener(move |this, _, window, cx| this.act(action, &id, window, cx)))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.is_keyboard() || !this.settled_at.is_some_and(|at| same_place(at, event.position())) {
+                        this.act(action, &id, window, cx);
+                    }
+                }))
         }))
     }
 
@@ -630,6 +684,14 @@ impl LyricsList {
         words.iter().enumerate().map(chip).collect()
     }
 }
+
+/// A hand isn't quite still between two clicks.
+fn same_place(a: Point<Pixels>, b: Point<Pixels>) -> bool {
+    (a - b).magnitude() <= 4.0
+}
+
+/// Accepts or dismisses suggestions.
+type Settle = fn(&mut Session, &[usize], &mut Context<Session>);
 
 #[derive(Clone, Copy)]
 enum LineAction {
@@ -740,11 +802,14 @@ impl Render for LyricsList {
                 .into_any_element();
         }
         let header = self.top_section().map(|s| div().absolute().top_0().left_0().right_0().occlude().child(self.section_header(s, "top-section", cx)));
-        let count = self.corrections().count();
+        let count = self.corrections.len();
         let rows = div()
             .relative()
             .flex_1()
             .min_h_0()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                this.settled_at.take_if(|at| !same_place(*at, event.position));
+            }))
             .child(list(self.list.clone(), cx.processor(Self::row)).size_full().pb(px(40.0)))
             .children(header)
             .child(Scrollbar::vertical(&self.list));
@@ -777,8 +842,7 @@ mod tests {
             insert(None, Some("L1")),
             EditOp::EditLine { line_id: "L4".into(), text: "for".into() },
         ];
-        let corrections = edits.map(|edit| Correction { edit, now: None, at: None, gain: 5.0 });
-        let corrections: Vec<_> = corrections.iter().enumerate().collect();
+        let corrections: Vec<_> = edits.map(|edit| Correction { edit, now: None, at: None, gain: 5.0 }).into_iter().enumerate().collect();
         let row = |i| match i {
             Item::Section(_) => "section".into(),
             Item::Line { id, .. } => id,
@@ -786,6 +850,15 @@ mod tests {
         };
         let rows: Vec<String> = items(&doc(), &corrections).into_iter().map(row).collect();
         assert_eq!(rows, ["section", "2 in 0", "L1", "L2", "1 in 0", "0 in 0", "section", "L3", "L4", "3 in 1"]);
+    }
+
+    #[test]
+    fn the_keyboard_goes_on_from_the_line_beside_the_last_suggestion() {
+        // [Verse] one two [Chorus] three four
+        let items = items(&doc(), &[]);
+        let beside = |row| line_beside(&items, row).map(|(_, id)| id);
+        assert_eq!([1, 2, 3, 6, 9].map(beside), [Some("L1"), Some("L1"), Some("L2"), Some("L4"), Some("L4")]);
+        assert_eq!(line_beside(&[], 1), None);
     }
 
     #[test]

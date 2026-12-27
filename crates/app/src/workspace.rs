@@ -16,6 +16,7 @@ use soloveyko_core::batch::{FileKind, atomic_write_text, base_name, kind_of};
 use soloveyko_core::lyrics::ops::new_doc;
 use soloveyko_core::lyrics::ttml::{parse_ttml, serialize_ttml};
 use soloveyko_core::lyrics::{LyricsDoc, parse_lyrics};
+use soloveyko_core::models::Role;
 use soloveyko_core::pipeline::Stems;
 use soloveyko_core::remote::Track;
 use soloveyko_core::transcribe::Language;
@@ -391,7 +392,7 @@ impl Workspace {
         if window.has_active_sheet(cx) {
             window.close_sheet(cx);
         } else {
-            ModelsPanel::open(self.models.clone(), window, cx);
+            ModelsPanel::open(self.models.clone(), None, window, cx);
         }
     }
 
@@ -441,12 +442,15 @@ impl Workspace {
         let (session, models) = (self.session.read(cx), self.models.read(cx));
         let language = words::language_of(session.doc());
         let checkers = models.checkers(language, cx);
+        if let Some(blocker) = Self::sync_blocker(session, models, cx) {
+            return self.blocked(blocker, None, window, cx);
+        }
         let blocker = Self::check_blocker(session, models, cx).or_else(|| {
             let missing = checkers.first().filter(|e| !e.installed)?;
             Some(format!("Download {} to check lyrics in {}", missing.model.name, language.map_or("this language", |l| l.name)))
         });
         if let Some(blocker) = blocker {
-            return self.blocked(blocker, window, cx);
+            return self.blocked(blocker, Some(Role::Transcriber), window, cx);
         }
         let checkers = checkers.into_iter().map(|e| e.model.id.to_string()).collect();
         let aligners = models.aligners(cx);
@@ -454,10 +458,10 @@ impl Workspace {
         self.session.update(cx, |s, cx| s.start_check(checkers, language, aligners, separator, cx));
     }
 
-    /// Says what is missing, beside the models when it is one of them.
-    fn blocked(&mut self, blocker: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Says what is missing, beside the models of `role` when it is one of them.
+    fn blocked(&mut self, blocker: String, role: Option<Role>, window: &mut Window, cx: &mut Context<Self>) {
         if blocker.starts_with("Download") && !window.has_active_sheet(cx) {
-            self.toggle_models(window, cx);
+            ModelsPanel::open(self.models.clone(), role, window, cx);
         }
         self.notice(blocker, cx);
     }
@@ -465,7 +469,7 @@ impl Workspace {
     pub fn sync(&mut self, lines: Option<Vec<String>>, window: &mut Window, cx: &mut Context<Self>) {
         let models = self.models.read(cx);
         if let Some(blocker) = Self::sync_blocker(self.session.read(cx), models, cx) {
-            return self.blocked(blocker, window, cx);
+            return self.blocked(blocker, None, window, cx);
         }
         let aligners = models.aligners(cx);
         let separator = models.separator(cx).map(|e| e.model.id.to_string());

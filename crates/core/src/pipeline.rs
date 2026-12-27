@@ -14,8 +14,8 @@ use crate::agree;
 use crate::aligner::{self, Aligner, Alphabet, Emissions};
 use crate::audio::{self, Audio};
 use crate::engine::{self, Device};
+use crate::llama::{self, Server};
 use crate::models::{self, Kind, Role};
-use crate::llama::Server;
 use crate::separate;
 use crate::sync::{self, LineText, LineTimes};
 use crate::system::SystemInfo;
@@ -170,9 +170,13 @@ impl Pipeline {
     fn load(&mut self, m: &models::Model, device: Device) -> Result<(Session, Device)> {
         let (session, used) = engine::load(&self.env, &m.session_path()?, device)?;
         if used != device {
-            self.notices.push(format!("{}: the GPU backend couldn't start, so it ran on the CPU (slower).", m.name));
+            self.no_gpu(m);
         }
         Ok((session, used))
+    }
+
+    fn no_gpu(&mut self, m: &models::Model) {
+        self.notices.push(format!("{}: the GPU backend couldn't start, so it ran on the CPU (slower).", m.name));
     }
 
     /// Notes a GPU failure that will be retried on the CPU.
@@ -313,7 +317,11 @@ impl Pipeline {
                 }
                 Ok(clips)
             };
-            let device = self.device_for(model);
+            let mut device = self.device_for(model);
+            if device == Device::Gpu && !llama::finds_gpu() {
+                self.no_gpu(model);
+                device = Device::Cpu;
+            }
             clips = match write(device) {
                 Err(e) if device == Device::Gpu && !cancel.load(Ordering::Relaxed) => {
                     self.gpu_failed(model, &e);
@@ -398,8 +406,8 @@ impl Pipeline {
 }
 
 fn ensure_installed(m: &models::Model) -> Result<()> {
-    if !m.installed() {
-        bail!("{} is not downloaded yet", m.name);
+    if let Some(why) = m.missing() {
+        bail!(why);
     }
     Ok(())
 }

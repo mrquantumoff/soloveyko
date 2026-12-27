@@ -17,7 +17,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use soloveyko_core::batch::{FileKind, kind_of, resolve_models};
 use soloveyko_core::lyrics::ops::{self, EditOp};
-use soloveyko_core::lyrics::{LyricsDoc, parse_lyrics, plain};
+use soloveyko_core::lyrics::{LyricsDoc, Word, parse_lyrics, plain};
 use soloveyko_core::pipeline::{Pipeline, Request, Stems};
 use soloveyko_core::{system, words};
 
@@ -75,7 +75,7 @@ fn main() -> Result<()> {
 
 fn tokens(text: &str) -> Vec<String> {
     let word = |w: &str| w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-    text.split_whitespace().map(word).filter(|w| !w.is_empty()).collect()
+    plain::split_words(text).iter().map(|w| word(&w.text)).filter(|w| !w.is_empty()).collect()
 }
 
 /// Pairs equal items of `a` and `b` along the shortest edit, whose length comes with them.
@@ -190,25 +190,26 @@ struct Planted {
 /// The lyrics with a mistake in about every fourth line.
 fn damage(known: &LyricsDoc, dice: &mut Dice) -> (LyricsDoc, Vec<Planted>) {
     let mut doc = known.clone();
-    let lines: Vec<(String, Vec<String>)> = ops::all_lines(known).iter().map(|l| (l.id.clone(), plain::line_to_text(l).split_whitespace().map(String::from).collect())).collect();
-    let bag: Vec<&String> = lines.iter().flat_map(|l| &l.1).filter(|w| w.chars().count() > 2).collect();
+    let lines: Vec<(String, Vec<Word>)> = ops::all_lines(known).iter().map(|l| (l.id.clone(), plain::split_words(&plain::line_to_text(l)))).collect();
+    let bag: Vec<&Word> = lines.iter().flat_map(|l| &l.1).filter(|w| w.text.chars().count() > 2 || w.text.contains(plain::is_unspaced)).collect();
     let mut planted = vec![];
     let mut before = None;
     for (id, words) in &lines {
         let mut new = words.clone();
         let at = dice.roll(words.len().max(1));
-        let other = bag[dice.roll(bag.len())].clone();
+        let mut other = bag[dice.roll(bag.len())].clone();
+        other.space_after = words.get(at).is_some_and(|w| w.space_after);
         let kind = match dice.roll(20) {
-            0 if words.len() > 1 && tokens(&other) != tokens(&words[at]) => {
+            0 if words.len() > 1 && tokens(&other.text) != tokens(&words[at].text) => {
                 new[at] = other;
                 "wrong word"
             }
-            1 if words.len() > 1 && words[at].chars().filter(|c| c.is_alphabetic()).count() > 3 => {
+            1 if words.len() > 1 && words[at].text.chars().filter(|c| c.is_alphabetic()).count() > 3 => {
                 // One letter becomes another.
-                let mut letters: Vec<char> = words[at].chars().collect();
+                let mut letters: Vec<char> = words[at].text.chars().collect();
                 let place = (0..letters.len()).filter(|&i| letters[i].is_alphabetic()).nth(1 + dice.roll(2)).unwrap_or(0);
                 letters[place] = if "aeiou".contains(letters[place]) { ['o', 'i', 'u'][dice.roll(3)] } else { ['t', 'm', 'r', 'l'][dice.roll(4)] };
-                new[at] = letters.into_iter().collect();
+                new[at].text = letters.into_iter().collect();
                 "wrong letter"
             }
             2 if words.len() > 2 => {
@@ -216,6 +217,7 @@ fn damage(known: &LyricsDoc, dice: &mut Dice) -> (LyricsDoc, Vec<Planted>) {
                 "missing word"
             }
             3 => {
+                other.space_after = !other.text.contains(plain::is_unspaced);
                 new.insert(at, other);
                 "extra word"
             }
@@ -224,12 +226,12 @@ fn damage(known: &LyricsDoc, dice: &mut Dice) -> (LyricsDoc, Vec<Planted>) {
         };
         if kind == "missing line" {
             ops::apply_edits(&mut doc, &[EditOp::DeleteLine { line_id: id.clone() }]).unwrap();
-            planted.push(Planted { kind, line: before.clone(), was: Some(words.join(" ")) });
+            planted.push(Planted { kind, line: before.clone(), was: Some(plain::words_to_text(words)) });
             continue;
         }
-        if !kind.is_empty() && tokens(&new.join(" ")) != tokens(&words.join(" ")) {
-            ops::apply_edits(&mut doc, &[EditOp::EditLine { line_id: id.clone(), text: new.join(" ") }]).unwrap();
-            planted.push(Planted { kind, line: Some(id.clone()), was: Some(words.join(" ")) });
+        if !kind.is_empty() && tokens(&plain::words_to_text(&new)) != tokens(&plain::words_to_text(words)) {
+            ops::apply_edits(&mut doc, &[EditOp::EditLine { line_id: id.clone(), text: plain::words_to_text(&new) }]).unwrap();
+            planted.push(Planted { kind, line: Some(id.clone()), was: Some(plain::words_to_text(words)) });
         }
         before = Some(id.clone());
     }
