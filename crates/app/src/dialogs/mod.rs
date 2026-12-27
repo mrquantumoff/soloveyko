@@ -1,5 +1,6 @@
 //! The windows inside the window. Each is a view that lives as long as its dialog; the batch outlives it.
 
+pub mod add_model;
 pub mod batch;
 pub mod import;
 pub mod link;

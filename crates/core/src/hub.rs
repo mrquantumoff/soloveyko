@@ -769,4 +769,38 @@ mod tests {
         assert_eq!(slug("BS-Roformer SW (vocals).fp16"), "bs-roformer-sw-vocals-fp16");
         assert_eq!(slug("../"), "model");
     }
+
+    /// A folder with an ONNX model of these shapes, and `files` next to it.
+    fn model(name: &str, input: &[usize], output: &[usize], files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("soloveyko-hub-{}", std::process::id())).join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut g = crate::onnx_graph::Graph::new(HashMap::new());
+        let y = g.op("Identity", &["x"], &[]);
+        std::fs::write(dir.join("model.onnx"), g.finish(("x", input), ("masks", output), &y)).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn works_out_what_a_model_on_disk_does() {
+        let letters: Vec<String> = ["<s>", "<pad>"].map(String::from).into_iter().chain(('a'..='z').map(String::from)).collect();
+        let vocab: HashMap<&str, usize> = letters.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect();
+        let vocab = serde_json::to_string(&vocab).unwrap();
+        let dir = model("speech", &[1, aligner::INPUT], &[1, 949, letters.len()], &[("vocab.json", &vocab)]);
+        let found = inspect(dir.to_str().unwrap()).unwrap();
+        assert_eq!((found.id.as_str(), found.entry.as_str(), found.files.len()), ("speech", "model.onnx", 2));
+        assert_eq!(found.kind, Kind::Aligner(Ctc { input: Input::Waveform { normalize: true }, blank: 0, holds: false }));
+
+        let dir = model("voice", &[4100, 1151], &[4100, 1, 1151], &[("README.md", "- STFT: n_fft 2048, hop 512")]);
+        let Kind::Separator(Arch::Spectral(net)) = inspect(dir.join("model.onnx").to_str().unwrap()).unwrap().kind else { panic!("not a separator") };
+        assert_eq!((net.hop, net.frames, net.masks), (512, 1151, true));
+
+        let dir = model("short", &[1, 16_000], &[1, 49, letters.len()], &[("vocab.json", &vocab)]);
+        assert!(inspect(dir.to_str().unwrap()).unwrap_err().to_string().contains("fixed length"));
+        let dir = model("nameless", &[1, aligner::INPUT], &[1, 949, 30], &[]);
+        assert!(inspect(dir.to_str().unwrap()).unwrap_err().to_string().contains("list of its characters"));
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
 }

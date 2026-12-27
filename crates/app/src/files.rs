@@ -10,6 +10,7 @@ pub enum Kind {
     Audio,
     Lyrics,
     Ttml,
+    Model,
 }
 
 fn dialog(kind: Kind) -> AsyncFileDialog {
@@ -17,6 +18,7 @@ fn dialog(kind: Kind) -> AsyncFileDialog {
         Kind::Audio => ("Audio", AUDIO_EXTENSIONS),
         Kind::Lyrics => ("Lyrics", LYRICS_EXTENSIONS),
         Kind::Ttml => ("TTML", &["ttml", "xml"][..]),
+        Kind::Model => ("Models", &["onnx", "safetensors"][..]),
     };
     AsyncFileDialog::new().add_filter(name, extensions)
 }

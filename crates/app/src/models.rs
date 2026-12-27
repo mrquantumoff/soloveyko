@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::{App, Context, EventEmitter};
+use anyhow::Result;
+use gpui_kit::{App, Context, EventEmitter, Task};
+use soloveyko_core::hub;
 use soloveyko_core::models::{Model, Role};
 use soloveyko_core::system::{self, Fit, SystemInfo};
 
@@ -117,10 +119,24 @@ impl Models {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        for entry in &mut self.entries {
-            entry.installed = entry.model.installed();
+        if let Some(system) = self.system {
+            self.entries = entries(system);
         }
         cx.notify();
+    }
+
+    /// Adds the model at `source` to the list and starts downloading it. Only cancelling the task before it
+    /// is found keeps it off the list.
+    pub fn add(&mut self, source: String, cx: &mut Context<Self>) -> Task<Result<&'static Model>> {
+        cx.spawn(async move |this, cx| {
+            let found = blocking(move || hub::inspect(&source)).await?;
+            let model = found.save()?;
+            this.update(cx, |this, cx| {
+                this.refresh(cx);
+                this.download(model, cx);
+            })?;
+            Ok(model)
+        })
     }
 
     pub fn download(&mut self, model: &'static Model, cx: &mut Context<Self>) {

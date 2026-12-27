@@ -19,7 +19,8 @@ use soloveyko_core::lyrics::ops::{self, EditOp};
 use soloveyko_core::lyrics::plain::to_plain_text;
 use soloveyko_core::lyrics::ttml::serialize_ttml;
 use soloveyko_core::lyrics::{self, Timing};
-use soloveyko_core::models::{self, Role};
+use soloveyko_core::hub;
+use soloveyko_core::models::{self, Model, Role};
 use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::system::{self, SystemInfo};
 
@@ -408,6 +409,7 @@ fn handle_tool_call(state: &mut ServerState, writer: &StdoutWriter, id: Value, p
         name,
         "system_info"
             | "list_models"
+            | "add_model"
             | "download_model"
             | "delete_model"
             | "match_batch"
@@ -508,21 +510,23 @@ fn dispatch_tool(
             if ids.is_empty() {
                 bail!("provide `id` or set `recommended: true`");
             }
-            let mut out = Vec::new();
-            let count = ids.len();
-            for (idx, id) in ids.into_iter().enumerate() {
-                let m = models::get(&id).with_context(|| format!("unknown model '{id}'"))?;
-                let mut last = Instant::now();
-                m.download(cancel, &mut |done, total| {
-                    if last.elapsed().as_millis() >= 250 || done == total {
-                        last = Instant::now();
-                        let frac = (idx as f64 + done as f64 / total.max(1) as f64) / count as f64;
-                        emit_progress(writer, token, frac, Some(1.0), Some(&format!("downloading {}: {}%", m.id, done * 100 / total.max(1))));
-                    }
-                })?;
-                out.push(json!({ "id": m.id, "name": m.name, "installed": m.installed() }));
+            let found: Vec<_> = ids.iter().map(|id| models::get(id).with_context(|| format!("unknown model '{id}'"))).collect::<Result<_>>()?;
+            Ok(json!({ "downloaded": download_models(&found, writer, token, cancel)? }))
+        }
+        "add_model" => {
+            #[derive(Deserialize)]
+            struct P {
+                source: String,
+                #[serde(default = "default_true")]
+                download: bool,
             }
-            Ok(json!({ "downloaded": out }))
+            let p: P = serde_json::from_value(args)?;
+            emit_progress(writer, token, 0.0, Some(1.0), Some("checking the model"));
+            let m = hub::add(&p.source)?;
+            if p.download {
+                download_models(&[m], writer, token, cancel)?;
+            }
+            Ok(json!({ "added": build_model_entries(&state.system).into_iter().find(|e| e.id == m.id) }))
         }
         "delete_model" => {
             #[derive(Deserialize)]
@@ -1011,6 +1015,27 @@ fn dispatch_tool(
     }
 }
 
+fn download_models(
+    found: &[&'static Model],
+    writer: &StdoutWriter,
+    token: Option<&Value>,
+    cancel: &AtomicBool,
+) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for (idx, m) in found.iter().enumerate() {
+        let mut last = Instant::now();
+        m.download(cancel, &mut |done, total| {
+            if last.elapsed().as_millis() >= 250 || done == total {
+                last = Instant::now();
+                let frac = (idx as f64 + done as f64 / total.max(1) as f64) / found.len() as f64;
+                emit_progress(writer, token, frac, Some(1.0), Some(&format!("downloading {}: {}%", m.id, done * 100 / total.max(1))));
+            }
+        })?;
+        out.push(json!({ "id": m.id, "name": m.name, "installed": m.installed() }));
+    }
+    Ok(out)
+}
+
 fn tool_definitions() -> Value {
     json!([
         {
@@ -1021,17 +1046,17 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "list_models",
-            "description": "List all catalog aligner and vocal separator models with download size, VRAM/RAM requirements, installed status, and hardware fit.",
+            "description": "List all aligner and vocal separator models, from the catalog and added by the user, with download size, VRAM/RAM requirements, installed status, and hardware fit.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "idempotentHint": true }
         },
         {
             "name": "download_model",
-            "description": "Download a model from the catalog by ID (or set `recommended: true` to download recommended aligner + separator). Resumable and SHA-256 verified.",
+            "description": "Download a model by ID (or set `recommended: true` to download recommended aligner + separator). Resumable and SHA-256 verified.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Catalog model id (e.g. omni-1b, omni-300m, mdx-voc-ft, bs-roformer)" },
+                    "id": { "type": "string", "description": "Model id from `list_models` (e.g. omni-1b, omni-300m, mdx-voc-ft, bs-roformer)" },
                     "recommended": { "type": "boolean", "description": "If true, download the recommended aligner and separator for this machine" }
                 },
                 "additionalProperties": false
@@ -1039,11 +1064,25 @@ fn tool_definitions() -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }
         },
         {
-            "name": "delete_model",
-            "description": "Delete a downloaded model directory from disk.",
+            "name": "add_model",
+            "description": "Add a model that isn't in the catalog and download it. Reads its headers first and refuses models that can't run. Aligners must be CTC speech models that write single characters (wav2vec 2.0, HuBERT, w2v-BERT, or an ONNX export); separators must be ONNX exports of MDX-Net or RoFormer models. The returned id works as `alignerId` or `separatorId`.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "id": { "type": "string", "description": "Catalog model id to delete" } },
+                "properties": {
+                    "source": { "type": "string", "description": "Hugging Face model (owner/name), Hugging Face or ModelScope link to a model, folder or file, direct https link to an .onnx file, or absolute path to a file or folder" },
+                    "download": { "type": "boolean", "description": "Download it right away (default true)" }
+                },
+                "required": ["source"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }
+        },
+        {
+            "name": "delete_model",
+            "description": "Delete a downloaded model directory from disk. A model added with `add_model` also leaves the list.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "description": "Model id to delete" } },
                 "required": ["id"],
                 "additionalProperties": false
             },

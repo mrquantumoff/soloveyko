@@ -14,11 +14,12 @@ use soloveyko_core::batch::{
     output_path, resolve_models_with,
 };
 use soloveyko_core::lyrics::lrc::to_lrc;
+use soloveyko_core::hub;
 use soloveyko_core::lyrics::ops::{self, EditOp};
 use soloveyko_core::lyrics::plain::to_plain_text;
 use soloveyko_core::lyrics::ttml::serialize_ttml;
 use soloveyko_core::lyrics::{self, LyricsDoc, Timing};
-use soloveyko_core::models::{self, Role};
+use soloveyko_core::models::{self, Model, Role};
 use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::system::{self, Fit};
 
@@ -141,7 +142,7 @@ struct ModelsArgs {
 
 #[derive(Subcommand, Debug)]
 enum ModelsAction {
-    /// List catalog models, sizes, install status and hardware fit.
+    /// List catalog and added models, sizes, install status and hardware fit.
     List {
         #[arg(long)]
         json: bool,
@@ -156,7 +157,20 @@ enum ModelsAction {
         #[arg(long)]
         jsonl: bool,
     },
-    /// Delete downloaded models from disk.
+    /// Add models that aren't in the catalog and download them.
+    Add {
+        /// Hugging Face models (owner/name), Hugging Face or ModelScope links, direct .onnx links, or files and folders.
+        #[arg(required = true)]
+        sources: Vec<String>,
+        /// Only list the models; download them later with `models download`.
+        #[arg(long)]
+        no_download: bool,
+        #[arg(long, conflicts_with = "jsonl")]
+        json: bool,
+        #[arg(long)]
+        jsonl: bool,
+    },
+    /// Delete downloaded models from disk. Added models also leave the list.
     Delete {
         #[arg(required = true)]
         ids: Vec<String>,
@@ -568,6 +582,9 @@ pub struct ModelJsonEntry {
     pub license: &'static str,
     pub languages: &'static str,
     pub installed: bool,
+    /// Where the user added it from; absent for catalog models.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<&'static str>,
     pub fit: Fit,
     pub fit_reason: String,
 }
@@ -586,6 +603,7 @@ pub fn build_model_entries(info: &system::SystemInfo) -> Vec<ModelJsonEntry> {
             license: m.license,
             languages: m.languages,
             installed: m.installed(),
+            source: m.source,
             fit,
             fit_reason,
         })
@@ -602,9 +620,10 @@ fn cmd_models(args: ModelsArgs) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&entries)?);
             } else {
                 println!("models dir: {}", models::models_dir().display());
+                let width = entries.iter().map(|e| e.id.len()).max().unwrap_or(0);
                 for e in entries {
                     println!(
-                        "{:<14} {:<9} {:>6.2} GB  {:<11} installed={:<5} {}",
+                        "{:<width$} {:<9} {:>6.2} GB  {:<11} installed={:<5} {}",
                         e.id,
                         match e.role {
                             Role::Aligner => "aligner",
@@ -631,40 +650,23 @@ fn cmd_models(args: ModelsArgs) -> Result<()> {
             if ids.is_empty() {
                 bail!("specify one or more model IDs or pass --recommended");
             }
-            let cancel = AtomicBool::new(false);
-            let mut results = Vec::new();
-            for id in ids {
-                let m = models::get(&id).with_context(|| format!("unknown model '{id}'"))?;
-                let mut last_emit = Instant::now();
-                let mut last_pct = 101u64;
-                m.download(&cancel, &mut |done, total| {
-                    let pct = done * 100 / total.max(1);
-                    if jsonl {
-                        if last_emit.elapsed().as_millis() >= 250 || done == total {
-                            last_emit = Instant::now();
-                            let line = serde_json::json!({
-                                "event": "progress",
-                                "id": m.id,
-                                "downloaded": done,
-                                "total": total,
-                            });
-                            println!("{line}");
-                        }
-                    } else if !json && pct != last_pct {
-                        last_pct = pct;
-                        eprint!("\r{}: {pct}%", m.id);
-                    }
-                })?;
-                if !json && !jsonl {
-                    eprintln!("\r{}: done      ", m.id);
-                }
+            let found: Vec<_> = ids.iter().map(|id| models::get(id).with_context(|| format!("unknown model '{id}'"))).collect::<Result<_>>()?;
+            download_models(&found, json, jsonl)?;
+        }
+        ModelsAction::Add { sources, no_download, json, jsonl } => {
+            let added: Vec<_> = sources.iter().map(|s| hub::add(s).with_context(|| format!("can't add {s}"))).collect::<Result<_>>()?;
+            for m in &added {
                 if jsonl {
-                    println!("{}", serde_json::json!({ "event": "done", "id": m.id, "installed": m.installed() }));
+                    println!("{}", serde_json::json!({ "event": "added", "id": m.id, "name": m.name, "role": m.role }));
+                } else if !json {
+                    let role = if m.role == Role::Aligner { "aligner" } else { "separator" };
+                    println!("added {} ({role}, {:.2} GB)", m.id, m.download_bytes() as f64 / 1e9);
                 }
-                results.push(serde_json::json!({ "id": m.id, "name": m.name, "installed": m.installed() }));
             }
-            if json {
-                println!("{}", serde_json::to_string_pretty(&results)?);
+            if !no_download {
+                download_models(&added, json, jsonl)?;
+            } else if json {
+                println!("{}", serde_json::to_string_pretty(&added.iter().map(|m| model_state(m)).collect::<Vec<_>>())?);
             }
         }
         ModelsAction::Delete { ids, json } => {
@@ -681,6 +683,48 @@ fn cmd_models(args: ModelsArgs) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "deleted": deleted }))?);
             }
         }
+    }
+    Ok(())
+}
+
+fn model_state(m: &Model) -> serde_json::Value {
+    serde_json::json!({ "id": m.id, "name": m.name, "installed": m.installed() })
+}
+
+fn download_models(found: &[&'static Model], json: bool, jsonl: bool) -> Result<()> {
+    let cancel = AtomicBool::new(false);
+    let mut results = Vec::new();
+    for m in found {
+        let mut last_emit = Instant::now();
+        let mut last_pct = 101u64;
+        m.download(&cancel, &mut |done, total| {
+            let pct = done * 100 / total.max(1);
+            if jsonl {
+                if last_emit.elapsed().as_millis() >= 250 || done == total {
+                    last_emit = Instant::now();
+                    let line = serde_json::json!({
+                        "event": "progress",
+                        "id": m.id,
+                        "downloaded": done,
+                        "total": total,
+                    });
+                    println!("{line}");
+                }
+            } else if !json && pct != last_pct {
+                last_pct = pct;
+                eprint!("\r{}: {pct}%", m.id);
+            }
+        })?;
+        if !json && !jsonl {
+            eprintln!("\r{}: done      ", m.id);
+        }
+        if jsonl {
+            println!("{}", serde_json::json!({ "event": "done", "id": m.id, "installed": m.installed() }));
+        }
+        results.push(model_state(m));
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&results)?);
     }
     Ok(())
 }

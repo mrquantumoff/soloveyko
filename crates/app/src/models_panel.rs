@@ -10,6 +10,7 @@ use gpui_kit::{App, Context, Entity, FontWeight, SharedString, Window, div, px};
 use soloveyko_core::models::{Model, Role};
 use soloveyko_core::system::{Fit, SystemInfo};
 
+use crate::dialogs::add_model;
 use crate::format::{bytes, megabytes};
 use crate::models::{Entry, Models};
 use crate::theme::palette;
@@ -52,7 +53,10 @@ impl ModelsPanel {
             Role::Separator => models.separator(cx),
         };
         let chosen = chosen.map(|e| e.model.id);
-        let cards: Vec<_> = models.entries.iter().filter(|e| e.model.role == role).map(|e| self.card(e, chosen == Some(e.model.id), cx)).collect();
+        let mut entries: Vec<_> = models.entries.iter().filter(|e| e.model.role == role).collect();
+        // The user's own come first, where a new one is seen.
+        entries.sort_by_key(|e| e.model.source.is_none());
+        let cards: Vec<_> = entries.into_iter().map(|e| self.card(e, chosen == Some(e.model.id), cx)).collect();
         v_flex()
             .gap(px(8.0))
             .child(div().text_size(px(13.0)).font_weight(FontWeight::BOLD).child(title))
@@ -106,35 +110,36 @@ impl ModelsPanel {
         ];
         let id = |what: &str| SharedString::from(format!("{what}-{}", m.id));
         let models = self.models.clone();
-        let action = if download.is_some() {
-            Button::new(id("cancel")).outline().label("Cancel").accessibility_label(format!("Cancel downloading {}", m.name)).on_click(
-                move |_, _, cx| {
-                    cx.stop_propagation();
-                    models.read(cx).cancel_download(m.id);
-                },
-            )
-        } else if entry.installed {
-            Button::new(id("delete"))
-                .ghost()
-                .icon(IconName::Trash)
-                .label("Delete")
-                .accessibility_label(format!("Delete {}", m.name))
-                .tooltip("Delete from disk")
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    models.update(cx, |models, cx| models.delete(m, cx));
-                })
+        let (cancelling, deleting) = (models.clone(), models.clone());
+        let main = if download.is_some() {
+            let label = format!("Cancel downloading {}", m.name);
+            Some(Button::new(id("cancel")).outline().label("Cancel").accessibility_label(label).on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cancelling.read(cx).cancel_download(m.id);
+            }))
         } else {
-            Button::new(id("download"))
-                .primary()
-                .icon(IconName::Download)
-                .label("Download")
-                .accessibility_label(format!("Download {}", m.name))
-                .on_click(move |_, _, cx| {
+            let button = Button::new(id("download")).primary().icon(IconName::Download).label("Download");
+            (!entry.installed).then(|| {
+                button.accessibility_label(format!("Download {}", m.name)).on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     models.update(cx, |models, cx| models.download(m, cx));
                 })
+            })
         };
+        // A model the user added leaves the list with its files, so it can go before it is downloaded too.
+        let added = m.source.is_some();
+        let delete = (download.is_none() && (entry.installed || added)).then(|| {
+            Button::new(id("delete"))
+                .ghost()
+                .icon(IconName::Trash)
+                .label(if added { "Remove" } else { "Delete" })
+                .accessibility_label(format!("{} {}", if added { "Remove" } else { "Delete" }, m.name))
+                .tooltip(if added { "Delete from disk and from this list" } else { "Delete from disk" })
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    deleting.update(cx, |models, cx| models.delete(m, cx));
+                })
+        });
         card(id("model"), chosen, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.choose(m.role, Some(m), window, cx)))
             .child(self.radio(id("radio"), m.name, m.role, Some(m), chosen, cx))
@@ -173,7 +178,7 @@ impl ModelsPanel {
                         )
                     }),
             )
-            .child(action)
+            .child(v_flex().flex_none().gap(px(6.0)).children(main).children(delete))
     }
 }
 
@@ -233,6 +238,16 @@ impl Render for ModelsPanel {
                 Some(system) => d.child(hardware(system, cx)),
                 None => d.child(div().text_color(palette(cx).muted).child("Checking this computer's hardware…")),
             })
+            .child(
+                div().flex().child(
+                    Button::new("add-model")
+                        .outline()
+                        .icon(IconName::Plus)
+                        .label("Add a model…")
+                        .tooltip("From Hugging Face, ModelScope, a link or this computer")
+                        .on_click(cx.listener(|this, _, window, cx| add_model::open(this.models.clone(), window, cx))),
+                ),
+            )
             .child(self.section("Aligners", Role::Aligner, cx))
             .child(self.section("Vocal separators", Role::Separator, cx))
     }
