@@ -774,7 +774,7 @@ mod tests {
         );
         assert_eq!(parse("https://modelscope.cn/models/owner/name/files"), Place::ModelScope { repo: "owner/name".into(), revision: "master".into(), path: None });
         assert_eq!(parse("https://github.com/o/r/blob/main/m.onnx"), Place::Web("https://github.com/o/r/raw/main/m.onnx".into()));
-        for bad in ["", "whisper", "http://example.com/m.onnx", "https://example.com/model", "https://huggingface.co/datasets/a/b", "../../etc/x/y", "a/.."] {
+        for bad in ["", "whisper", "http://example.com/m.onnx", "https://example.com/model", "https://huggingface.co/datasets/a/b", "../../etc/x/y", "a/.b"] {
             assert!(Place::parse(bad).is_err(), "{bad}");
         }
     }
