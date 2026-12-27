@@ -3,14 +3,16 @@
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::base::Button as PlainButton;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{Focusable as _,
-    AnyElement, ClickEvent, Context, Entity, FontWeight, ListAlignment, ListState, Modifiers, SharedString, Subscription, Window, div, list, px,
+    AnyElement, ClickEvent, Context, Entity, FontWeight, ListAlignment, ListState, Modifiers, MouseButton, SharedString, Subscription, Toggled, Window, div, list, px, relative,
 };
 use soloveyko_core::lyrics::ops::{all_lines, find_line, is_empty_line, lane_words, overlapping};
 use soloveyko_core::lyrics::plain::line_to_text;
@@ -23,6 +25,8 @@ use crate::ui::{even_digits, icon_button};
 
 const SONG_PARTS: [&str; 7] = ["Intro", "Verse", "PreChorus", "Chorus", "Bridge", "Hook", "Outro"];
 const HEADER_HEIGHT: f32 = 40.0;
+const ACTION_SIZE: f32 = 26.0;
+const ACTIONS: usize = 6;
 
 /// One row of the list.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +88,8 @@ pub struct LyricsList {
     items: Vec<Item>,
     list: ListState,
     editing: Option<Editing>,
+    /// The line under the pointer.
+    hovered: Option<String>,
     /// The word last scrolled to, so scrolling away from it sticks.
     revealed: Option<WordRef>,
 }
@@ -93,8 +99,8 @@ impl LyricsList {
         cx.observe_in(&session, window, Self::refresh).detach();
         let doc = session.read(cx).doc().clone();
         let items = items(&doc);
-        let list = ListState::new(items.len(), ListAlignment::Top, px(400.0));
-        LyricsList { session, doc, items, list, editing: None, revealed: None }
+        let list = ListState::new(items.len(), ListAlignment::Top, px(100.0));
+        LyricsList { session, doc, items, list, editing: None, hovered: None, revealed: None }
     }
 
     fn refresh(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
@@ -251,7 +257,6 @@ impl LyricsList {
         let selected = editor.selection.lines.contains(&line.id);
         let split_at = editor.selection.word.as_ref().filter(|w| w.line_id == line.id && w.lane == Lane::Main).map_or(0, |w| w.index);
         let editing = self.editing.as_ref().filter(|e| e.line == line.id);
-        let group: SharedString = format!("line-{id}").into();
 
         let content = if let Some(editing) = editing {
             div()
@@ -270,47 +275,33 @@ impl LyricsList {
 
         let number_button = {
             let id = line.id.clone();
-            Button::new(SharedString::from(format!("number-{id}")))
-                .text()
-                .xsmall()
+            PlainButton::new(SharedString::from(format!("number-{id}")))
                 .h(px(22.0))
                 .w(px(30.0))
-                .justify_end()
+                .line_height(relative(1.25))
                 .font(even_digits())
+                .text_xs()
                 .text_color(if selected { p.accent_text } else { p.faint })
-                .label(number.to_string())
-                .toggled(selected)
+                .cursor_pointer()
+                .hover(|s| s.text_color(p.text))
+                .focus_visible(|s| s.border_1().border_color(p.accent))
+                .child(number.to_string())
+                .aria_toggled(if selected { Toggled::True } else { Toggled::False })
                 .accessibility_label(format!("Line {number}"))
-                .tooltip("Select line (Shift/Ctrl to extend)")
+                .tooltip(|window, cx| Tooltip::new("Select line (Shift/Ctrl to extend)").build(window, cx))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     let selection = &this.session.read(cx).editor.selection;
                     let lines = click_selection(&this.doc, &selection.lines, &id, event.modifiers());
                     this.edit(cx, |e| e.select_lines(lines));
                 }))
         };
-        let first_in_section = self.doc.sections[section].lines[0].id == line.id;
-        let last = all_lines(&self.doc).last().is_some_and(|l| l.id == line.id);
-        let actions = [
-            (IconName::Pencil, "Edit text (double-click)", true, LineAction::Edit),
-            (IconName::Split, "Split before the selected word", split_at > 0, LineAction::Split(split_at)),
-            (IconName::Merge, "Merge with next line", !last, LineAction::Merge),
-            (
-                IconName::SeparatorHorizontal,
-                if first_in_section { "Join with previous section" } else { "Start a new section here" },
-                number > 1,
-                LineAction::ToggleSection,
-            ),
-            (IconName::Plus, "Insert line below", true, LineAction::Insert),
-            (IconName::Trash, "Delete line", true, LineAction::Delete),
-        ];
-        let actions = actions.into_iter().enumerate().map(|(i, (icon, label, enabled, action))| {
-            let id = line.id.clone();
-            icon_button(SharedString::from(format!("action-{i}-{id}")), icon, label)
-                .xsmall()
-                .size(px(26.0))
-                .disabled(!enabled)
-                .on_click(cx.listener(move |this, _, window, cx| this.act(action, &id, window, cx)))
-        });
+        // A row's buttons take longer to draw than its words, so only the rows that show them have them.
+        let actions = if selected || editing.is_some() || self.hovered.as_deref() == Some(id) {
+            self.actions(line, section, number, split_at, cx).into_any_element()
+        } else {
+            div().size_full().into_any_element()
+        };
 
         div()
             .w_full()
@@ -319,7 +310,17 @@ impl LyricsList {
             .child(
                 div()
                     .id(SharedString::from(format!("row-{id}")))
-                    .group(group.clone())
+                    .on_hover(cx.listener({
+                        let id = line.id.clone();
+                        move |this, over: &bool, _, cx| {
+                            if *over {
+                                this.hovered = Some(id.clone());
+                            } else if this.hovered.as_ref() == Some(&id) {
+                                this.hovered = None;
+                            }
+                            cx.notify();
+                        }
+                    }))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
@@ -338,15 +339,36 @@ impl LyricsList {
                         )),
                     )
                     .child(content)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .when(!selected && editing.is_none(), |d| d.opacity(0.0).group_hover(group, |s| s.opacity(1.0)))
-                            .children(actions),
-                    ),
+                    .child(div().flex_none().w(px(ACTION_SIZE * ACTIONS as f32)).h(px(ACTION_SIZE)).child(actions)),
             )
             .into_any_element()
+    }
+
+    /// The buttons at the end of a line's row.
+    fn actions(&self, line: &Line, section: usize, number: usize, split_at: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let first_in_section = self.doc.sections[section].lines[0].id == line.id;
+        let last = all_lines(&self.doc).last().is_some_and(|l| l.id == line.id);
+        let actions: [_; ACTIONS] = [
+            (IconName::Pencil, "Edit text (double-click)", true, LineAction::Edit),
+            (IconName::Split, "Split before the selected word", split_at > 0, LineAction::Split(split_at)),
+            (IconName::Merge, "Merge with next line", !last, LineAction::Merge),
+            (
+                IconName::SeparatorHorizontal,
+                if first_in_section { "Join with previous section" } else { "Start a new section here" },
+                number > 1,
+                LineAction::ToggleSection,
+            ),
+            (IconName::Plus, "Insert line below", true, LineAction::Insert),
+            (IconName::Trash, "Delete line", true, LineAction::Delete),
+        ];
+        div().flex().children(actions.into_iter().enumerate().map(|(i, (icon, label, enabled, action))| {
+            let id = line.id.clone();
+            icon_button(SharedString::from(format!("action-{i}-{id}")), icon, label)
+                .xsmall()
+                .size(px(ACTION_SIZE))
+                .disabled(!enabled)
+                .on_click(cx.listener(move |this, _, window, cx| this.act(action, &id, window, cx)))
+        }))
     }
 
     fn act(&mut self, action: LineAction, line: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -384,7 +406,7 @@ impl LyricsList {
             }))
     }
 
-    fn chips(&self, line: &Line, lane: Lane, cx: &mut Context<Self>) -> Vec<Button> {
+    fn chips(&self, line: &Line, lane: Lane, cx: &mut Context<Self>) -> Vec<PlainButton> {
         let p = palette(cx);
         let words = lane_words(line, lane);
         let overlaps = overlapping(words);
@@ -401,12 +423,15 @@ impl LyricsList {
             };
             let time = |t: Option<f64>| t.map_or("–".into(), |t| format!("{t:.3}"));
             let begin = word.begin;
+            let tooltip: SharedString = state.tooltip(&time(word.begin), &time(word.end)).into();
             state
-                .style(Button::new(SharedString::from(format!("chip-{}-{lane:?}-{index}", line.id))), p, cx)
-                .label(word.text.clone())
-                .toggled(state.selected)
+                .style(PlainButton::new(SharedString::from(format!("chip-{}-{lane:?}-{index}", line.id))), p)
+                .child(SharedString::from(word.text.clone()))
+                .aria_toggled(if state.selected { Toggled::True } else { Toggled::False })
                 .accessibility_label(state.describe(&word.text))
-                .tooltip(state.tooltip(&time(word.begin), &time(word.end)))
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                // Taking focus from a click would make the next Space press the word instead of playing.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.click_count() == 2 {
                         this.start_editing(&at.line_id, window, cx);
@@ -466,7 +491,8 @@ impl ChipState {
         format!("{begin} → {end}{confidence}{overlap}")
     }
 
-    fn style(&self, button: Button, p: Palette, cx: &Context<LyricsList>) -> Button {
+    /// There can be hundreds of words in view, too many for the Kit's full button to keep up with the screen while they scroll.
+    fn style(&self, button: PlainButton, p: Palette) -> PlainButton {
         let clear = p.card.opacity(0.0);
         let (fill, text, border) = match self {
             _ if self.selected => (p.accent, p.accent_contrast, p.accent),
@@ -475,19 +501,21 @@ impl ChipState {
             _ if self.untimed => (clear, p.muted, p.faint),
             _ => (p.card, p.text, if p.card == p.raised { p.border_strong } else { clear }),
         };
-        let colors = ButtonCustomVariant::new(cx).color(fill).foreground(text).hover_foreground(text).hover(fill).active(fill);
         button
-            .custom(colors)
-            // At rest the Kit fills a custom button with a tint of its colour.
+            .flex_none()
+            .whitespace_nowrap()
+            .line_height(relative(1.25))
             .bg(fill)
-            .small()
+            .text_color(text)
+            // Not the accent colour, which fills a selected word.
+            .focus_visible(|s| s.border_color(p.info))
             .h(px(if self.backing { 24.0 } else { 26.0 }))
             .px(px(9.0))
             .rounded(px(8.0))
             .border_1()
             .border_color(border)
             .when(self.untimed && !self.selected, |b| b.border_dashed())
-            .text_size(px(if self.backing { 12.0 } else { 14.0 }))
+            .text_sm()
             .font_weight(FontWeight::MEDIUM)
             .when(self.backing, |b| b.italic())
             .when(self.next_tap, |b| b.border_2().border_color(p.info))
