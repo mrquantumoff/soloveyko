@@ -10,6 +10,7 @@ dirs = "6"
 icu_normalizer = "2"
 regex = "1"
 roxmltree = "0.21"
+md-5 = "0.10"
 sha2 = "0.10"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 ureq = "3"

@@ -7,11 +7,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use serde::Serialize;
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::separate::{Arch, MdxNet};
+use crate::aligner::{self, Ctc, Input};
+use crate::separate::{Arch, Layout, MdxNet, Spectral};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -20,10 +21,10 @@ pub enum Role {
     Separator,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Kind {
-    /// Meta Omnilingual ASR CTC: cased characters of every script, `audio` → `logits`.
-    Omnilingual,
+    Aligner(Ctc),
     Separator(Arch),
 }
 
@@ -32,7 +33,8 @@ pub struct RemoteFile {
     pub name: &'static str,
     pub url: &'static str,
     pub size: u64,
-    pub sha256: &'static str,
+    /// None when nobody published one, as for a file from a plain web address.
+    pub sha256: Option<&'static str>,
 }
 
 pub struct Model {
@@ -53,6 +55,8 @@ pub struct Model {
     pub languages: &'static str,
     /// The ONNX graph to load, relative to the model directory.
     pub entry: &'static str,
+    /// Where the user added it from; None for the built-in models.
+    pub source: Option<&'static str>,
 }
 
 macro_rules! hf {
@@ -61,6 +65,18 @@ macro_rules! hf {
     };
 }
 
+/// Meta Omnilingual ASR CTC: cased characters of every script.
+const OMNILINGUAL: Kind = Kind::Aligner(Ctc { input: Input::Waveform { normalize: true }, blank: 0, holds: false });
+
+/// 8 s chunks in, frame by frame, and masks out, bin by bin.
+const BS_ROFORMER: Spectral = Spectral {
+    hop: 441,
+    frames: 801,
+    input: Layout { first: 0, channel: 2, bin: 4, frame: 4100, part: 1 },
+    output: Layout { first: 0, channel: 2 * 801, bin: 4 * 801, frame: 2, part: 1 },
+    masks: true,
+};
+
 const OMNI_TOKENIZER_SHA: &str = "8aa11a1092142ef472537476ef6e76541123e2f0d789b79f3ebd119008240b1e";
 
 pub static CATALOG: &[Model] = &[
@@ -68,11 +84,11 @@ pub static CATALOG: &[Model] = &[
         id: "omni-300m",
         name: "Omnilingual 300M",
         role: Role::Aligner,
-        kind: Kind::Omnilingual,
+        kind: OMNILINGUAL,
         description: "Meta's Omnilingual ASR (CTC, 1,600+ languages). Small and fast; runs fine on CPU.",
         files: &[
-            RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-300M-v2-ONNX", "6c1096d65763f1d268a7ed61fe8874596f0a4eb8", "model.onnx"), size: 1_304_471_269, sha256: "5456d762fdd2f37de86999cddcd6829cee93ef0729f2cb485c5fc7830b0ebeeb" },
-            RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-300M-v2-ONNX", "6c1096d65763f1d268a7ed61fe8874596f0a4eb8", "tokenizer.model"), size: 91_481, sha256: OMNI_TOKENIZER_SHA },
+            RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-300M-v2-ONNX", "6c1096d65763f1d268a7ed61fe8874596f0a4eb8", "model.onnx"), size: 1_304_471_269, sha256: Some("5456d762fdd2f37de86999cddcd6829cee93ef0729f2cb485c5fc7830b0ebeeb") },
+            RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-300M-v2-ONNX", "6c1096d65763f1d268a7ed61fe8874596f0a4eb8", "tokenizer.model"), size: 91_481, sha256: Some(OMNI_TOKENIZER_SHA) },
         ],
         vram_mb: 2_500,
         ram_mb: 3_100,
@@ -80,17 +96,18 @@ pub static CATALOG: &[Model] = &[
         license: "Apache-2.0",
         languages: "1,600+ languages",
         entry: "model.onnx",
+        source: None,
     },
     Model {
         id: "omni-1b",
         name: "Omnilingual 1B",
         role: Role::Aligner,
-        kind: Kind::Omnilingual,
+        kind: OMNILINGUAL,
         description: "Omnilingual ASR 1B (fp16 weights). The best all-rounder in our tests on fast, mumbled and non-English rap.",
         files: &[
-            RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "fp16/model.onnx"), size: 1_327_125, sha256: "0940bddb44754fc3bc31860f4034eacb8e077a2b7b1fe9abd2184d2330bd7f64" },
-            RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "fp16/model.onnx.data"), size: 1_987_614_912, sha256: "8a27d62d90f8956de3ffa7eb7c4ce6807d6b34997152c1293c26415fce23d0a7" },
-            RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "tokenizer.model"), size: 91_481, sha256: OMNI_TOKENIZER_SHA },
+            RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "fp16/model.onnx"), size: 1_327_125, sha256: Some("0940bddb44754fc3bc31860f4034eacb8e077a2b7b1fe9abd2184d2330bd7f64") },
+            RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "fp16/model.onnx.data"), size: 1_987_614_912, sha256: Some("8a27d62d90f8956de3ffa7eb7c4ce6807d6b34997152c1293c26415fce23d0a7") },
+            RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "tokenizer.model"), size: 91_481, sha256: Some(OMNI_TOKENIZER_SHA) },
         ],
         vram_mb: 3_500,
         ram_mb: 6_900,
@@ -98,17 +115,18 @@ pub static CATALOG: &[Model] = &[
         license: "Apache-2.0",
         languages: "1,600+ languages",
         entry: "model.onnx",
+        source: None,
     },
     Model {
         id: "omni-3b",
         name: "Omnilingual 3B",
         role: Role::Aligner,
-        kind: Kind::Omnilingual,
+        kind: OMNILINGUAL,
         description: "Omnilingual ASR 3B (fp16 weights). Times words like 1B in our tests and transcribes clean vocals best, but runs slower and rates its own confidence low, so more words get flagged for review.",
         files: &[
-            RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-3B-v2-ONNX", "8fb58071aa9c65f99e3a0cbd6a1d2cb79400298f", "fp16/model.onnx"), size: 1_651_271, sha256: "af71f4451bcf228bfb550097332eb4fe8d2ab9f696ec866286ca79056d379590" },
-            RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-3B-v2-ONNX", "8fb58071aa9c65f99e3a0cbd6a1d2cb79400298f", "fp16/model.onnx.data"), size: 6_241_560_768, sha256: "854a5ada33031dd78f266d115d825082396044eb0495a4a8980306cc422dd6bd" },
-            RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-3B-v2-ONNX", "8fb58071aa9c65f99e3a0cbd6a1d2cb79400298f", "tokenizer.model"), size: 91_481, sha256: OMNI_TOKENIZER_SHA },
+            RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-3B-v2-ONNX", "8fb58071aa9c65f99e3a0cbd6a1d2cb79400298f", "fp16/model.onnx"), size: 1_651_271, sha256: Some("af71f4451bcf228bfb550097332eb4fe8d2ab9f696ec866286ca79056d379590") },
+            RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-3B-v2-ONNX", "8fb58071aa9c65f99e3a0cbd6a1d2cb79400298f", "fp16/model.onnx.data"), size: 6_241_560_768, sha256: Some("854a5ada33031dd78f266d115d825082396044eb0495a4a8980306cc422dd6bd") },
+            RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-3B-v2-ONNX", "8fb58071aa9c65f99e3a0cbd6a1d2cb79400298f", "tokenizer.model"), size: 91_481, sha256: Some(OMNI_TOKENIZER_SHA) },
         ],
         vram_mb: 7_600,
         ram_mb: 17_300,
@@ -116,17 +134,18 @@ pub static CATALOG: &[Model] = &[
         license: "Apache-2.0",
         languages: "1,600+ languages",
         entry: "model.onnx",
+        source: None,
     },
     Model {
         id: "omni-7b",
         name: "Omnilingual 7B",
         role: Role::Aligner,
-        kind: Kind::Omnilingual,
+        kind: OMNILINGUAL,
         description: "Omnilingual ASR 7B (fp16 weights). The largest model, but it timed rap vocals slightly worse than 1B and 3B in our tests. Needs about 16 GB of free GPU memory.",
         files: &[
-            RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-7B-v2-ONNX", "b291c0ff68e5b23232be49231d4d42fc4cff2c23", "fp16/model.onnx"), size: 3_500_941, sha256: "5db601452f6590bee00550f73064b74fee5d95f3fc8ca66e4d720289a6130d9f" },
-            RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-7B-v2-ONNX", "b291c0ff68e5b23232be49231d4d42fc4cff2c23", "fp16/model.onnx.data"), size: 13_093_906_624, sha256: "ce9d88bfd21c14b6ef69fdff5437b2b271c67a1be9b4dd048ee35d987a87decc" },
-            RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-7B-v2-ONNX", "b291c0ff68e5b23232be49231d4d42fc4cff2c23", "tokenizer.model"), size: 91_481, sha256: OMNI_TOKENIZER_SHA },
+            RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-7B-v2-ONNX", "b291c0ff68e5b23232be49231d4d42fc4cff2c23", "fp16/model.onnx"), size: 3_500_941, sha256: Some("5db601452f6590bee00550f73064b74fee5d95f3fc8ca66e4d720289a6130d9f") },
+            RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-7B-v2-ONNX", "b291c0ff68e5b23232be49231d4d42fc4cff2c23", "fp16/model.onnx.data"), size: 13_093_906_624, sha256: Some("ce9d88bfd21c14b6ef69fdff5437b2b271c67a1be9b4dd048ee35d987a87decc") },
+            RemoteFile { name: "tokenizer.model", url: hf!("EmreAkgul/omniASR-CTC-7B-v2-ONNX", "b291c0ff68e5b23232be49231d4d42fc4cff2c23", "tokenizer.model"), size: 91_481, sha256: Some(OMNI_TOKENIZER_SHA) },
         ],
         vram_mb: 14_500,
         ram_mb: 35_500,
@@ -134,44 +153,47 @@ pub static CATALOG: &[Model] = &[
         license: "Apache-2.0",
         languages: "1,600+ languages",
         entry: "model.onnx",
+        source: None,
     },
     Model {
         id: "mdx-voc-ft",
         name: "UVR MDX-Net Voc FT",
         role: Role::Separator,
-        kind: Kind::Separator(Arch::MdxNet(MdxNet { n_fft: 7680, dim_f: 3072, dim_t: 256, compensate_permille: 1021 })),
+        kind: Kind::Separator(Arch::MdxNet(MdxNet { n_fft: 7680, dim_f: 3072, dim_t: 256, compensate_permille: 1021, predicts_music: false })),
         description: "Removes the beat before aligning. Fast on GPU and usable on CPU.",
-        files: &[RemoteFile { name: "model.onnx", url: "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx", size: 66_762_490, sha256: "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111" }],
+        files: &[RemoteFile { name: "model.onnx", url: "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx", size: 66_762_490, sha256: Some("534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111") }],
         vram_mb: 2_600,
         ram_mb: 2_500,
         cpu_secs_per_min: 25,
         license: "UVR public model (terms unverified)",
         languages: "any",
         entry: "model.onnx",
+        source: None,
     },
     Model {
         id: "kim-vocal-2",
         name: "UVR MDX-Net Kim Vocal 2",
         role: Role::Separator,
-        kind: Kind::Separator(Arch::MdxNet(MdxNet { n_fft: 7680, dim_f: 3072, dim_t: 256, compensate_permille: 1009 })),
+        kind: Kind::Separator(Arch::MdxNet(MdxNet { n_fft: 7680, dim_f: 3072, dim_t: 256, compensate_permille: 1009, predicts_music: false })),
         description: "Kimberley Jensen's vocal model on the same network as Voc FT, trained separately. Same speed and memory, and it timed lines the same in our tests.",
-        files: &[RemoteFile { name: "model.onnx", url: "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/Kim_Vocal_2.onnx", size: 66_759_214, sha256: "ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b" }],
+        files: &[RemoteFile { name: "model.onnx", url: "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/Kim_Vocal_2.onnx", size: 66_759_214, sha256: Some("ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b") }],
         vram_mb: 2_600,
         ram_mb: 2_500,
         cpu_secs_per_min: 25,
         license: "UVR public model (terms unverified)",
         languages: "any",
         entry: "model.onnx",
+        source: None,
     },
     Model {
         id: "bs-roformer",
         name: "BS-RoFormer (viperx 1297)",
         role: Role::Separator,
-        kind: Kind::Separator(Arch::BsRoformer),
+        kind: Kind::Separator(Arch::Spectral(BS_ROFORMER)),
         description: "A band-split transformer that separates vocals far more cleanly than the MDX-Net models (12.9 dB vocal SDR on MUSDB18-HQ), so the aligner hears the words better, though line timing matched Voc FT in our tests. About 7x slower than Voc FT on a GPU and very slow on the CPU.",
         files: &[
-            RemoteFile { name: "bs_roformer_ep317_sdr12.9755.onnx", url: hf!("xycld/BS-RoFormer-ONNX", "f020228f4d25616c8ff4146c339c33687c0be43f", "bs_roformer_ep317_sdr12.9755.onnx"), size: 4_870_922, sha256: "357837834747cbf3cd680bfab33f9bfd08b99d493d8dfabc84b92e59e4fcfe73" },
-            RemoteFile { name: "bs_roformer_ep317_sdr12.9755.onnx.data", url: hf!("xycld/BS-RoFormer-ONNX", "f020228f4d25616c8ff4146c339c33687c0be43f", "bs_roformer_ep317_sdr12.9755.onnx.data"), size: 639_959_040, sha256: "3f3677f7ed3801f7415db4b4c900e6e81f4f41d5b4bc83c0bf899c353b2f9995" },
+            RemoteFile { name: "bs_roformer_ep317_sdr12.9755.onnx", url: hf!("xycld/BS-RoFormer-ONNX", "f020228f4d25616c8ff4146c339c33687c0be43f", "bs_roformer_ep317_sdr12.9755.onnx"), size: 4_870_922, sha256: Some("357837834747cbf3cd680bfab33f9bfd08b99d493d8dfabc84b92e59e4fcfe73") },
+            RemoteFile { name: "bs_roformer_ep317_sdr12.9755.onnx.data", url: hf!("xycld/BS-RoFormer-ONNX", "f020228f4d25616c8ff4146c339c33687c0be43f", "bs_roformer_ep317_sdr12.9755.onnx.data"), size: 639_959_040, sha256: Some("3f3677f7ed3801f7415db4b4c900e6e81f4f41d5b4bc83c0bf899c353b2f9995") },
         ],
         vram_mb: 11_000,
         ram_mb: 8_900,
@@ -179,11 +201,17 @@ pub static CATALOG: &[Model] = &[
         license: "MIT (ONNX export); weights trained by viperx, terms unverified",
         languages: "any",
         entry: "bs_roformer_ep317_sdr12.9755.onnx",
+        source: None,
     },
 ];
 
+/// The built-in models, then the ones the user added.
+pub fn all() -> Vec<&'static Model> {
+    CATALOG.iter().chain(crate::custom::models()).collect()
+}
+
 pub fn get(id: &str) -> Option<&'static Model> {
-    CATALOG.iter().find(|m| m.id == id)
+    CATALOG.iter().find(|m| m.id == id).or_else(|| crate::custom::models().into_iter().find(|m| m.id == id))
 }
 
 pub fn models_dir() -> PathBuf {
@@ -201,11 +229,16 @@ impl Model {
         self.dir().join(self.entry)
     }
 
-    /// The graph to hand ONNX Runtime. The BS-RoFormer export keeps shape tensors in its weights file,
-    /// which the runtime can't read during shape inference, so it loads a copy with those inlined.
+    /// The graph to hand ONNX Runtime. Separators with a weights file may keep shape tensors in it, which the
+    /// runtime can't read during shape inference, so it loads a copy with those inlined. A checkpoint gets a
+    /// graph written for it.
     pub fn session_path(&self) -> Result<PathBuf> {
         match self.kind {
-            Kind::Separator(Arch::BsRoformer) => crate::onnx_inline::prepare(&self.entry_path()),
+            Kind::Separator(_) if self.files.len() > 1 => crate::onnx_inline::prepare(&self.entry_path()),
+            Kind::Aligner(_) if self.entry.ends_with(".safetensors") => {
+                let weights: Vec<&str> = self.files.iter().map(|f| f.name).filter(|n| n.ends_with(".safetensors")).collect();
+                crate::native::prepare(&self.dir(), &weights, aligner::INPUT)
+            }
             _ => Ok(self.entry_path()),
         }
     }
@@ -266,14 +299,24 @@ impl std::fmt::Display for SlowConnection {
 }
 impl std::error::Error for SlowConnection {}
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .user_agent("soloveyko/0.1")
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_per_read(Some(Duration::from_secs(30)))
+        .redirect_auth_headers(ureq::config::RedirectAuthHeaders::SameHost)
         .build()
         .into()
+}
+
+/// A request for `url`, signed in to Hugging Face with `HF_TOKEN` when it is set, for private and gated models.
+pub(crate) fn request(agent: &ureq::Agent, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+    let request = agent.get(url);
+    match std::env::var("HF_TOKEN") {
+        Ok(token) if url.starts_with("https://huggingface.co/") && !token.is_empty() => request.header("Authorization", format!("Bearer {token}")),
+        _ => request,
+    }
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -290,6 +333,12 @@ fn fetch(file: &RemoteFile, dest: &Path, cancel: &AtomicBool, progress: &mut dyn
     }
     fs::create_dir_all(dest.parent().context("no parent dir")?)?;
     let part = with_suffix(dest, ".part");
+    if let Some(from) = file.url.strip_prefix(crate::hub::DISK) {
+        fs::copy(from, &part).with_context(|| format!("copying {from}"))?;
+        ensure!(fs::metadata(&part)?.len() == file.size, "{from} has changed since the model was added");
+        progress(file.size);
+        return Ok(fs::rename(&part, dest)?);
+    }
     let log = with_suffix(dest, ".part.chunks");
     fetch_chunks(file, &part, &log, cancel, progress)?;
     let mut hasher = Sha256::new();
@@ -303,10 +352,10 @@ fn fetch(file: &RemoteFile, dest: &Path, cancel: &AtomicBool, progress: &mut dyn
         hasher.update(&buf[..n]);
     }
     fs::remove_file(&log).ok();
-    let got = format!("{:x}", hasher.finalize());
-    if got != file.sha256 {
+    let got: String = format!("{:x}", hasher.finalize());
+    if let Some(expected) = file.sha256.filter(|e| *e != got) {
         fs::remove_file(&part).ok();
-        bail!("checksum mismatch for {}: got {got}, expected {}", file.url, file.sha256);
+        bail!("checksum mismatch for {}: got {got}, expected {expected}", file.url);
     }
     fs::rename(&part, dest)?;
     Ok(())
@@ -398,8 +447,9 @@ fn fetch_range(
     cancel: &AtomicBool,
     downloaded: &AtomicU64,
 ) -> Result<()> {
-    let resp = agent.get(url).header("Range", &format!("bytes={}-{}", *pos, end - 1)).call().with_context(|| format!("downloading {url}"))?;
-    if resp.status() != 206 {
+    let resp = request(agent, url).header("Range", &format!("bytes={}-{}", *pos, end - 1)).call().with_context(|| format!("downloading {url}"))?;
+    // Small files come whole from servers that don't bother with ranges for them.
+    if resp.status() != 206 && !(*pos == 0 && resp.body().content_length() == Some(end)) {
         bail!("{url} does not support ranged downloads (HTTP {})", resp.status());
     }
     out.seek(SeekFrom::Start(*pos))?;

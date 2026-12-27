@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use crate::engine::Device;
-use crate::models::{CATALOG, Model, Role};
+use crate::models::{self, Model, Role};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -237,9 +237,9 @@ fn recommendation_text(info: &SystemInfo) -> String {
     }
 }
 
-/// Every catalog entry with its fit on this machine.
+/// Every model with its fit on this machine.
 pub fn fits(info: &SystemInfo) -> Vec<(&'static Model, Fit, String)> {
-    CATALOG.iter().map(|m| {
+    models::all().into_iter().map(|m| {
         let (fit, why) = info.fit(m);
         (m, fit, why)
     }).collect()

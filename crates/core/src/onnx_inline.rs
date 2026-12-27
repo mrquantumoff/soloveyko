@@ -6,7 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
+
+use crate::proto::{fields, put};
 
 /// Tensors up to this size move into the graph.
 const INLINE_BYTES: u64 = 4096;
@@ -22,65 +24,6 @@ pub fn prepare(model: &Path) -> Result<PathBuf> {
         std::fs::rename(&tmp, &out)?;
     }
     Ok(out)
-}
-
-/// One protobuf field: its number, wire type and the encoded value (without the key).
-struct Field<'a> {
-    number: u64,
-    wire: u64,
-    value: &'a [u8],
-}
-
-fn varint(buf: &[u8], pos: &mut usize) -> Result<u64> {
-    let mut v = 0u64;
-    for shift in (0..64).step_by(7) {
-        let b = *buf.get(*pos).context("truncated varint")?;
-        *pos += 1;
-        v |= u64::from(b & 0x7f) << shift;
-        if b & 0x80 == 0 {
-            return Ok(v);
-        }
-    }
-    bail!("varint too long")
-}
-
-fn fields(buf: &[u8]) -> Result<Vec<Field<'_>>> {
-    let mut out = Vec::new();
-    let mut pos = 0;
-    while pos < buf.len() {
-        let key = varint(buf, &mut pos)?;
-        let start = pos;
-        let len = match key & 7 {
-            0 => {
-                varint(buf, &mut pos)?;
-                0
-            }
-            1 => 8,
-            2 => varint(buf, &mut pos)? as usize,
-            5 => 4,
-            w => bail!("unsupported wire type {w}"),
-        };
-        let value_start = if key & 7 == 2 { pos } else { start };
-        pos = if key & 7 == 0 { pos } else { value_start + len };
-        out.push(Field { number: key >> 3, wire: key & 7, value: buf.get(value_start..pos).context("truncated field")? });
-    }
-    Ok(out)
-}
-
-fn put_varint(out: &mut Vec<u8>, mut v: u64) {
-    while v >= 0x80 {
-        out.push((v as u8) | 0x80);
-        v >>= 7;
-    }
-    out.push(v as u8);
-}
-
-fn put(out: &mut Vec<u8>, number: u64, wire: u64, value: &[u8]) {
-    put_varint(out, number << 3 | wire);
-    if wire == 2 {
-        put_varint(out, value.len() as u64);
-    }
-    out.extend_from_slice(value);
 }
 
 /// Re-encodes `buf`, replacing the length-delimited fields numbered `number` with `edit`'s result.

@@ -3,27 +3,60 @@
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
-use anyhow::{Context, Result, ensure};
-use ort::session::Session;
-use ort::value::TensorRef;
+use anyhow::{Context, Result, bail, ensure};
+use icu_normalizer::DecomposingNormalizerBorrowed;
+use ort::session::{Session, SessionInputValue};
+use ort::value::{Tensor, TensorRef};
 use serde::{Deserialize, Serialize};
 
-use crate::ctc::{Pin, viterbi};
+use crate::ctc::{BLANK, Pin, viterbi};
+use crate::fbank::{self, Fbank};
 use crate::models::{Kind, Model};
-use crate::spm;
+use crate::vocab;
 
 pub const SAMPLE_RATE: usize = 16_000;
 const CONTEXT: usize = 2 * SAMPLE_RATE;
 /// wav2vec2-style encoders emit one frame per 320 samples (20 ms).
-const HOP: usize = 320;
+pub const HOP: usize = 320;
 
 /// Omnilingual's encoder normalizes each window with this epsilon.
 const NORM_EPS: f64 = 1e-5;
 /// Seconds of audio per model run (plus context); longer windows cost quadratic attention memory.
 const WINDOW: usize = 15 * SAMPLE_RATE;
+/// Samples in every model run.
+pub const INPUT: usize = WINDOW + 2 * CONTEXT;
+
+/// What the wildcard costs per frame in models that hold their letters. Free, it would take all but the clearest
+/// moment of each letter, which is often not its first. -0.6 scored best of 0 to -2.5 in the eval tool's `STAR` sweep.
+const HELD_STAR: f32 = -0.6;
+
+/// What a CTC model wants to hear and how it says "nothing".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ctc {
+    pub input: Input,
+    /// The output class for "no character here".
+    pub blank: u32,
+    /// The model marks each letter for as long as it is sung. Most mark only a moment of it.
+    #[serde(default)]
+    pub holds: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Input {
+    /// 16 kHz samples, at zero mean and unit variance if `normalize`.
+    Waveform { normalize: bool },
+    /// The log-mel features of w2v-BERT.
+    Fbank,
+}
 
 pub struct Aligner {
     session: Session,
+    ctc: Ctc,
+    audio_input: String,
+    /// Some exports also ask which samples are padding. None are.
+    mask_input: Option<String>,
+    fbank: Fbank,
     /// Lowercase character → output class.
     chars: HashMap<char, u32>,
     /// (lowercase, uppercase) class pairs whose probabilities are merged, since lyric capitalization is arbitrary.
@@ -33,10 +66,17 @@ pub struct Aligner {
 }
 
 impl Aligner {
-    /// Wraps an Omnilingual CTC `session` (`audio` → `logits`), reading the model's SentencePiece vocabulary.
+    /// Wraps a CTC `session` (audio in, one row of character scores every 20 ms out) with `model`'s vocabulary.
     pub fn new(model: &Model, session: Session) -> Result<Self> {
-        ensure!(model.kind == Kind::Omnilingual, "{} is not an aligner", model.name);
-        let pieces = spm::pieces(&std::fs::read(model.dir().join("tokenizer.model"))?)?;
+        let Kind::Aligner(ctc) = model.kind else { bail!("{} is not an aligner", model.name) };
+        let mut names = session.inputs().iter().map(|i| i.name().to_string());
+        let audio_input = names.next().context("the model takes no input")?;
+        let mask_input = names.next();
+        ensure!(mask_input.as_ref().is_none_or(|n| n.contains("mask")) && names.next().is_none(), "{} wants inputs we don't have", model.name);
+        let mut pieces = vocab::load(&model.dir())?;
+        ensure!((ctc.blank as usize) < pieces.len(), "{} has no blank class {}", model.name, ctc.blank);
+        // Rows are reordered the same way, so the blank comes first whatever the model.
+        pieces.swap(BLANK as usize, ctc.blank as usize);
         let mut chars = HashMap::new();
         for (id, piece) in pieces.iter().enumerate() {
             let mut it = piece.chars();
@@ -54,18 +94,25 @@ impl Aligner {
                 (u != c).then(|| chars.get(&u).map(|&upper| (lower, upper))).flatten()
             })
             .collect();
-        Ok(Aligner { session, chars, fold, pieces })
+        Ok(Aligner { session, ctc, audio_input, mask_input, fbank: Fbank::default(), chars, fold, pieces })
     }
 
     pub fn tokenize(&self, word: &str) -> Vec<u32> {
         let lower = word.replace(['’', '‘', 'ʼ'], "'").to_lowercase();
         let lookup = |c: char| self.chars.get(&c).or_else(|| c.to_uppercase().next().and_then(|u| self.chars.get(&u))).copied();
-        let direct: Vec<u32> = lower.chars().filter_map(lookup).collect();
-        if !direct.is_empty() || lower.chars().all(|c| !c.is_alphanumeric()) {
-            return direct;
-        }
-        // A word in a script the vocabulary lacks: romanize it.
-        deunicode::deunicode(&lower).chars().filter_map(lookup).collect()
+        // A character the vocabulary lacks is written with the ones it has: without its accents, taken apart
+        // (Hangul syllables), or else romanized.
+        let spell = |c: char| -> Vec<u32> {
+            if let Some(id) = lookup(c) {
+                return vec![id];
+            }
+            if !c.is_alphanumeric() {
+                return Vec::new();
+            }
+            let parts: Vec<u32> = DecomposingNormalizerBorrowed::new_nfkd().normalize_iter(std::iter::once(c)).filter_map(lookup).collect();
+            if parts.is_empty() { deunicode::deunicode_char(c).unwrap_or("").to_lowercase().chars().filter_map(lookup).collect() } else { parts }
+        };
+        lower.chars().flat_map(spell).collect()
     }
 
     /// What the model hears, ignoring the lyrics: best class per frame, repeats collapsed, blanks dropped.
@@ -74,7 +121,7 @@ impl Aligner {
         let mut prev = u32::MAX;
         for row in em.logp.chunks(em.vocab) {
             let best = row[..em.vocab - 1].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(i, _)| i as u32);
-            if best != prev && best != crate::ctc::BLANK {
+            if best != prev && best != BLANK {
                 out.push_str(self.pieces.get(best as usize).map_or("", String::as_str));
             }
             prev = best;
@@ -91,31 +138,50 @@ impl Aligner {
         padded[CONTEXT..CONTEXT + wav.len()].copy_from_slice(wav);
         let ctx_frames = CONTEXT / HOP;
         let win_frames = window / HOP;
+        let star = if self.ctc.holds { HELD_STAR } else { 0.0 };
         let mut logp = Vec::new();
         let mut vocab = 0;
         for w in 0..windows {
             ensure!(!cancel.load(std::sync::atomic::Ordering::Relaxed), "cancelled");
-            let mut input = padded[w * window..w * window + window + 2 * CONTEXT].to_vec();
-            normalize(&mut input, NORM_EPS);
-            let len = input.len();
-            let outputs = self.session.run(ort::inputs!["audio" => TensorRef::from_array_view(([1usize, len], &input[..]))?])?;
+            let mut input = padded[w * window..w * window + INPUT].to_vec();
+            let shape = match self.ctc.input {
+                Input::Waveform { normalize } => {
+                    if normalize {
+                        standardize(&mut input, NORM_EPS);
+                    }
+                    vec![1, INPUT]
+                }
+                Input::Fbank => {
+                    input = self.fbank.features(&input);
+                    vec![1, fbank::frames(INPUT), fbank::MELS * fbank::STRIDE]
+                }
+            };
+            let steps = shape[1];
+            let mut inputs: Vec<(String, SessionInputValue)> = vec![(self.audio_input.clone(), TensorRef::from_array_view((shape, &input[..]))?.into())];
+            if let Some(mask) = &self.mask_input {
+                inputs.push((mask.clone(), Tensor::from_array(([1, steps], vec![1i64; steps]))?.into()));
+            }
+            let outputs = self.session.run(inputs)?;
             let (shape, out) = outputs[0].try_extract_tensor::<f32>()?;
+            ensure!(shape.len() == 3, "the model returned a {}-dimensional result, not one row per frame", shape.len());
             let (frames, v) = (shape[1] as usize, shape[2] as usize);
             vocab = v + 1;
-            ensure!(frames >= ctx_frames + win_frames, "model returned {frames} frames for a window");
+            ensure!(frames >= ctx_frames + win_frames && frames <= INPUT / HOP, "the model returned {frames} frames for a window; {} are needed", INPUT / HOP - 1);
+            ensure!(v >= self.pieces.len(), "the model scores {v} characters but lists {}", self.pieces.len());
             let mut row = vec![0f32; v];
             for f in ctx_frames..ctx_frames + win_frames {
                 row.copy_from_slice(&out[f * v..(f + 1) * v]);
                 let max = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
                 let lse = max + row.iter().map(|x| (x - max).exp()).sum::<f32>().ln();
                 row.iter_mut().for_each(|x| *x -= lse);
+                row.swap(BLANK as usize, self.ctc.blank as usize);
                 for &(lo, up) in &self.fold {
                     let (a, b) = (row[lo as usize], row[up as usize]);
                     let m = a.max(b);
                     row[lo as usize] = m + ((a - m).exp() + (b - m).exp()).ln();
                 }
                 logp.extend_from_slice(&row);
-                logp.push(0.0);
+                logp.push(star);
             }
             progress((w + 1) as f32 / windows as f32);
         }
@@ -143,13 +209,18 @@ impl Emissions {
         self.frames as f64 * self.frame_secs
     }
 
+    /// Makes the wildcard cost `logp` per frame.
+    pub fn set_star(&mut self, logp: f32) {
+        self.logp.iter_mut().skip(self.vocab - 1).step_by(self.vocab).for_each(|v| *v = logp);
+    }
+
     fn star(&self) -> u32 {
         self.vocab as u32 - 1
     }
 }
 
 /// Zero-mean, unit-variance, as the model's feature extractor does.
-fn normalize(x: &mut [f32], eps: f64) {
+fn standardize(x: &mut [f32], eps: f64) {
     let n = x.len() as f64;
     let mean = x.iter().map(|&v| v as f64).sum::<f64>() / n;
     let var = x.iter().map(|&v| (v as f64 - mean).powi(2)).sum::<f64>() / n;
