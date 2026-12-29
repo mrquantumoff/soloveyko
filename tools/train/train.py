@@ -89,6 +89,7 @@ def main():
     args = p.parse_args()
     import bitsandbytes as bnb
 
+    torch.cuda.set_per_process_memory_fraction(0.65)  # leaves room for the desktop
     args.out.mkdir(parents=True, exist_ok=True)
     songs = [s for s in read(args.aligned).values() if s["ok"]]
     train = [s for s in songs if s["split"] == "train"]
@@ -154,21 +155,27 @@ def main():
             lengths = mask.sum(1).tolist()
             mask_features(x, lengths)
             targets = [torch.tensor([vocab["|" if c == " " else c] for c in t]) for t in (c.text for c in batch)]
-            with torch.autocast("cuda", torch.bfloat16):
-                hidden = model.wav2vec2_bert(input_features=x, attention_mask=mask)[0]
-            logp = model.lm_head(model.dropout(hidden).float()).log_softmax(-1).transpose(0, 1)
-            sizes = torch.tensor([len(t) for t in targets])
-            loss = torch.nn.functional.ctc_loss(logp, torch.cat(targets).cuda(), torch.tensor(lengths), sizes, blank=0, reduction="sum", zero_infinity=True) / sizes.sum()
-            loss.backward()
-            norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            if torch.isfinite(norm):
+            try:
+                with torch.autocast("cuda", torch.bfloat16):
+                    hidden = model.wav2vec2_bert(input_features=x, attention_mask=mask)[0]
+                logp = model.lm_head(model.dropout(hidden).float()).log_softmax(-1).transpose(0, 1)
+                sizes = torch.tensor([len(t) for t in targets])
+                loss = torch.nn.functional.ctc_loss(logp, torch.cat(targets).cuda(), torch.tensor(lengths), sizes, blank=0, reduction="sum", zero_infinity=True) / sizes.sum()
+                loss.backward()
+                norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item()
+                losses.append(loss.item())
+            except torch.OutOfMemoryError:
+                # Another program took the memory. Do without this batch rather than stop.
+                hidden = logp = loss = None
+                norm = math.nan
+                torch.cuda.empty_cache()
+            if math.isfinite(norm):
                 optimizer.step()
             else:
                 bad += 1
             optimizer.zero_grad(set_to_none=True)
             schedule.step()
-            losses.append(loss.item())
-            if (step + 1) % 50 == 0:
+            if (step + 1) % 50 == 0 and losses:
                 note(step=step + 1, loss=round(sum(losses) / len(losses), 4), bad=bad, secs=round((time.time() - began) / (step + 1 - first), 2), gib=round(torch.cuda.max_memory_allocated() / 2**30, 1))
                 losses.clear()
             if (step + 1) % args.check == 0 or step + 1 == len(plan):
