@@ -36,14 +36,14 @@ def errors(model, songs: list[dict], work, vocab, features, limit=8) -> dict[str
     for s in songs:
         cut = clips(s, None)
         todo += [(s, c) for c in cut[:: max(1, -(-len(cut) // limit))]]
-    todo.sort(key=lambda x: x[1][1] - x[1][0])
+    todo.sort(key=lambda x: x[1].end - x[1].start)
     total = collections.defaultdict(lambda: [0, 0])
     for k in range(0, len(todo), 24):
         part = todo[k:k + 24]
-        x, mask = features([torch.from_numpy(audio(work, s["id"], a * HOP, b * HOP)).cuda() for s, (a, b, _) in part])
+        x, mask = features([torch.from_numpy(audio(work, s["id"], a * HOP, b * HOP)).cuda() for s, (a, b, *_) in part])
         with torch.autocast("cuda", torch.bfloat16):
             y = model(input_features=x, attention_mask=mask).logits.argmax(-1).cpu().tolist()
-        for (s, (_, _, text)), ids, n in zip(part, y, mask.sum(1).tolist()):
+        for (s, (_, _, text, _)), ids, n in zip(part, y, mask.sum(1).tolist()):
             t = total[s["lang"]]
             t[0] += distance(spell(ids[:n], letters), text)
             t[1] += len(text)

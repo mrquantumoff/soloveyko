@@ -1,5 +1,6 @@
 """Cuts aligned songs (align.py's output) into training clips."""
-import collections, json, pathlib, random, re
+import collections, itertools, json, pathlib, random, re
+from typing import NamedTuple
 
 from songs import split
 
@@ -67,8 +68,17 @@ def uncensor(lines: list[dict], other: list[dict]):
                 lines[i] = max(near, key=lambda o: o["score"]) | {"ok": True}
 
 
-def cuts(song: dict) -> list[tuple[int, int, str] | None]:
-    """The song as pieces (from, to, text) that meet in the gaps between words, with None where lyrics can't be trusted."""
+class Cut(NamedTuple):
+    """Part of a song, in frames. `onsets` are the words whose start is well known: (frame, place in the text)."""
+    start: int
+    end: int
+    text: str
+    onsets: list[tuple[int, int]]
+
+
+def cuts(song: dict) -> list[tuple[int, int, str, bool] | None]:
+    """The song as pieces (from, to, text, timed well) that meet in the gaps between words, with None where lyrics can't
+    be trusted."""
     pieces: list = []
     lines = song["lines"]
     for n, line in enumerate(lines):
@@ -76,27 +86,29 @@ def cuts(song: dict) -> list[tuple[int, int, str] | None]:
             pieces.append(None)
         elif line["score"] > SURE:
             words = line["text"].split()
-            pieces += [(a, b, w) if b - a <= LONGEST_WORD else None for (a, b), w in zip(line["words"], words)]
+            pieces += [(a, b, w, True) if b - a <= LONGEST_WORD else None for (a, b), w in zip(line["words"], words)]
         else:
             # The model may be wrong about where it is, so trust the time it came with.
             start = line["at"] if line["at"] is not None else line["start"]
             after = next((l["at"] if l["at"] is not None else l["start"] for l in lines[n + 1:n + 2]), min(line["end"] + 25, song["frames"]))
             end = max(start + 1, min(after, max(line["end"], start + 50)))
-            pieces.append((start, end, line["text"]) if end - start <= LONGEST_LINE else None)
+            pieces.append((start, end, line["text"], False) if end - start <= LONGEST_LINE else None)
     return pieces
 
 
-def clips(song: dict, rng: random.Random | None, shortest=250, longest=1250) -> list[tuple[int, int, str]]:
-    """Clips (from frame, to frame, text). With `rng`, lengths and places are random; without, as long as they can be."""
+def clips(song: dict, rng: random.Random | None, shortest=250, longest=1250) -> list[Cut]:
+    """Clips to train or score on. With `rng`, lengths and places are random; without, as long as they can be."""
     out, run = [], []
 
     def close(after: int):
         if run:
-            begin = max(run[0][0] - (rng.randint(3, 60) if rng else 15), run[0][3])
+            begin = max(run[0][0] - (rng.randint(3, 60) if rng else 15), run[0][4])
             end = min(run[-1][1] + (rng.randint(5, 60) if rng else 25), after)
             text = " ".join(p[2] for p in run)
-            if end - begin >= 100 and len(text) >= 5 and end - begin > 1.3 * len(text):
-                out.append((begin, end, text))
+            whole = max(p[1] for p in run) <= end + 5
+            if whole and end - begin >= 100 and len(text) >= 5 and end - begin > 1.3 * len(text):
+                places = itertools.accumulate((len(p[2]) + 1 for p in run), initial=0)
+                out.append(Cut(begin, end, text, [(p[0], at) for p, at in zip(run, places) if p[3]]))
         run.clear()
 
     limit = rng.randint(shortest, longest) if rng else 750
@@ -106,14 +118,14 @@ def clips(song: dict, rng: random.Random | None, shortest=250, longest=1250) -> 
             close(last + 5)
             skipped = True
             continue
-        a, b, text = piece
+        a, b, text, sure = piece
         if skipped:
             last, skipped = max(last, a - 5), False
         between = (last + a) // 2 if a > last else a
         if run and (b - run[0][0] > limit or a - last > 400 or a < run[-1][0]):
             close(between)
             limit = rng.randint(shortest, longest) if rng else 750
-        run.append((a, b, text, between))
+        run.append((a, b, text, sure, between))
         last = max(last, b)
     close(song["frames"])
     return out
@@ -127,6 +139,6 @@ if __name__ == "__main__":
     for part in ("train", "dev", "test"):
         chosen = [s for s in songs.values() if s["split"] == part and s["ok"]]
         cut = [c for s in chosen for c in clips(s, random.Random(0) if part == "train" else None)]
-        print(part, len(chosen), "songs", dict(collections.Counter(s["lang"] for s in chosen)), len(cut), "clips", f"{sum(b - a for a, b, _ in cut) / 180000:.1f} h")
+        print(part, len(chosen), "songs", dict(collections.Counter(s["lang"] for s in chosen)), len(cut), "clips", f"{sum(b - a for a, b, *_ in cut) / 180000:.1f} h")
         if part != "train":
             print("   ", collections.Counter(s["artist"] for s in chosen).most_common(60))
