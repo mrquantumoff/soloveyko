@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Scores a model on held-out songs: letters it gets wrong, and how far lines land from their times when it isn't told them.
 
-    evaluate.py <work dir> <aligned.jsonl> <model dir> [dev|test]
+    evaluate.py <work dir> <aligned.jsonl> <model dir> [dev|test|known]
+
+`known` is scored by artist, the others by language.
 """
 import collections, json, pathlib, statistics as st, sys
 from concurrent.futures import ProcessPoolExecutor
@@ -11,7 +13,7 @@ import numpy as np, torch
 from align import align
 from dataset import clips, read
 from features import Features, load
-from songs import HOP, audio
+from songs import HOP, audio, lead
 
 
 def distance(a: str, b: str) -> int:
@@ -30,7 +32,7 @@ def spell(ids, letters: dict[int, str]) -> str:
 
 @torch.inference_mode()
 def errors(model, songs: list[dict], work, vocab, features, limit=8) -> dict[str, tuple[int, int]]:
-    """Wrong and total letters per language, over up to `limit` clips of each song."""
+    """Wrong and total letters per language or `group`, over up to `limit` clips of each song."""
     letters = {v: k for k, v in vocab.items()}
     todo = []
     for s in songs:
@@ -44,7 +46,7 @@ def errors(model, songs: list[dict], work, vocab, features, limit=8) -> dict[str
         with torch.autocast("cuda", torch.bfloat16):
             y = model(input_features=x, attention_mask=mask).logits.argmax(-1).cpu().tolist()
         for (s, (_, _, text, _)), ids, n in zip(part, y, mask.sum(1).tolist()):
-            t = total[s["lang"]]
+            t = total[s.get("group", s["lang"])]
             t[0] += distance(spell(ids[:n], letters), text)
             t[1] += len(text)
     return {k: tuple(v) for k, v in total.items()}
@@ -60,7 +62,7 @@ def _place(logp, song, vocab):
 
 @torch.inference_mode()
 def places(model, songs: list[dict], work, vocab, features) -> dict[str, list[list[float]]]:
-    """How many seconds after its time each line starts, per song and language, aligned without the times."""
+    """How many seconds after its time each line starts, per song and language or `group`, aligned without the times."""
     out, jobs = collections.defaultdict(list), []
     with ProcessPoolExecutor(12) as pool:
         for s in songs:
@@ -73,7 +75,7 @@ def places(model, songs: list[dict], work, vocab, features) -> dict[str, list[li
                     y = model(input_features=x, attention_mask=mask).logits
                 y = y.float().log_softmax(-1).half()
                 pieces += [row[b - a:min(b - a + 1300, int(m.sum()))] for (a, b), row, m in zip(begins[k:k + 8], y, mask)]
-            jobs.append((s["lang"], pool.submit(_place, torch.cat(pieces).cpu().numpy(), s, vocab)))
+            jobs.append((s.get("group", s["lang"]), pool.submit(_place, torch.cat(pieces).cpu().numpy(), s, vocab)))
         for lang, job in jobs:
             if (r := job.result()) is not None:
                 out[lang].append(r)
@@ -83,6 +85,8 @@ def places(model, songs: list[dict], work, vocab, features) -> dict[str, list[li
 def main():
     work, model_dir, part = pathlib.Path(sys.argv[1]), sys.argv[3], (sys.argv[4:] or ["test"])[0]
     songs = [s for s in read(pathlib.Path(sys.argv[2])).values() if s["split"] == part and s["ok"]]
+    if part == "known":
+        songs = [s | {"group": lead(s["artist"])} for s in songs]
     vocab = json.loads((pathlib.Path(model_dir) / "vocab.json").read_text())
     model, features = load(model_dir).eval(), Features()
     wrong = errors(model, songs, work, vocab, features)

@@ -1,5 +1,5 @@
 """The library as training data: which lyrics each song has, how their text is written, and who is held out."""
-import functools, hashlib, json, pathlib, re, unicodedata
+import functools, hashlib, json, os, pathlib, re, unicodedata
 
 import numpy as np
 
@@ -7,6 +7,7 @@ HOP = 320  # samples per frame at 16 kHz
 LIBRARY = pathlib.Path.home() / ".config/cider-lossless"
 STAMP = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
 GERMAN = {"und", "ich", "nicht", "das", "ist", "der"}
+KNOWN = json.loads(os.environ.get("KNOWN", "{}"))  # {"artist": how many of their songs to hold out}
 TURKISH = {"bir", "ve", "ben", "bu", "için", "gibi", "değil", "yok"}
 
 
@@ -69,23 +70,28 @@ def candidates(id: str, song: dict, work: pathlib.Path) -> dict[str, list[tuple[
     return {k: v for k, v in found.items() if sum(bool(w) for _, w in v) >= 4}
 
 
+def lead(artist: str) -> str:
+    return re.split(r",| & ", artist)[0]
+
+
 @functools.cache
 def _rank(artist: str) -> str:
     return hashlib.sha256(f"soloveyko {artist}".encode()).hexdigest()
 
 
 def split(songs: dict[str, tuple[str, str]]) -> dict[str, str]:
-    """`train`, `dev` or `test` per song, from its (artist, language). Whole artists are held out, chosen by hash in each
-    language. Turkish has one big artist, so its songs are split by hash instead."""
+    """`train`, `dev`, `test` or `known` per song, from its (artist, language). `dev` and `test` hold out whole artists,
+    chosen by hash in each language. Turkish has one big artist, so its songs are split by hash instead. `known` holds out
+    some songs of the `KNOWN` artists, whose other songs train."""
     out = {}
-    lead = {id: re.split(r",| & ", artist)[0] for id, (artist, _) in songs.items()}
+    leads = {id: lead(artist) for id, (artist, _) in songs.items()}
     main = {}
     for id, (_, lang) in songs.items():
-        main.setdefault(lead[id], []).append(lang)
+        main.setdefault(leads[id], []).append(lang)
     main = {a: max(set(l), key=l.count) for a, l in main.items()}
     for lang in set(main.values()):
         artists = sorted((a for a in main if main[a] == lang), key=_rank)
-        size = {a: sum(x == a for x in lead.values()) for a in artists}
+        size = {a: sum(x == a for x in leads.values()) for a in artists}
         total = sum(size.values())
         if lang == "tr":
             continue
@@ -94,10 +100,12 @@ def split(songs: dict[str, tuple[str, str]]) -> dict[str, str]:
             part = next((p for p in left if left[p] > 0 and size[a] <= 1.5 * left[p] + 2), "train")
             if part != "train":
                 left[part] -= size[a]
-            out |= {id: part for id in songs if lead[id] == a}
+            out |= {id: part for id in songs if leads[id] == a}
     for id, (_, lang) in songs.items():
         if id not in out:
             out[id] = {0: "test", 1: "test", 2: "dev"}.get(int(_rank(id)[:4], 16) % 10, "train") if lang == "tr" else "train"
+    for artist, count in KNOWN.items():
+        out |= {id: "known" for id in sorted((i for i in songs if leads[i] == artist), key=_rank)[:count]}
     return out
 
 

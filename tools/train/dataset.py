@@ -136,7 +136,7 @@ if __name__ == "__main__":
 
     songs = read(pathlib.Path(sys.argv[1]))
     print("sources", collections.Counter(s["source"] for s in songs.values()), "left out", sum(not s["ok"] for s in songs.values()))
-    for part in ("train", "dev", "test"):
+    for part in ("train", "dev", "test", "known"):
         chosen = [s for s in songs.values() if s["split"] == part and s["ok"]]
         cut = [c for s in chosen for c in clips(s, random.Random(0) if part == "train" else None)]
         print(part, len(chosen), "songs", dict(collections.Counter(s["lang"] for s in chosen)), len(cut), "clips", f"{sum(b - a for a, b, *_ in cut) / 180000:.1f} h")
