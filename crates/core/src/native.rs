@@ -37,6 +37,10 @@ pub struct Config {
     architectures: Vec<String>,
     pub vocab_size: usize,
     pub pad_token_id: Option<u32>,
+    /// How many frames after it is sung the model marks a letter. Not part of Transformers; whoever trained the
+    /// model adds it.
+    #[serde(default)]
+    ctc_frames_late: usize,
     hidden_size: usize,
     num_hidden_layers: usize,
     num_attention_heads: usize,
@@ -84,6 +88,12 @@ impl Config {
         let unlike = "config.json doesn't describe a speech recognition model";
         Net::named(&serde_json::from_str::<Named>(json).context(unlike)?.architectures)?;
         serde_json::from_str(json).context(unlike)
+    }
+
+    /// Frames the model marks letters after they are sung.
+    pub fn late(&self) -> Result<usize> {
+        ensure!(self.ctc_frames_late <= 25, "the model can't be {} frames late", self.ctc_frames_late);
+        Ok(self.ctc_frames_late)
     }
 
     /// The network this describes, or why we can't run it.
@@ -420,5 +430,18 @@ impl Builder<'_> {
         let w = self.weight(&format!("{module}.pointwise_conv2.weight"))?;
         let y = self.g.op("Conv", &[&y, &w], &[]);
         Ok(self.transpose(&y, &[0, 2, 1]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checkpoint_can_say_how_late_it_is() {
+        let late = |extra: &str| Config::parse(&format!(r#"{{"architectures": ["Wav2Vec2BertForCTC"], "vocab_size": 32, "hidden_size": 8, "num_hidden_layers": 1, "num_attention_heads": 2, "hidden_act": "swish"{extra}}}"#)).unwrap().late();
+        assert_eq!(late("").unwrap(), 0);
+        assert_eq!(late(r#", "ctc_frames_late": 2"#).unwrap(), 2);
+        assert!(late(r#", "ctc_frames_late": 900"#).is_err());
     }
 }

@@ -424,7 +424,7 @@ impl Repo {
         let input = if net == Net::Wav2Vec2Bert { Input::Fbank } else { Input::Waveform { normalize: self.normalizes(dir)? } };
         let mut files: Vec<File> = weights.iter().map(|w| w.file()).collect::<Result<_>>()?;
         files.extend([config_file, vocab_file]);
-        let kind = Kind::Aligner(Ctc { input, blank, holds: false, late: 0 });
+        let kind = Kind::Aligner(Ctc { input, blank, holds: false, late: config.late()? });
         Ok(Found { kind, files, entry, what: "A speech recognition model that writes single characters.", weights: floats })
     }
 

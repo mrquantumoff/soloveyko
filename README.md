@@ -214,7 +214,7 @@ The app reads the model's headers, works out what it does and how to run it, and
 
 | Task | What runs |
 |---|---|
-| Aligner | CTC speech models that write single characters and give a frame every 20 ms. As Hugging Face checkpoints: wav2vec 2.0 (with XLS-R and MMS), HuBERT and w2v-BERT, with `.safetensors` weights. As ONNX: any network that takes 16 kHz audio or w2v-BERT features. |
+| Aligner | CTC speech models that write single characters and give a frame every 20 ms. As Hugging Face checkpoints: wav2vec 2.0 (with XLS-R and MMS), HuBERT and w2v-BERT, with `.safetensors` weights. If one marks letters late, `"ctc_frames_late"` in its `config.json` says by how many frames. As ONNX: any network that takes 16 kHz audio or w2v-BERT features. |
 | Vocal separator | ONNX exports of BS-RoFormer and Mel-Band RoFormer that take a spectrum or a waveform, and MDX-Net models that Ultimate Vocal Remover knows. |
 | Transcriber | GGUF models with an audio part (a file named `mmproj`) that llama.cpp runs, such as Qwen3-ASR, Voxtral, Ultravox and Gemma. |
 
