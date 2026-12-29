@@ -5,6 +5,8 @@ from songs import split
 
 LOST = -4.0  # songs below this have the wrong lyrics: another song's score -4.2 or less, and right ones -3.4 or more
 BAD_LINE = -4.5  # lines below this aren't sung as written, unless two sources agree on them
+LONGEST_WORD = 250
+LONGEST_LINE = 600  # frames; a doubtful line that seems longer was stretched over a break
 SURE = -1.5  # words of lines above this are timed well enough to cut between
 
 
@@ -74,12 +76,13 @@ def cuts(song: dict) -> list[tuple[int, int, str] | None]:
             pieces.append(None)
         elif line["score"] > SURE:
             words = line["text"].split()
-            pieces += [(a, b, w) for (a, b), w in zip(line["words"], words)]
+            pieces += [(a, b, w) if b - a <= LONGEST_WORD else None for (a, b), w in zip(line["words"], words)]
         else:
             # The model may be wrong about where it is, so trust the time it came with.
             start = line["at"] if line["at"] is not None else line["start"]
             after = next((l["at"] if l["at"] is not None else l["start"] for l in lines[n + 1:n + 2]), min(line["end"] + 25, song["frames"]))
-            pieces.append((start, max(start + 1, min(after, max(line["end"], start + 50))), line["text"]))
+            end = max(start + 1, min(after, max(line["end"], start + 50)))
+            pieces.append((start, end, line["text"]) if end - start <= LONGEST_LINE else None)
     return pieces
 
 
