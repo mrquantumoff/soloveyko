@@ -3,7 +3,8 @@
 
     train.py <work dir> <aligned.jsonl> <model dir> <out dir> [--epochs 5] [--lr 2e-5] [--share 1.0]
 
-Scores the dev songs as it goes and keeps the best weights in <out dir>. Run it again to go on from where it stopped.
+Scores the dev songs as it goes and keeps the best weights in <out dir>. Create the file <out dir>/pause to make it save
+and stop, and run it again to go on from there.
 """
 import argparse, itertools, json, math, os, pathlib, random, shutil, subprocess, time
 from concurrent.futures import ThreadPoolExecutor
@@ -139,6 +140,12 @@ def main():
                 shutil.copy(args.model / name, args.out / name)
         lowest = min(lowest, every)
 
+    def save(step: int):
+        part = state.with_suffix(".part")
+        torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "schedule": schedule.state_dict(), "step": step, "lowest": lowest}, part)
+        os.replace(part, state)
+
+    pause = args.out / "pause"
     if state.exists():
         saved = torch.load(state, map_location="cpu", weights_only=False)
         model.load_state_dict(saved["model"])
@@ -146,6 +153,7 @@ def main():
         schedule.load_state_dict(saved["schedule"])
         first, lowest = saved["step"], saved["lowest"]
         del saved
+        note(resumed=first)
     else:
         note(songs=len(train), dev_songs=len(dev), steps=len(plan), hours=round(sum(c.cut.end - c.cut.start for e, _, x in plan if e == 0 for c in x) / 180000, 1), lr=args.lr, speeds=args.speeds, anchor=args.anchor)
         check(0)
@@ -192,9 +200,14 @@ def main():
                 losses.clear()
             if (step + 1) % args.check == 0 or step + 1 == len(plan):
                 check(step + 1)
-                part = state.with_suffix(".part")
-                torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "schedule": schedule.state_dict(), "step": step + 1, "lowest": lowest}, part)
-                os.replace(part, state)
+                save(step + 1)
+            if pause.exists():
+                save(step + 1)
+                pause.unlink()
+                note(paused=step + 1)
+                for job in ahead:
+                    job.cancel()
+                return
     note(done=True, lowest=lowest)
 
 
