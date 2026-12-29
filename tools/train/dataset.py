@@ -3,8 +3,8 @@ import collections, json, pathlib, random, re
 
 from songs import split
 
-LOST = -3.0  # songs whose lyrics score below this don't match the audio, unless two sources agree on them
-BAD_LINE = -5.0  # so do lines below this
+LOST = -4.0  # songs below this have the wrong lyrics: another song's score -4.2 or less, and right ones -3.4 or more
+BAD_LINE = -4.5  # lines below this aren't sung as written, unless two sources agree on them
 SURE = -1.5  # words of lines above this are timed well enough to cut between
 
 
@@ -97,19 +97,20 @@ def clips(song: dict, rng: random.Random | None, shortest=250, longest=1250) -> 
         run.clear()
 
     limit = rng.randint(shortest, longest) if rng else 750
-    last = 0
+    last, skipped = 0, False  # where the last word ended, and whether words after it were left out
     for piece in cuts(song):
         if piece is None:
             close(last + 5)
-            last = None
+            skipped = True
             continue
         a, b, text = piece
-        if last is None:  # the first word after a line that was left out
-            last = a
+        if skipped:
+            last, skipped = max(last, a - 5), False
+        between = (last + a) // 2 if a > last else a
         if run and (b - run[0][0] > limit or a - last > 400 or a < run[-1][0]):
-            close((last + a) // 2 if a > last else a)
+            close(between)
             limit = rng.randint(shortest, longest) if rng else 750
-        run.append((a, b, text, (last + a) // 2 if a > last else a))
+        run.append((a, b, text, between))
         last = max(last, b)
     close(song["frames"])
     return out

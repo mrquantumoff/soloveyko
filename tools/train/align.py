@@ -13,7 +13,7 @@ import numba, numpy as np
 
 from songs import HOP, audio, candidates, index, language, normalize
 
-WINDOW, CONTEXT = 30 * 50, 2 * 50
+WINDOW, CONTEXT = 20 * 50, 2 * 50
 SLACK = 75  # frames a line may start before its time or end after the next one's
 OUTSIDE = 6.0  # what a frame outside that costs, in log-probability
 
@@ -121,8 +121,8 @@ def main():
             step = WINDOW - 2 * CONTEXT
             begins = range(0, total, step)
             with torch.inference_mode():
-                for k in range(0, len(begins), 8):
-                    group = [(max(0, b - CONTEXT), b) for b in begins[k:k + 8]]
+                for k in range(0, len(begins), 12):
+                    group = [(max(0, b - CONTEXT), b) for b in begins[k:k + 12]]
                     x, mask = features([sound[a * HOP:(a + WINDOW) * HOP + 80] for a, _ in group])
                     y = model(input_features=x.half(), attention_mask=mask).logits.float().log_softmax(-1).half()
                     for (a, b), row, m in zip(group, y, mask):

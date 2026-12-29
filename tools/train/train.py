@@ -5,10 +5,11 @@
 
 Scores the dev songs as it goes and keeps the best weights in <out dir>. Run it again to go on from where it stopped.
 """
-import argparse, json, math, os, pathlib, random, shutil, time
+import argparse, json, math, os, pathlib, random, shutil, subprocess, time
 from concurrent.futures import ThreadPoolExecutor
+from typing import NamedTuple
 
-import torch
+import numpy as np, torch
 
 from dataset import clips, read
 from evaluate import errors
@@ -18,16 +19,44 @@ from songs import HOP, audio
 BATCH_FRAMES = 14_000  # 280 s of audio in one step
 
 
-def batches(songs: list[dict], epoch: int) -> list[list[tuple[str, int, int, str]]]:
-    rng = random.Random(epoch)
-    pool = [(s["id"], a, b, t) for s in songs for a, b, t in clips(s, rng)]
-    pool.sort(key=lambda c: c[2] - c[1] + rng.uniform(-50, 50))
+class Clip(NamedTuple):
+    song: str
+    start: int
+    end: int
+    text: str
+    speed: float
+
+    @property
+    def frames(self) -> int:
+        return round((self.end - self.start) / self.speed)
+
+
+def played(song: str, start: int, end: int, text: str, speeds: float, rng: random.Random) -> Clip:
+    """The clip at a random speed up to `speeds` from normal, or at normal speed if the text wouldn't fit its frames."""
+    speed = 1.0 if rng.random() < 0.4 else rng.uniform(1 - speeds, 1 + speeds)
+    needed = len(text) + sum(a == b for a, b in zip(text, text[1:]))
+    clip = Clip(song, start, end, text, speed)
+    return clip if clip.frames > needed + 5 else clip._replace(speed=1.0)
+
+
+def sound(work: pathlib.Path, clip: Clip) -> torch.Tensor:
+    samples = audio(work, clip.song, clip.start * HOP, clip.end * HOP)
+    if clip.speed != 1.0:
+        command = ["ffmpeg", "-v", "error", "-f", "f32le", "-ar", "16000", "-ac", "1", "-i", "-", "-af", f"atempo={clip.speed:.4f}", "-f", "f32le", "-"]
+        samples = np.frombuffer(subprocess.run(command, input=samples.tobytes(), capture_output=True, check=True).stdout, np.float32).copy()
+    return torch.from_numpy(samples)
+
+
+def batches(songs: list[dict], epoch: int, speeds: float) -> list[list[Clip]]:
+    rng, tempo = random.Random(epoch), random.Random(f"speed {epoch}")
+    pool = [played(s["id"], a, b, t, speeds, tempo) for s in songs for a, b, t in clips(s, rng)]
+    pool.sort(key=lambda c: c.end - c.start + rng.uniform(-50, 50))
     out, batch, longest = [], [], 0
     for c in pool:
-        longest = max(longest, c[2] - c[1])
+        longest = max(longest, c.frames)
         if batch and longest * (len(batch) + 1) > BATCH_FRAMES:
             out.append(batch)
-            batch, longest = [], c[2] - c[1]
+            batch, longest = [], c.frames
         batch.append(c)
     out.append(batch)
     rng.shuffle(out)
@@ -48,12 +77,14 @@ def mask_features(x: torch.Tensor, lengths: list[int]):
 
 
 def main():
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     p = argparse.ArgumentParser()
     for name in ("work", "aligned", "model", "out"):
         p.add_argument(name, type=pathlib.Path)
     p.add_argument("--epochs", type=float, default=5)
     p.add_argument("--lr", type=float, default=2e-5)
     p.add_argument("--share", type=float, default=1.0, help="how much of the training songs to use")
+    p.add_argument("--speeds", type=float, default=0.1, help="play clips up to this much slower or faster, at the same pitch")
     p.add_argument("--check", type=int, default=400, help="steps between dev scores")
     args = p.parse_args()
     import bitsandbytes as bnb
@@ -64,7 +95,7 @@ def main():
     train = random.Random(0).sample(train, round(args.share * len(train)))
     dev = [s for s in songs if s["split"] == "dev"]
     vocab = json.loads((args.model / "vocab.json").read_text())
-    plan = [(e, i, b) for e in range(math.ceil(args.epochs)) for i, b in enumerate(batches(train, e))]
+    plan = [(e, i, b) for e in range(math.ceil(args.epochs)) for i, b in enumerate(batches(train, e, args.speeds))]
     plan = plan[: round(len(plan) * args.epochs / math.ceil(args.epochs))]
     model, features = load(str(args.model)), Features()
     model.gradient_checkpointing_enable()
@@ -104,15 +135,15 @@ def main():
         first, lowest = saved["step"], saved["lowest"]
         del saved
     else:
-        note(songs=len(train), dev_songs=len(dev), steps=len(plan), hours=round(sum(b - a for e, _, x in plan if e == 0 for _, a, b, _ in x) / 180000, 1), lr=args.lr)
+        note(songs=len(train), dev_songs=len(dev), steps=len(plan), hours=round(sum(c.end - c.start for e, _, x in plan if e == 0 for c in x) / 180000, 1), lr=args.lr, speeds=args.speeds)
         check(0)
     model.train()
 
     def fetch(batch):
-        return [torch.from_numpy(audio(args.work, id, a * HOP, b * HOP)) for id, a, b, _ in batch]
+        return [sound(args.work, c) for c in batch]
 
     losses, bad, began = [], 0, time.time()
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(8) as pool:
         ahead = [pool.submit(fetch, b) for _, _, b in plan[first:first + 8]]
         for step in range(first, len(plan)):
             batch = plan[step][2]
@@ -122,7 +153,7 @@ def main():
             x, mask = features([s.cuda(non_blocking=True) for s in sounds])
             lengths = mask.sum(1).tolist()
             mask_features(x, lengths)
-            targets = [torch.tensor([vocab["|" if c == " " else c] for c in t]) for *_, t in batch]
+            targets = [torch.tensor([vocab["|" if c == " " else c] for c in t]) for t in (c.text for c in batch)]
             with torch.autocast("cuda", torch.bfloat16):
                 hidden = model.wav2vec2_bert(input_features=x, attention_mask=mask)[0]
             logp = model.lm_head(model.dropout(hidden).float()).log_softmax(-1).transpose(0, 1)

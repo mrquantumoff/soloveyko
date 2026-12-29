@@ -1,6 +1,19 @@
 """w2v-BERT's log-mel features on the GPU, equal to SeamlessM4TFeatureExtractor's, and loading the model."""
 import numpy as np, torch
 from transformers import SeamlessM4TFeatureExtractor, Wav2Vec2BertForCTC
+from transformers.models.wav2vec2_bert import modeling_wav2vec2_bert
+
+
+def _position_scores(module, query, key):
+    """The same as Transformers' version, which builds an embedding for every pair of frames. Offsets are clipped, so
+    there are only 73 to score."""
+    at = torch.arange(query.shape[2], device=query.device)
+    offsets = (at[None] - at[:, None]).clamp(-module.left_max_position_embeddings, module.right_max_position_embeddings) + module.left_max_position_embeddings
+    scores = query @ module.distance_embedding.weight.to(query.dtype).T * module.scaling
+    return query, scores.gather(3, offsets.expand(*query.shape[:2], -1, -1))
+
+
+modeling_wav2vec2_bert._apply_relative_key_position_encoding = _position_scores
 
 
 def load(path: str) -> Wav2Vec2BertForCTC:
