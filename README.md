@@ -243,8 +243,21 @@ Hand-timed words are a finer test. We scored 24 songs of [JamendoLyrics](https:/
 | Music Lyrics | None | 59.4% | 85.4% | 98.8% | 54.4% | 14.1% | ~3 s |
 | Music Lyrics | MDX-Net Voc FT | 58.8% | 85.8% | 99.1% | 54.3% | 13.1% | ~7 s |
 | Music Lyrics | Mel-Band RoFormer | 59.8% | 86.0% | 99.3% | 54.4% | 11.9% | ~17 s |
+| [Solovey](https://huggingface.co/qqqnnnttt/Solovey) | None | 58.7% | 85.7% | 99.4% | 53.8% | 11.5% | ~3 s |
 
 Music Lyrics puts about a third as many words more than a second off, and hears the words well enough in the full mix to need no vocal separation. 1B places the words it gets right a little more exactly, mostly their ends. So try Music Lyrics on songs where 1B loses its place. Its training songs aren't published, so some of these may be among them.
+
+[Solovey](https://huggingface.co/qqqnnnttt/Solovey) is Music Lyrics fine-tuned on rap. It isn't in the list, so add it with **Add a model…** and `qqqnnnttt/Solovey`. On songs it wasn't trained on, it gets fewer letters wrong than Music Lyrics:
+
+| Language | Songs | Music Lyrics | Solovey |
+|---|---|---|---|
+| English | 207 | 28.4% | 18.7% |
+| Ukrainian | 24 | 30.4% | 15.4% |
+| German | 12 | 24.7% | 13.3% |
+| Russian | 23 | 7.9% | 7.4% |
+| Turkish | 30 | 16.8% | 13.5% |
+
+It also loses its place less: 92 of the 5,797 JamendoLyrics words are more than 0.3 s off, against 152. Its confidence marks fewer of those for review, 7 of the 92 against 29 of the 152.
 
 1B stays the default because it knows the characters of 1,600+ languages. Music Lyrics knows Latin, Cyrillic, Greek, Arabic, Hebrew, Thai, Japanese and Korean, and only the most common Chinese characters.
 
@@ -335,4 +348,4 @@ target/release/eval_words check cohere-transcribe,qwen3-asr music-lyrics mdx-voc
 
 ## Licences
 
-The code is MIT. The Inter fonts in `crates/app/assets/fonts` are under the SIL Open Font License; their family name is changed so an installed Inter doesn't replace them. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT and Kim Vocal 2 come from the Ultimate Vocal Remover project's public model repository; check their terms before redistributing. The BS-RoFormer ONNX export ([xycld/BS-RoFormer-ONNX](https://huggingface.co/xycld/BS-RoFormer-ONNX)) is MIT; its weights were trained by viperx on MUSDB18-HQ plus other songs, and their terms are unverified. Music Lyrics ([mrfakename/w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc)) is MIT. So is Mel-Band RoFormer, trained by Kimberley Jensen ([ONNX export by audiojs](https://huggingface.co/audiojs/mel-roformer)). Cohere Transcribe 2.0 and Qwen3-ASR are Apache-2.0, and llama.cpp is MIT. Models you add have their own licences, and many on Hugging Face forbid commercial use. The Models panel shows what each one states.
+The code is MIT. The Inter fonts in `crates/app/assets/fonts` are under the SIL Open Font License; their family name is changed so an installed Inter doesn't replace them. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT and Kim Vocal 2 come from the Ultimate Vocal Remover project's public model repository; check their terms before redistributing. The BS-RoFormer ONNX export ([xycld/BS-RoFormer-ONNX](https://huggingface.co/xycld/BS-RoFormer-ONNX)) is MIT; its weights were trained by viperx on MUSDB18-HQ plus other songs, and their terms are unverified. Music Lyrics ([mrfakename/w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc)) is MIT, and so is Solovey, which is based on it. So is Mel-Band RoFormer, trained by Kimberley Jensen ([ONNX export by audiojs](https://huggingface.co/audiojs/mel-roformer)). Cohere Transcribe 2.0 and Qwen3-ASR are Apache-2.0, and llama.cpp is MIT. Models you add have their own licences, and many on Hugging Face forbid commercial use. The Models panel shows what each one states.
