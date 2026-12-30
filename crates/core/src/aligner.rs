@@ -48,6 +48,9 @@ pub struct Ctc {
     /// Frames the model marks letters after they are sung, against Omnilingual.
     #[serde(default)]
     pub late: usize,
+    /// The model was trained on whole songs, not on voices alone.
+    #[serde(default)]
+    pub knows_music: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

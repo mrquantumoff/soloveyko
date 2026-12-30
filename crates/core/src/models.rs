@@ -96,7 +96,7 @@ macro_rules! hf {
 }
 
 /// Meta Omnilingual ASR CTC: cased characters of every script.
-const OMNILINGUAL: Kind = Kind::Aligner(Ctc { input: Input::Waveform { normalize: true }, blank: 0, holds: false, late: 0 });
+const OMNILINGUAL: Kind = Kind::Aligner(Ctc { input: Input::Waveform { normalize: true }, blank: 0, holds: false, late: 0, knows_music: false });
 
 /// 8 s chunks in, frame by frame, and masks out, bin by bin.
 const BS_ROFORMER: Spectral = Spectral {
@@ -195,7 +195,7 @@ pub static CATALOG: &[Model] = &[
         id: "music-lyrics",
         name: "Music Lyrics (w2v-BERT)",
         role: Role::Aligner,
-        kind: Kind::Aligner(Ctc { input: Input::Fbank, blank: 0, holds: false, late: 1 }),
+        kind: Kind::Aligner(Ctc { input: Input::Fbank, blank: 0, holds: false, late: 1, knows_music: true }),
         description: "Trained on songs rather than speech, so it hears lyrics better than Omnilingual and works on the full mix, without vocal separation. Knows far fewer characters than Omnilingual.",
         files: &[
             RemoteFile { name: "model.safetensors", url: hf!("mrfakename/w2v-bert-2.0-music-lyrics-ctc", "1be91455793f86de803ac0707303a0998e423ce1", "model.safetensors"), size: 2_325_850_852, sha256: Some("4293e75411c7fca47d553a0237fefe37694bf004253e9e4fe6fd7c84483d5b9d") },
@@ -214,7 +214,7 @@ pub static CATALOG: &[Model] = &[
         id: "solovey",
         name: "Solovey",
         role: Role::Aligner,
-        kind: Kind::Aligner(Ctc { input: Input::Fbank, blank: 0, holds: false, late: 1 }),
+        kind: Kind::Aligner(Ctc { input: Input::Fbank, blank: 0, holds: false, late: 1, knows_music: true }),
         description: "Music Lyrics fine-tuned on rap. Hears lyrics best of all in our tests and works on the full mix, without vocal separation. Knows the same characters as Music Lyrics.",
         files: &[
             RemoteFile { name: "model.safetensors", url: hf!("qqqnnnttt/Solovey", "c26d3990a4f981bb326e7ad178807dce3ce5c70b", "model.safetensors"), size: 2_325_850_852, sha256: Some("01765f0f32f5f391c1eb4876eb4a203d7cf33ce8e479b1fbfc3ca3d5b29e9402") },

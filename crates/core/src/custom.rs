@@ -161,7 +161,7 @@ mod tests {
             name: "M".into(),
             description: String::new(),
             source: "s".into(),
-            kind: Kind::Aligner(crate::aligner::Ctc { input: crate::aligner::Input::Fbank, blank: 0, holds: false, late: 0 }),
+            kind: Kind::Aligner(crate::aligner::Ctc { input: crate::aligner::Input::Fbank, blank: 0, holds: false, late: 0, knows_music: false }),
             files: vec![file("model.onnx", Some("a")), file("vocab.json", Some("b")), file("weights", None)],
             entry: "model.onnx".into(),
             license: String::new(),

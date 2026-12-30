@@ -11,7 +11,7 @@ use ort::session::Session;
 use serde::{Deserialize, Serialize};
 
 use crate::agree;
-use crate::aligner::{self, Aligner, Alphabet, Emissions};
+use crate::aligner::{self, Aligner, Alphabet, Ctc, Emissions};
 use crate::audio::{self, Audio};
 use crate::engine::{self, Device};
 use crate::hold::{Loudness, Sound};
@@ -366,7 +366,13 @@ impl Pipeline {
         }
         let wav = self.listen(&heard.audio, &heard.source, cancel, progress)?;
         let sound = if heard.source == Source::Mix { Sound::Mix } else { Sound::Voice };
-        let (mut emissions, alphabet) = self.run_aligner(aligner_model, &heard.model, &wav, cancel, progress)?;
+        let mut both = None;
+        if let (Source::Separated(_), Kind::Aligner(Ctc { knows_music: true, .. })) = (&heard.source, aligner_model.kind) {
+            // Separation takes some of the voice with the music. A model that knows songs hears best with half of it back.
+            let song = self.listen(&heard.audio, &Source::Mix, cancel, progress)?;
+            both = Some(wav.iter().zip(&song).map(|(voice, song)| (voice + song) / 2.0).collect::<Vec<f32>>());
+        }
+        let (mut emissions, alphabet) = self.run_aligner(aligner_model, &heard.model, both.as_ref().unwrap_or(&wav), cancel, progress)?;
         emissions.loudness = Some(Arc::new(Loudness::new(&wav, sound)));
         Ok((emissions, alphabet))
     }

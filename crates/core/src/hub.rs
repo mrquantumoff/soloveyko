@@ -424,7 +424,7 @@ impl Repo {
         let input = if net == Net::Wav2Vec2Bert { Input::Fbank } else { Input::Waveform { normalize: self.normalizes(dir)? } };
         let mut files: Vec<File> = weights.iter().map(|w| w.file()).collect::<Result<_>>()?;
         files.extend([config_file, vocab_file]);
-        let kind = Kind::Aligner(Ctc { input, blank, holds: false, late: config.late()? });
+        let kind = Kind::Aligner(Ctc { input, blank, holds: false, late: config.late()?, knows_music: false });
         Ok(Found { kind, files, entry, what: "A speech recognition model that writes single characters.", weights: floats })
     }
 
@@ -528,7 +528,7 @@ impl Repo {
         let blank = pad.or(fairseq).or_else(named).unwrap_or(0);
         ensure!((blank as usize) < scores[2].unwrap_or(pieces.len()), "the model doesn't score its own blank character");
         let input = if fbank { Input::Fbank } else { Input::Waveform { normalize: self.normalizes(dir)? } };
-        Ok(Kind::Aligner(Ctc { input, blank, holds: false, late }))
+        Ok(Kind::Aligner(Ctc { input, blank, holds: false, late, knows_music: false }))
     }
 
     fn onnx_separator(&self, model: &Listed, dir: &str, header: &Header) -> Result<Arch> {
@@ -881,7 +881,7 @@ mod tests {
         let dir = model("kinds/speech", &[1, aligner::INPUT], &[1, 949, letters.len()], &[("vocab.json", &vocab)]);
         let found = inspect(dir.to_str().unwrap()).unwrap();
         assert_eq!((found.id.as_str(), found.entry.as_str(), found.files.len()), ("speech", "model.onnx", 2));
-        assert_eq!(found.kind, Kind::Aligner(Ctc { input: Input::Waveform { normalize: true }, blank: 0, holds: false, late: 0 }));
+        assert_eq!(found.kind, Kind::Aligner(Ctc { input: Input::Waveform { normalize: true }, blank: 0, holds: false, late: 0, knows_music: false }));
 
         let dir = model("kinds/voice", &[4100, 1151], &[4100, 1, 1151], &[("README.md", "- STFT: n_fft 2048, hop 512")]);
         let Kind::Separator(Arch::Spectral(net)) = inspect(dir.join("model.onnx").to_str().unwrap()).unwrap().kind else { panic!("not a separator") };
