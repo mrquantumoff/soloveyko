@@ -16,6 +16,7 @@ use gpui_kit::{
     MouseButton, MouseMoveEvent, Pixels, Point, Role, SharedString, StrikethroughStyle, StyledText, Subscription, Toggled, WeakEntity, Window, div, list,
     px, relative,
 };
+use soloveyko_core::aligner::chance;
 use soloveyko_core::lyrics::ops::{EditOp, SINGERS, all_lines, find_line, is_empty_line, lane_words, overlapping};
 use soloveyko_core::lyrics::plain::line_to_text;
 use soloveyko_core::lyrics::{Agent, LOW_CONFIDENCE, Lane, Line, LyricsDoc, Section, WordRef};
@@ -760,6 +761,14 @@ struct ChipState {
     backing: bool,
 }
 
+/// How likely it is that a word starts where the aligner put it, in words.
+fn sureness(confidence: f32) -> String {
+    match (chance(confidence) * 100.0).floor() {
+        sure if sure >= 99.0 => "over 99% sure".to_string(),
+        sure => format!("{sure}% sure"),
+    }
+}
+
 const OVERLAP_NOTE: &str = "starts before the word ahead of it ends";
 
 impl ChipState {
@@ -779,7 +788,7 @@ impl ChipState {
     }
 
     fn tooltip(&self, begin: &str, end: &str) -> String {
-        let confidence = self.confidence.map(|c| format!(" · confidence {c:.1}")).unwrap_or_default();
+        let confidence = self.confidence.map(|c| format!(" · {}", sureness(c))).unwrap_or_default();
         let overlap = if self.overlaps { format!(" · {OVERLAP_NOTE}") } else { String::new() };
         format!("{begin} → {end}{confidence}{overlap}")
     }

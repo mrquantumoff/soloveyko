@@ -32,8 +32,6 @@ pub fn settle(mut runs: Vec<Vec<LineTimes>>) -> Vec<LineTimes> {
 }
 
 fn settle_words(runs: &[Vec<Option<WordTime>>]) -> Vec<Option<WordTime>> {
-    // How sure each aligner is differs in scale, so sureness is told from its own usual.
-    let usual: Vec<f32> = runs.iter().map(|run| median(run.iter().flatten().map(|w| f64::from(w.confidence)).collect()) as f32).collect();
     // Not every aligner can spell every word. Those that all can settle first, and hold the others in place.
     let whole: Vec<usize> = (0..runs[0].len()).filter(|&i| runs.iter().all(|run| run[i].is_some())).collect();
     let full: Vec<Vec<WordTime>> = runs.iter().map(|run| whole.iter().filter_map(|&i| run[i]).collect()).collect();
@@ -51,8 +49,8 @@ fn settle_words(runs: &[Vec<Option<WordTime>>]) -> Vec<Option<WordTime>> {
         let mut at = 0;
         while at < whole.len() {
             let end = (at..whole.len()).find(|&i| !apart(i)).unwrap_or(whole.len());
-            let sure = |run: &[WordTime], usual: f32| run[at..end].iter().map(|w| w.confidence - usual).sum::<f32>();
-            if end > at && sure(second, usual[1]) > sure(first, usual[0]) {
+            let sure = |run: &[WordTime]| run[at..end].iter().map(|w| w.confidence).sum::<f32>();
+            if end > at && sure(second) > sure(first) {
                 hand_over(&mut settled, second, at, end);
             }
             at = end.max(at + 1);
@@ -178,12 +176,19 @@ mod tests {
 
     #[test]
     fn of_two_the_surer_one_wins_where_they_differ() {
-        // The second is less sure in general, yet surer than usual of the words in question.
+        // The second is less sure in general, yet surer of the words in question.
         let a = run(&[(1.0, -0.1), (2.0, -0.1), (3.0, -4.0), (4.0, -4.0), (8.0, -0.1)]);
         let b = run(&[(1.1, -2.0), (2.1, -2.0), (5.0, -1.0), (6.0, -1.5), (8.1, -2.0)]);
         let settled = settle(vec![a, b]);
         assert_eq!(starts(&settled), [1.0, 2.0, 5.0, 6.0, 8.0]);
         assert_eq!(flagged(&settled), [false, false, true, true, false]);
+    }
+
+    #[test]
+    fn of_two_a_certain_one_is_not_overruled() {
+        // The second is surer than its usual where they differ, and still less sure than the first.
+        let settled = settle(vec![run(&[(1.0, 0.0), (3.0, 0.0), (8.0, 0.0)]), run(&[(1.0, -4.5), (5.0, -3.5), (8.0, -4.5)])]);
+        assert_eq!(starts(&settled), [1.0, 3.0, 8.0]);
     }
 
     fn spans(lines: &[LineTimes]) -> Vec<(f64, f64)> {

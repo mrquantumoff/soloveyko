@@ -277,14 +277,18 @@ fn first_begin_or_inf(words: &[Word]) -> f64 {
 
 /// Converts document lines into alignment inputs, matching the editor's `alignLines`.
 pub fn align_lines_input(doc: &LyricsDoc, line_ids: Option<&[String]>) -> Vec<(String, LineText)> {
-    all_lines(doc)
-        .into_iter()
-        .filter(|l| !is_empty_line(l) && line_ids.is_none_or(|ids| ids.iter().any(|id| id == &l.id)))
-        .map(|l| {
+    let picked = |l: &Line| line_ids.is_none_or(|ids| ids.iter().any(|id| id == &l.id));
+    let lines: Vec<&Line> = all_lines(doc).into_iter().filter(|l| !is_empty_line(l)).collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| picked(l))
+        .map(|(i, l)| {
+            let until = lines[i + 1..].iter().take_while(|l| !picked(l)).find_map(|l| line_begin(l));
             let words = l.words.iter().map(|w| w.text.clone()).collect();
             let background = l.background.iter().map(|w| w.text.clone()).collect();
             let background_first = first_begin_or_inf(&l.background) < first_begin_or_inf(&l.words);
-            (l.id.clone(), LineText { words, background, groups: Vec::new(), background_first, begin: l.given_begin })
+            (l.id.clone(), LineText { words, background, groups: Vec::new(), background_first, begin: l.given_begin, until })
         })
         .collect()
 }

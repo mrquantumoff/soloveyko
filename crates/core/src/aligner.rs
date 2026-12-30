@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::ctc::{BLANK, Pin, certainty, viterbi};
 use crate::fbank::{self, Fbank};
 use crate::hold::Loudness;
+use crate::lyrics::LOW_CONFIDENCE;
 use crate::models::{Kind, Model};
 use crate::vocab;
 
@@ -263,7 +264,7 @@ pub struct WordTime {
     pub start: f64,
     pub end: f64,
     /// How surely the word starts there, not somewhere else: 0 when hardly anything else is possible, and
-    /// [`crate::lyrics::LOW_CONFIDENCE`] when that is one time in ten.
+    /// [`LOW_CONFIDENCE`] when that is one time in ten.
     pub confidence: f32,
 }
 
@@ -283,10 +284,18 @@ const HEARD: f32 = -1.0;
 /// What singing the lyrics leave out costs per frame when telling how sure a word's place is.
 const UNKNOWN: f32 = 0.3;
 
-/// A probability as [`WordTime::confidence`]: its log-odds, moved so that nine in ten is [`crate::lyrics::LOW_CONFIDENCE`].
+/// The log-odds of nine in ten.
+const NINE_IN_TEN: f32 = 2.197_224_6;
+
+/// A probability as [`WordTime::confidence`]: its log-odds, moved so that nine in ten is [`LOW_CONFIDENCE`].
 fn confidence(p: f32) -> f32 {
     const LEAST: f32 = -15.0;
-    ((p / (1.0 - p)).ln() - 9f32.ln() + crate::lyrics::LOW_CONFIDENCE).clamp(LEAST, 0.0)
+    ((p / (1.0 - p)).ln() - NINE_IN_TEN + LOW_CONFIDENCE).clamp(LEAST, 0.0)
+}
+
+/// The probability a [`WordTime::confidence`] stands for. The surest words are at 0.994 or more.
+pub fn chance(confidence: f32) -> f32 {
+    1.0 / (1.0 + (LOW_CONFIDENCE - NINE_IN_TEN - confidence).exp())
 }
 
 /// How strongly a line is held near the time it is said to begin.
@@ -302,7 +311,12 @@ pub struct Pull {
 
 /// Aligns `lines` of tokenized words inside `[from, to)` seconds. Words with no tokens get `None`.
 pub fn align(em: &Emissions, lines: &[Vec<Vec<u32>>], from: f64, to: f64, stars: Stars) -> Result<Vec<Vec<Option<WordTime>>>> {
-    align_near(em, lines, &[], Pull { slack: 0.0, per_second: 0.0, max: 0.0 }, from, to, stars)
+    place(em, lines, &[], NO_PULL, from, to, stars, true)
+}
+
+/// [`align`] with a wildcard before every word and without saying how sure it is, which takes most of the time.
+pub fn glance(em: &Emissions, lines: &[Vec<Vec<u32>>], from: f64, to: f64) -> Result<Vec<Vec<Option<WordTime>>>> {
+    place(em, lines, &[], NO_PULL, from, to, Stars::Word, false)
 }
 
 /// [`align`] with the time each line should begin near, where one is known (`begins` has one entry per line, or none).
@@ -314,6 +328,22 @@ pub fn align_near(
     from: f64,
     to: f64,
     stars: Stars,
+) -> Result<Vec<Vec<Option<WordTime>>>> {
+    place(em, lines, begins, pull, from, to, stars, true)
+}
+
+const NO_PULL: Pull = Pull { slack: 0.0, per_second: 0.0, max: 0.0 };
+
+#[allow(clippy::too_many_arguments)]
+fn place(
+    em: &Emissions,
+    lines: &[Vec<Vec<u32>>],
+    begins: &[Option<f64>],
+    pull: Pull,
+    from: f64,
+    to: f64,
+    stars: Stars,
+    rate: bool,
 ) -> Result<Vec<Vec<Option<WordTime>>>> {
     let (f0, f1) = (em.frame_at(from), em.frame_at(to));
     ensure!(f1 > f0, "empty alignment range");
@@ -366,19 +396,23 @@ pub fn align_near(
             last[i] = t;
         }
     }
-    let asked: Vec<(usize, usize)> = spans.iter().flatten().flatten().map(|span| (span.start, first[span.start])).collect();
-    let mut sure = certainty(slice, em.vocab, &targets, &pins, &path, UNKNOWN, &asked).into_iter();
+    // The wildcard is free, so it also takes the first frames of a letter the model isn't quite sure of yet.
+    let heard_from = |span: &std::ops::Range<usize>| {
+        let is_letter = |t: usize| slice[t * em.vocab + targets[span.start] as usize] > HEARD;
+        let at = first[span.start];
+        (0..at).rev().take_while(|&t| path[t].is_none_or(|i| targets[i] == star) && is_letter(t)).last().unwrap_or(at)
+    };
+    let starts: Vec<(usize, usize)> = spans.iter().flatten().flatten().map(|span| (span.start, heard_from(span))).collect();
+    let sure = if rate { certainty(slice, em.vocab, &targets, &pins, &path, UNKNOWN, &starts) } else { vec![1.0; starts.len()] };
+    let mut starts = starts.iter().zip(sure);
     for (l, line_spans) in spans.iter().enumerate() {
         for (w, span) in line_spans.iter().enumerate() {
             let Some(span) = span else { continue };
-            let (a, b) = (first[span.start], last[span.end - 1] + 1);
-            // The wildcard is free, so it also takes the first frames of a letter the model isn't quite sure of yet.
-            let is_letter = |t: usize| slice[t * em.vocab + targets[span.start] as usize] > HEARD;
-            let start = (0..a).rev().take_while(|&t| path[t].is_none_or(|i| targets[i] == star) && is_letter(t)).last().unwrap_or(a);
+            let Some((&(_, start), sure)) = starts.next() else { break };
             out[l][w] = Some(WordTime {
                 start: (f0 + start) as f64 * em.frame_secs,
-                end: (f0 + b) as f64 * em.frame_secs,
-                confidence: confidence(sure.next().unwrap_or_default()),
+                end: (f0 + last[span.end - 1] + 1) as f64 * em.frame_secs,
+                confidence: confidence(sure),
             });
         }
     }

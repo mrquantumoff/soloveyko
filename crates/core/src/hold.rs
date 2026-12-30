@@ -41,6 +41,8 @@ const MIX: Odds = Odds { base: 0.4556, waited: -0.0785, level: -0.0257, dip: 0.0
 /// Quieter than this against the loudest moment of the word, or the loud parts of the song, is just silence, in dB.
 const SILENT: f32 = -20.0;
 const SILENT_SONG: f32 = -30.0;
+/// The loud parts of a song are at most this far under its loudest moment, in dB.
+const RARE: f32 = 25.0;
 
 /// Words end where this much of the chance that they have ended is reached. A little under half: too long is worse than too short.
 const ENDED: f32 = 0.4;
@@ -55,7 +57,7 @@ const LONGEST: usize = 500;
 #[derive(Debug, Clone)]
 pub struct Loudness {
     level: Vec<f32>,
-    /// The level only a twentieth of the song exceeds.
+    /// The level only a twentieth of the song exceeds, or a little under its loudest moment where hardly anybody sings.
     loud: f32,
     sound: Sound,
 }
@@ -71,7 +73,8 @@ impl Loudness {
         let level: Vec<f32> = (0..power.len()).map(|i| 10.0 * ((at(i.checked_sub(1)) + at(Some(i)) + at(Some(i + 1))) / 3.0 + 1e-9).log10()).collect();
         let mut sorted = level.clone();
         sorted.sort_by(f32::total_cmp);
-        let loud = sorted.get(sorted.len() * 19 / 20).copied().unwrap_or_default();
+        let at = |i: usize| sorted.get(i).copied().unwrap_or_default();
+        let loud = at(sorted.len() * 19 / 20).max(at(sorted.len().saturating_sub(1)) - RARE);
         Loudness { level, loud, sound }
     }
 
@@ -167,6 +170,14 @@ mod tests {
     #[test]
     fn a_word_that_stops_is_not_held() {
         let end = Loudness::new(&sung(1.0, 1.2, 0.0), Sound::Voice).held_until(50, 60, 250);
+        assert!(end <= 75, "ends at frame {end}");
+    }
+
+    #[test]
+    fn silence_ends_a_word_in_a_song_with_little_singing() {
+        let mut song = sung(1.0, 1.2, 0.0);
+        song.resize(16_000 * 240, 0.0);
+        let end = Loudness::new(&song, Sound::Voice).held_until(50, 60, 250);
         assert!(end <= 75, "ends at frame {end}");
     }
 

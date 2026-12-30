@@ -15,6 +15,8 @@ pub struct LineText {
     pub background_first: bool,
     /// When the lead begins (the backing vocals, on a line of only those), if the lyrics came line-synced.
     pub begin: Option<f64>,
+    /// When the next line begins, if that is known and it isn't aligned along with this one.
+    pub until: Option<f64>,
 }
 
 /// A run of backing-vocal words written after `after` lead words.
@@ -53,6 +55,11 @@ pub struct LineTimes {
 }
 
 impl LineText {
+    /// The words sung in turn with other lines': the lead, or the backing vocals of a line that is only those.
+    fn sung(&self) -> &[String] {
+        if self.words.is_empty() { &self.background } else { &self.words }
+    }
+
     /// Splits `(...)` groups into the background lane, like the editor's plain-text import.
     pub fn parse(text: &str) -> Self {
         let mut main = String::new();
@@ -77,7 +84,7 @@ impl LineText {
         }
         main.push_str(rest);
         let background_first = groups.first().is_some_and(|g| g.after == 0);
-        LineText { words: main.split_whitespace().map(str::to_string).collect(), background, groups, background_first, begin: None }
+        LineText { words: main.split_whitespace().map(str::to_string).collect(), background, groups, background_first, begin: None, until: None }
     }
 }
 
@@ -111,16 +118,25 @@ pub fn fill_short_gaps(words: &mut [Option<WordTime>], max_gap: f64) {
     }
 }
 
-/// Lengthens words, which are in order, for as long as the voice goes on after their last letter. None goes past `to`.
-fn hold_words<'a>(em: &Emissions, words: impl Iterator<Item = &'a mut WordTime>, to: f64) {
+/// Lengthens the words of `lines` for as long as the voice goes on after their last letter, up to the next word and never past `to`.
+fn hold_words(em: &Emissions, lines: &[LineText], times: &mut [Vec<Option<WordTime>>], to: f64) {
     let Some(loudness) = &em.loudness else { return };
-    let mut words = words.peekable();
-    while let Some(word) = words.next() {
-        let next = words.peek().map_or(to, |w| w.start);
-        let (start, end) = (em.frame_at(word.start), em.frame_at(word.end));
-        let until = loudness.held_until(start, end, em.frame_at(next));
-        if until > end {
-            word.end = until as f64 * em.frame_secs;
+    // Where the next word begins, and whether one comes before it that the aligner can't spell.
+    let (mut next, mut unknown) = (to, false);
+    for (line, times) in lines.iter().zip(times).rev() {
+        next = line.until.map_or(next, |until| until.min(next));
+        for (text, time) in line.sung().iter().zip(times).rev() {
+            let Some(word) = time else {
+                unknown |= text.chars().any(char::is_alphanumeric);
+                continue;
+            };
+            let limit = if unknown { next.min(word.end + LETTER_GAP) } else { next };
+            let end = em.frame_at(word.end);
+            let until = loudness.held_until(em.frame_at(word.start), end, em.frame_at(limit));
+            if until > end {
+                word.end = until as f64 * em.frame_secs;
+            }
+            (next, unknown) = (word.start, false);
         }
     }
 }
@@ -183,18 +199,24 @@ pub fn sync_lines_with(
     let tok = |words: &[String]| words.iter().map(|w| tokenize(w)).collect::<Vec<_>>();
     let only_background = |l: &LineText| l.words.is_empty() && !l.background.is_empty();
     let sequential: Vec<_> = lines.iter().map(|l| tok(if only_background(l) && adlibs.is_none() { &l.background } else { &l.words })).collect();
-    let mut main = aligner::align(em, &sequential, from, to, Stars::Word)?;
-    if let Some(begins) = expected_begins(lines, &main) {
-        main = aligner::align_near(em, &sequential, &begins, pull, from, to, Stars::Word)?;
-    }
-    hold_words(em, main.iter_mut().flatten().flatten(), to);
-    // Where the voice said when words end, no gap is left to guess about.
-    let gap = if em.loudness.is_some() { 0.0 } else { LETTER_GAP };
-    for words in &mut main {
-        fill_short_gaps(words, gap);
+    // Only lyrics with times of their own need a first look at where their lines are.
+    let begins = match lines.iter().any(|l| l.begin.is_some()) {
+        true => expected_begins(lines, &aligner::glance(em, &sequential, from, to)?).unwrap_or_default(),
+        false => Vec::new(),
+    };
+    let mut main = aligner::align_near(em, &sequential, &begins, pull, from, to, Stars::Word)?;
+    // Backing vocals are often sung over the end of a held word, so they are placed by its letters.
+    let mut letters = main.clone();
+    letters.iter_mut().for_each(|words| fill_short_gaps(words, LETTER_GAP));
+    if em.loudness.is_some() {
+        hold_words(em, lines, &mut main, to);
+        // The voice said when words end, so no gap is left to guess about.
+        main.iter_mut().for_each(|words| fill_short_gaps(words, 0.0));
+    } else {
+        main.clone_from(&letters);
     }
     let lead: Vec<(f64, f64)> =
-        lines.iter().zip(&main).filter(|(l, _)| !only_background(l)).flat_map(|(_, w)| w.iter().flatten().map(|w| (w.start, w.end))).collect();
+        lines.iter().zip(&letters).filter(|(l, _)| !only_background(l)).flat_map(|(_, w)| w.iter().flatten().map(|w| (w.start, w.end))).collect();
     // Nothing of the lead is on a track of the adlibs' own.
     let (bg_em, bg_opts) = adlibs.map_or((em, bg_opts), |a| (a, Background { lead_penalty: 0.0, ..bg_opts }));
     let mut out: Vec<LineTimes> = Vec::with_capacity(lines.len());
@@ -207,7 +229,7 @@ pub fn sync_lines_with(
             let run: Vec<_> = lines[i..].iter().take_while(|l| only_background(l)).map(|l| tok(&l.background)).collect();
             // Adlibs reach into the lines around them, but come after the ones before.
             const OVERLAP: f64 = 1.0;
-            let before = main[..i].iter().flatten().flatten().next_back().map_or(from, |w| w.end - OVERLAP);
+            let before = letters[..i].iter().flatten().flatten().next_back().map_or(from, |w| w.end - OVERLAP);
             let sung = out.iter().flat_map(|l| &l.background).flatten().next_back().map_or(from, |w| w.end);
             let after = main[i + run.len()..].iter().flatten().flatten().next().map_or(to, |w| w.start + OVERLAP);
             let times = aligner::align(adlibs, &run, before.max(sung).max(from), after.min(to), Stars::Line);
@@ -223,8 +245,8 @@ pub fn sync_lines_with(
             LineTimes { words: Vec::new(), background: words }
         } else {
             let mut background = vec![None; line.background.len()];
-            let start = words.iter().flatten().map(|w| w.start).next();
-            let end = words.iter().flatten().map(|w| w.end).next_back();
+            let start = letters[i].iter().flatten().map(|w| w.start).next();
+            let end = letters[i].iter().flatten().map(|w| w.end).next_back();
             if let (false, Some(s), Some(e)) = (line.background.is_empty(), start, end) {
                 let lead_in = if line.background_first { 1.0 } else { bg_opts.lead_in };
                 let window = ((s - lead_in).max(from), (e + 3.0).min(to));
@@ -415,6 +437,36 @@ mod tests {
         let voice: Vec<f32> = (0..32_000).map(|i| if (3_200..14_400).contains(&i) { 0.3 * (i as f32 * 0.3).sin() } else { 0.0 }).collect();
         em.loudness = Some(std::sync::Arc::new(crate::hold::Loudness::new(&voice, crate::hold::Sound::Voice)));
         assert!((end(&em) - 0.9).abs() <= 0.06, "ends at {}", end(&em));
+    }
+
+    /// Two seconds of voice from 0.2 s on, over what [`emissions`] makes of `lit`.
+    fn held(lit: &[(usize, std::ops::Range<usize>, f32)]) -> Emissions {
+        let voice: Vec<f32> = (0..32_000).map(|i| if i >= 3_200 { 0.3 * (i as f32 * 0.3).sin() } else { 0.0 }).collect();
+        Emissions { loudness: Some(std::sync::Arc::new(crate::hold::Loudness::new(&voice, crate::hold::Sound::Voice))), ..emissions(lit) }
+    }
+
+    #[test]
+    fn a_word_is_not_held_into_words_that_are_not_aligned() {
+        let end = |em: &Emissions, lines: &[LineText]| {
+            let tokenize = |w: &str| if ["24", "-"].contains(&w) { vec![] } else { vec![if w == "a" { 1 } else { 2 }] };
+            sync_lines(em, None, &tokenize, lines, None, &mut |_| {}).unwrap()[0].words[0].unwrap().end
+        };
+        let em = held(&[(1, 10..11, -0.05), (2, 90..91, -0.05)]);
+        assert!(end(&em, &[LineText::parse("a b")]) > 1.6);
+        assert!(end(&em, &[LineText::parse("a - b")]) > 1.6);
+        assert!(end(&em, &[LineText::parse("a 24 b")]) < 0.6);
+        let before_another = LineText { until: Some(1.0), ..LineText::parse("a") };
+        assert!((end(&em, &[before_another, LineText::parse("b")]) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn backing_vocals_under_a_held_word_keep_their_place() {
+        // "a" is held from 0.2 s. The "b" at 0.6 s is clearer than the one at 1.6 s.
+        let em = held(&[(1, 10..11, -0.05), (2, 30..31, -0.1), (2, 80..81, -0.6)]);
+        let tokenize = |w: &str| vec![if w == "a" { 1 } else { 2 }];
+        let times = sync_lines(&em, None, &tokenize, &[LineText::parse("a (b)")], None, &mut |_| {}).unwrap();
+        assert!((times[0].background[0].unwrap().start - 0.6).abs() < 1e-9);
+        assert!(times[0].words[0].unwrap().end > 1.5);
     }
 
     #[test]

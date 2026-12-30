@@ -543,6 +543,10 @@ fn ops_match_words_and_realign_range() {
     let (from, to) = realign_range(&doc, &["L2".to_string()], 100.0);
     assert_eq!(from, 2.5);
     assert_eq!(to, 6.75);
+
+    let doc = parse_lrc("[00:01.00]one\n[00:02.00]two\n[00:03.00]three\n[00:04.00]four", "");
+    let until = |ids: &[&str]| align_lines_input(&doc, Some(&ids.iter().map(|id| id.to_string()).collect::<Vec<_>>())).into_iter().map(|(_, l)| l.until).collect::<Vec<_>>();
+    assert_eq!(until(&["L1", "L2", "L4"]), [None, Some(3.0), None]);
 }
 
 #[test]

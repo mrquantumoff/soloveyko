@@ -999,7 +999,7 @@ fn cmd_sync(args: SyncArgs) -> Result<()> {
             res.output.as_ref().map_or("-".to_string(), |p| p.display().to_string())
         );
         if !res.report.low_confidence.is_empty() {
-            println!("{} word(s) flagged for review (confidence < -3.0)", res.report.low_confidence.len());
+            println!("{} word(s) flagged for review: they may start somewhere else", res.report.low_confidence.len());
         }
         if let Some(tr) = &res.transcript {
             println!("Transcript: {tr}");

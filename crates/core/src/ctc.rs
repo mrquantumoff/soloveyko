@@ -84,8 +84,9 @@ pub fn viterbi(logp: &[f32], vocab: usize, targets: &[u32], pins: &[Option<Pin>]
 
 /// How far from where the path has it a target may begin and still count as there, in frames.
 const NEAR: usize = 5;
-/// How far from the path other ways to sing the targets are followed, in states: about a hundred words.
-const BAND: usize = 600;
+/// How far from the path other ways to sing the targets are followed, in states: about 120 words, so a verse
+/// that is sung twice and written once is told from one sung once.
+const BAND: usize = 1500;
 
 /// How likely each of `asked`, a target and the frame `path` begins it at, begins about there and nowhere else, from 0 to 1.
 ///
