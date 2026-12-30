@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 use anyhow::Result;
 use soloveyko_core::aligner::{self, Pull, Stars};
 use soloveyko_core::sync::{self, Background, LINE_PULL, LineText, LineTimes};
+use soloveyko_core::nudge;
 use soloveyko_core::pipeline::{Pipeline, Request};
 use soloveyko_core::refine::{Onsets, Snap};
 
@@ -67,6 +68,15 @@ fn main() -> Result<()> {
         eprintln!("notice: {notice}");
     }
     let em = pipeline.cached().expect("emissions computed above");
+    // NUDGE="<file>" writes what `nudge` takes for every lead word, after its number and the start it moves, as `f32`s.
+    if let Ok(path) = std::env::var("NUDGE") {
+        let words: Vec<Vec<Vec<u32>>> = lines.iter().map(|(_, l)| LineText::parse(l).words.iter().map(|w| pipeline.tokenize(w)).collect()).collect();
+        let starts = aligner::align(em, &words, 0.0, dur, Stars::Word)?;
+        let timed = starts.iter().flatten().enumerate().filter_map(|(n, w)| Some((n as f32, w.as_ref()?.start as f32)));
+        let bands = em.bands.as_ref().expect("the pipeline keeps the sound");
+        let rows = timed.zip(nudge::all_inputs(em, bands, &words, &starts)).flat_map(|((n, start), inputs)| [n, start].into_iter().chain(inputs));
+        std::fs::write(path, rows.flat_map(f32::to_le_bytes).collect::<Vec<u8>>())?;
+    }
     // `word` scores what the app does (backing vocals split out, gaps filled); `line` is the raw single-pass baseline.
     let times: Vec<Vec<Option<aligner::WordTime>>> = match stars {
         Stars::Word => {
@@ -121,7 +131,7 @@ fn main() -> Result<()> {
         let texts: Vec<LineText> = lines.iter().map(|(_, l)| LineText::parse(l)).collect();
         let mut out = serde_json::Map::new();
         for v in spec.split(',').filter(|v| !v.is_empty()) {
-            let mut em = aligner::Emissions { logp: em.logp.clone(), loudness: em.loudness.clone(), ..*em };
+            let mut em = aligner::Emissions { logp: em.logp.clone(), loudness: em.loudness.clone(), bands: em.bands.clone(), ..*em };
             em.set_star(v.parse()?);
             let synced = sync::sync_lines(&em, None, &|w| pipeline.tokenize(w), &texts, None, &mut |_| {})?;
             let times: Vec<_> = synced.into_iter().map(|t| if t.words.is_empty() { t.background } else { t.words }).collect();

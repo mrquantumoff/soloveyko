@@ -3,6 +3,7 @@
 use anyhow::Result;
 
 use crate::aligner::{self, Emissions, Pull, Stars, WordTime};
+use crate::nudge::nudge;
 
 /// One lyric line: lead words, plus backing-vocal words (the parenthesised parts).
 #[derive(Debug, Clone, Default)]
@@ -205,6 +206,7 @@ pub fn sync_lines_with(
         false => Vec::new(),
     };
     let mut main = aligner::align_near(em, &sequential, &begins, pull, from, to, Stars::Word)?;
+    nudge(em, &sequential, &mut main);
     // Backing vocals are often sung over the end of a held word, so they are placed by its letters.
     let mut letters = main.clone();
     letters.iter_mut().for_each(|words| fill_short_gaps(words, LETTER_GAP));
@@ -301,7 +303,7 @@ fn align_background(
             }
         }
     }
-    let local = Emissions { logp, frames: f1 - f0, vocab: em.vocab, frame_secs: em.frame_secs, loudness: None };
+    let local = Emissions { logp, frames: f1 - f0, vocab: em.vocab, frame_secs: em.frame_secs, loudness: None, bands: None };
     let offset = f0 as f64 * em.frame_secs;
     let mut out: Vec<Option<WordTime>> = aligner::align(&local, &phrases, 0.0, local.duration(), stars)?.into_iter().flatten().collect();
     for w in out.iter_mut().flatten() {
@@ -336,7 +338,7 @@ mod tests {
                 logp[f * vocab + class] = *p;
             }
         }
-        Emissions { logp, frames: 100, vocab, frame_secs: 0.02, loudness: None }
+        Emissions { logp, frames: 100, vocab, frame_secs: 0.02, loudness: None, bands: None }
     }
 
     /// Lines of one word "a", with the times a line-synced file gave them.

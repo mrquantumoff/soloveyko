@@ -17,6 +17,7 @@ use crate::engine::{self, Device};
 use crate::hold::{Loudness, Sound};
 use crate::llama::{self, Server};
 use crate::models::{self, Kind, Role};
+use crate::nudge::Bands;
 use crate::separate;
 use crate::singers::{self, Voice};
 use crate::sync::{self, LineText, LineTimes};
@@ -374,6 +375,7 @@ impl Pipeline {
         }
         let (mut emissions, alphabet) = self.run_aligner(aligner_model, &heard.model, both.as_ref().unwrap_or(&wav), cancel, progress)?;
         emissions.loudness = Some(Arc::new(Loudness::new(&wav, sound)));
+        emissions.bands = Some(Arc::new(Bands::new(&wav)));
         Ok((emissions, alphabet))
     }
 

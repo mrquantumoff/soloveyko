@@ -15,6 +15,7 @@ use crate::fbank::{self, Fbank};
 use crate::hold::Loudness;
 use crate::lyrics::LOW_CONFIDENCE;
 use crate::models::{Kind, Model};
+use crate::nudge::Bands;
 use crate::vocab;
 
 pub const SAMPLE_RATE: usize = 16_000;
@@ -161,7 +162,7 @@ impl Aligner {
         }
         let frames = wav.len().div_ceil(HOP).min(logp.len() / vocab);
         logp.truncate(frames * vocab);
-        Ok(Emissions { logp, frames, vocab, frame_secs: HOP as f64 / SAMPLE_RATE as f64, loudness: None })
+        Ok(Emissions { logp, frames, vocab, frame_secs: HOP as f64 / SAMPLE_RATE as f64, loudness: None, bands: None })
     }
 }
 
@@ -230,6 +231,8 @@ pub struct Emissions {
     pub frame_secs: f64,
     /// How loud what the model heard was, to tell how long words are held. Without it they end at their last letter.
     pub loudness: Option<Arc<Loudness>>,
+    /// The sound itself, to find where words begin more exactly than the letters say.
+    pub bands: Option<Arc<Bands>>,
 }
 
 impl Emissions {

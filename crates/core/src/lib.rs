@@ -14,6 +14,7 @@ pub mod llama;
 pub mod lyrics;
 pub mod models;
 pub mod native;
+pub mod nudge;
 pub mod onnx_graph;
 pub mod onnx_header;
 pub mod onnx_inline;
