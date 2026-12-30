@@ -83,8 +83,6 @@ impl LineText {
 
 /// The longest gap to close after a word that ends at its last letter, in seconds: it was likely held a little longer.
 const LETTER_GAP: f64 = 0.35;
-/// The same where the voice said when the word ends.
-const VOICE_GAP: f64 = 0.1;
 
 /// Karaoke wants words to hold until the next one starts, so gaps shorter than `max_gap` close.
 pub fn fill_short_gaps(words: &mut [Option<WordTime>], max_gap: f64) {
@@ -190,7 +188,8 @@ pub fn sync_lines_with(
         main = aligner::align_near(em, &sequential, &begins, pull, from, to, Stars::Word)?;
     }
     hold_words(em, main.iter_mut().flatten().flatten(), to);
-    let gap = if em.loudness.is_some() { VOICE_GAP } else { LETTER_GAP };
+    // Where the voice said when words end, no gap is left to guess about.
+    let gap = if em.loudness.is_some() { 0.0 } else { LETTER_GAP };
     for words in &mut main {
         fill_short_gaps(words, gap);
     }

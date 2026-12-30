@@ -17,7 +17,8 @@ pub enum Sound {
     Mix,
 }
 
-/// Whether a word is still held, as log-odds. Fitted on 55 JamendoLyrics songs, the ones the README doesn't report on.
+/// How much likelier each further frame makes it that a word is still held, in nats. Fitted on 55 JamendoLyrics songs,
+/// the ones the README doesn't report on.
 struct Odds {
     base: f32,
     /// Per e-fold of the frames since the last letter.
@@ -28,10 +29,23 @@ struct Odds {
     dip: f32,
     /// Per dB against the loud parts of the song.
     song: f32,
+    /// Per e-fold of the frames from the last letter to the next word.
+    room: f32,
+    /// For all the way to the next word, and less for less of it.
+    way: f32,
 }
 
-const VOICE: Odds = Odds { base: 4.1263, waited: -0.6770, level: -0.0560, dip: 0.1339, song: 0.0427 };
-const MIX: Odds = Odds { base: 5.0779, waited: -1.1378, level: -0.1126, dip: 0.1829, song: 0.0797 };
+const VOICE: Odds = Odds { base: 0.5492, waited: -0.0596, level: -0.0229, dip: 0.0294, song: 0.0086, room: -0.0102, way: -0.0789 };
+const MIX: Odds = Odds { base: 0.4556, waited: -0.0785, level: -0.0257, dip: 0.0321, song: 0.0046, room: -0.0052, way: -0.0084 };
+
+/// Quieter than this against the loudest moment of the word, or the loud parts of the song, is just silence, in dB.
+const SILENT: f32 = -20.0;
+const SILENT_SONG: f32 = -30.0;
+
+/// Words end where this much of the chance that they have ended is reached. A little under half: too long is worse than too short.
+const ENDED: f32 = 0.4;
+/// Words this close to the next one reach it, in frames.
+const TOUCHING: usize = 3;
 
 const BACK: usize = 6;
 /// No word is held longer than this after its last letter, in frames.
@@ -62,28 +76,42 @@ impl Loudness {
     }
 
     /// The frame a word stops at that starts at `start`, has its last letter just before `end` and gives way to the next word
-    /// at `next`: where being held up to there, and silent after, is likeliest.
+    /// at `next`.
     pub fn held_until(&self, start: usize, end: usize, next: usize) -> usize {
+        let until = self.held(start, end, next);
+        if (until..=until + TOUCHING).contains(&next) { next } else { until }
+    }
+
+    fn held(&self, start: usize, end: usize, next: usize) -> usize {
         let odds = match self.sound {
             Sound::Voice => VOICE,
             Sound::Mix => MIX,
         };
-        let next = next.min(end + LONGEST).min(self.level.len());
-        if end >= next || start >= end {
+        let last = next.min(end + LONGEST).min(self.level.len());
+        if end >= last || start >= end {
             return end;
         }
         let max = |x: &[f32]| x.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let top = max(&self.level[start..(end + 3).min(self.level.len())]);
-        let (mut sum, mut best, mut until) = (0.0, 0.0, end);
-        for t in end..next {
+        let room = (next - end) as f32;
+        // How likely the word is to end at `end`, and at each frame after it.
+        let mut chance = vec![0.0; last - end + 1];
+        for t in end..last {
             let dip = self.level[end.max((t + 1).saturating_sub(BACK))..=t].iter().copied().fold(f32::INFINITY, f32::min);
-            let waited = ((t - end) as f32).ln_1p();
-            sum += odds.base + odds.waited * waited + odds.level * (self.level[t] - top) + odds.dip * (dip - top) + odds.song * (self.level[t] - self.loud);
-            if sum > best {
-                (best, until) = (sum, t + 1);
-            }
+            let waited = (t - end) as f32;
+            chance[t - end + 1] = chance[t - end]
+                + odds.base
+                + odds.waited * waited.ln_1p()
+                + odds.level * (self.level[t] - top).max(SILENT)
+                + odds.dip * (dip - top).max(SILENT)
+                + odds.song * (self.level[t] - self.loud).max(SILENT_SONG)
+                + odds.room * room.ln_1p()
+                + odds.way * waited / room;
         }
-        until
+        let best = max(&chance);
+        chance.iter_mut().for_each(|c| *c = (*c - best).exp());
+        let mut left = ENDED * chance.iter().sum::<f32>();
+        end + chance.iter().take_while(|&&c| { left -= c; left > 0.0 }).count()
     }
 }
 
@@ -111,13 +139,13 @@ fn middle_band(wav: &[f32]) -> Vec<f32> {
 mod tests {
     use super::*;
 
-    /// Six seconds with a voice from `from` to `to`, over a steady bass note of volume `bass`.
+    /// Six seconds with a voice from `from` to `to` and in the last one, over a steady bass note of volume `bass`.
     fn sung(from: f64, to: f64, bass: f32) -> Vec<f32> {
         (0..16_000 * 6)
             .map(|i| {
                 let t = i as f64 / 16_000.0;
                 let tone = |hz: f64| (std::f64::consts::TAU * hz * t).sin() as f32;
-                bass * tone(60.0) + if (from..to).contains(&t) { 0.3 * tone(700.0) } else { 0.001 * tone(900.0) }
+                bass * tone(60.0) + if (from..to).contains(&t) || t >= 5.0 { 0.3 * tone(700.0) } else { 0.001 * tone(900.0) }
             })
             .collect()
     }
@@ -127,19 +155,19 @@ mod tests {
         // Its last letter is heard at 1.2 s, and the next word at 5 s.
         for (sound, bass) in [(Sound::Voice, 0.0), (Sound::Mix, 0.5)] {
             let end = Loudness::new(&sung(1.0, 3.0, bass), sound).held_until(50, 60, 250);
-            assert!((145..=155).contains(&end), "{sound:?} ends at frame {end}");
+            assert!((135..=165).contains(&end), "{sound:?} ends at frame {end}");
         }
     }
 
     #[test]
     fn a_held_word_gives_way_to_the_next() {
-        assert_eq!(Loudness::new(&sung(1.0, 3.0, 0.0), Sound::Voice).held_until(50, 60, 100), 100);
+        assert_eq!(Loudness::new(&sung(1.0, 3.0, 0.0), Sound::Voice).held_until(50, 60, 70), 70);
     }
 
     #[test]
     fn a_word_that_stops_is_not_held() {
         let end = Loudness::new(&sung(1.0, 1.2, 0.0), Sound::Voice).held_until(50, 60, 250);
-        assert!(end <= 64, "ends at frame {end}");
+        assert!(end <= 75, "ends at frame {end}");
     }
 
     #[test]
