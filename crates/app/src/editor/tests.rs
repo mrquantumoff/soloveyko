@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use soloveyko_core::lyrics::AgentType;
 use soloveyko_core::lyrics::plain::parse_plain_lyrics;
 use soloveyko_core::lyrics::ttml::serialize_ttml;
 
@@ -515,6 +516,25 @@ mod neighbours_give_way {
         let mut e = abc();
         e.move_words(&[main("L1", 0), main("L1", 1)], 0.5, Some(5));
         assert_eq!(times(&e, "L1"), spans(&[(0.5, 1.5), (1.5, 2.5), (2.5, 3.0)]));
+    }
+}
+
+mod singers {
+    use super::*;
+
+    #[test]
+    fn labelling_and_swapping_are_one_step_to_undo_each() {
+        let mut editor = Editor::new(timed("one\ntwo\nthree", &[1.0, 5.0, 9.0]));
+        let singers = |editor: &Editor| all_lines(editor.doc()).iter().map(|l| l.agent.clone()).collect::<Vec<_>>();
+        editor.label_singers(&[("L1".into(), 0), ("L2".into(), 1), ("L3".into(), 1)]);
+        assert_eq!(singers(&editor), ["v1", "v2", "v2"]);
+        editor.swap_singers();
+        assert_eq!(singers(&editor), ["v2", "v1", "v1"]);
+        editor.undo();
+        assert_eq!(singers(&editor), ["v1", "v2", "v2"]);
+        editor.undo();
+        assert_eq!((singers(&editor), editor.doc().agents.len()), (vec!["v1".to_string(); 3], 1));
+        assert!(!editor.is_dirty());
     }
 }
 

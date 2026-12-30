@@ -19,7 +19,8 @@ use crate::theme::palette;
 use crate::ui::{badge, progress_bar};
 use crate::workspace::confirm;
 
-const SECTIONS: [(&str, Role); 3] = [("Aligners", Role::Aligner), ("Vocal separators", Role::Separator), ("Transcribers", Role::Transcriber)];
+const SECTIONS: [(&str, Role); 4] =
+    [("Aligners", Role::Aligner), ("Vocal separators", Role::Separator), ("Transcribers", Role::Transcriber), ("Telling singers apart", Role::Voice)];
 
 pub struct ModelsPanel {
     models: Entity<Models>,
@@ -64,6 +65,7 @@ impl ModelsPanel {
             Role::Aligner => models.aligner(cx),
             Role::Separator => models.separator(cx),
             Role::Transcriber => models.transcriber(cx),
+            Role::Voice => models.voice(),
         };
         let chosen = chosen.map(|e| e.model.id);
         let mut entries: Vec<_> = models.entries.iter().filter(|e| e.model.role == role).collect();
@@ -117,7 +119,7 @@ impl ModelsPanel {
         let download = models.downloads.get(m.id);
         let specs = [
             ("Size", bytes(m.download_bytes())),
-            ("VRAM", format!("~{}", megabytes(m.vram_mb.into()))),
+            ("VRAM", if m.vram_mb == 0 { "none".into() } else { format!("~{}", megabytes(m.vram_mb.into())) }),
             ("RAM (CPU)", format!("~{}", megabytes(m.ram_mb.into()))),
             ("License", m.license.to_string()),
             ("Languages", m.languages.to_string()),
@@ -221,7 +223,7 @@ fn asking_several(role: Role) -> Option<&'static str> {
             "With two, checking lyrics only suggests what both heard, which gives a third fewer needless suggestions but finds slightly \
              fewer mistakes; writing lyrics always uses one.",
         ),
-        Role::Separator => None,
+        Role::Separator | Role::Voice => None,
     }
 }
 

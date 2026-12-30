@@ -151,7 +151,7 @@ impl Render for TopBar {
             .rounded(px(999.0))
             .px(px(14.0))
             .loading(job.is_some_and(|j| matches!(j, Job::Sync | Job::Listen)))
-            .disabled(job.is_some_and(|j| matches!(j, Job::Write | Job::Check)))
+            .disabled(job.is_some_and(|j| matches!(j, Job::Write | Job::Check | Job::Label)))
             .icon(IconName::Sparkles)
             .label(if blocker.is_none() { "Sync" } else { "Sync…" })
             .tooltip(blocker.unwrap_or_else(|| "Align every line to the audio".into()))

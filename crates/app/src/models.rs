@@ -92,6 +92,11 @@ fn writer<'a>(entries: &'a [Entry], chosen: Option<&str>, language: Option<Langu
     entries.iter().filter(|e| writes(e, language)).min_by_key(|e| (!e.installed, !e.lacks_program, Some(e.model.id) != preferred, e.fit as u8))
 }
 
+/// The separator to use when none is chosen: an installed one if there is any, and the recommended one first.
+fn isolator(entries: &[Entry]) -> Option<&Entry> {
+    entries.iter().filter(|e| e.model.role == Role::Separator).min_by_key(|e| (!e.installed, e.fit as u8))
+}
+
 impl Models {
     pub fn new(cx: &mut Context<Self>) -> Self {
         cx.spawn(async move |this, cx| {
@@ -126,6 +131,16 @@ impl Models {
             Separator::Recommended => pick(&self.entries, Role::Separator, None),
             Separator::Model(id) => pick(&self.entries, Role::Separator, Some(id)),
         }
+    }
+
+    /// The one that hears the voices alone when that can't be left out: the chosen one, else an installed one.
+    pub fn isolator(&self, cx: &App) -> Option<&Entry> {
+        self.separator(cx).or_else(|| isolator(&self.entries))
+    }
+
+    /// The one that tells voices apart.
+    pub fn voice(&self) -> Option<&Entry> {
+        pick(&self.entries, Role::Voice, None)
     }
 
     /// The one that writes lyrics down.
@@ -178,7 +193,7 @@ impl Models {
                 (Role::Separator, Some(m)) => prefs.separator = Separator::Model(m.id.into()),
                 (Role::Separator, None) => prefs.separator = Separator::None,
                 (Role::Transcriber, Some(m)) => prefs.transcriber = Some(m.id.into()),
-                (Role::Transcriber, None) => {}
+                (Role::Transcriber, None) | (Role::Voice, _) => {}
             }
         });
         cx.notify();
@@ -317,6 +332,17 @@ mod tests {
         assert_eq!(ids(1, &also), ["omni-1b", "omni-300m", "music-lyrics"]);
         assert_eq!(ids(3, &also), ["music-lyrics", "omni-300m", "omni-1b"]);
         assert_eq!(ids(1, &[]), ["omni-1b"]);
+    }
+
+    #[test]
+    fn voices_are_heard_alone_with_what_is_there() {
+        let id = |recommended, other| {
+            let entries = [entry("omni-1b", Fit::Recommended, true), entry("bs-roformer", Fit::Good, other), entry("mdx-voc-ft", Fit::Recommended, recommended)];
+            isolator(&entries).map(|e| (e.model.id, e.installed)).unwrap()
+        };
+        assert_eq!(id(true, true), ("mdx-voc-ft", true));
+        assert_eq!(id(false, true), ("bs-roformer", true));
+        assert_eq!(id(false, false), ("mdx-voc-ft", false));
     }
 
     #[test]

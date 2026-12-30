@@ -13,7 +13,7 @@ use gpui_kit::{
     StyleRefinement, Subscription, Task, Window, div, px, relative,
 };
 use soloveyko_core::batch::{FileKind, atomic_write_text, base_name, kind_of};
-use soloveyko_core::lyrics::ops::new_doc;
+use soloveyko_core::lyrics::ops::{all_lines, line_begin, new_doc};
 use soloveyko_core::lyrics::ttml::{parse_ttml, serialize_ttml};
 use soloveyko_core::lyrics::{LyricsDoc, parse_lyrics};
 use soloveyko_core::models::Role;
@@ -30,7 +30,7 @@ use crate::karaoke::Karaoke;
 use crate::layout::{Layout, SHARE_RANGE, TimelineView, timeline_height, wave_range};
 use crate::links::{is_link, match_note};
 use crate::lyrics_list::LyricsList;
-use crate::models::Models;
+use crate::models::{Entry, Models};
 use crate::models_panel::ModelsPanel;
 use crate::prefs;
 use crate::remote::{self, RemoteAudio};
@@ -457,6 +457,32 @@ impl Workspace {
         let aligners = models.aligners(cx);
         let separator = models.separator(cx).map(|e| e.model.id.to_string());
         self.session.update(cx, |s, cx| s.start_check(checkers, language, aligners, separator, cx));
+    }
+
+    /// Why the singers can't be told apart yet, or None, with the kind of model that is missing.
+    pub fn label_blocker(session: &Session, models: &Models, cx: &App) -> Option<(String, Option<Role>)> {
+        let lacks = |entry: Option<&Entry>| entry.filter(|e| !e.installed).map(|e| (format!("Download {} first", e.model.name), Some(e.model.role)));
+        if session.song.is_none() {
+            Some(("Open the song's audio first".into(), None))
+        } else if !session.has_lyrics() {
+            Some(("Import the lyrics first".into(), None))
+        } else if all_lines(session.doc()).iter().all(|l| line_begin(l).is_none()) {
+            Some(("Sync the lyrics first".into(), None))
+        } else if models.system.is_none() {
+            Some(("Checking which models are installed…".into(), None))
+        } else {
+            lacks(models.voice()).or_else(|| lacks(models.isolator(cx)).filter(|_| session.stems.vocals.is_none()))
+        }
+    }
+
+    /// Marks which of two singers sings each line.
+    pub fn label_singers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (session, models) = (self.session.read(cx), self.models.read(cx));
+        if let Some((blocker, role)) = Self::label_blocker(session, models, cx) {
+            return self.blocked(blocker, role, window, cx);
+        }
+        let separator = models.isolator(cx).map(|e| e.model.id.to_string());
+        self.session.update(cx, |s, cx| s.start_labelling(separator, cx));
     }
 
     /// Says what is missing, beside the models of `role` when it is one of them.

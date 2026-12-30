@@ -10,6 +10,7 @@ use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, Focusable as _, FontWeight, WeakEntity, Window, div, px};
 use soloveyko_core::lyrics::WordRef;
+use soloveyko_core::lyrics::ops::{SINGERS, all_lines};
 
 use crate::editor::{Edge, word_at};
 use crate::format::{clock, plural};
@@ -179,6 +180,9 @@ impl Render for Transport {
         let (can_undo, can_redo, syncing) = (session.editor.can_undo(), session.editor.can_redo(), session.sync.is_some());
         let checking = session.sync.as_ref().is_some_and(|s| s.job == Job::Check);
         let check_blocker = Workspace::check_blocker(session, self.models.read(cx), cx);
+        let labelling = session.sync.as_ref().is_some_and(|s| s.job == Job::Label);
+        let label_blocker = Workspace::label_blocker(session, self.models.read(cx), cx).map(|(why, _)| why);
+        let two_singers = all_lines(session.doc()).iter().any(|l| l.agent == SINGERS[1]);
         let clock_text = div()
             .font(even_digits())
             .text_size(px(12.5))
@@ -282,6 +286,25 @@ impl Render for Transport {
                         this.workspace.update(cx, |w, cx| w.check(window, cx)).ok();
                     })),
             )
+            .child(
+                Button::new("label-singers")
+                    .secondary()
+                    .px(px(7.0))
+                    .icon(IconName::UsersRound)
+                    .label("Label singers")
+                    .tooltip(label_blocker.unwrap_or_else(|| "Mark which of two singers sings each line, by the sound of their voices. Only for songs with two".into()))
+                    .loading(labelling)
+                    .disabled(syncing && !labelling)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.workspace.update(cx, |w, cx| w.label_singers(window, cx)).ok();
+                    })),
+            )
+            .when(two_singers, |tools| {
+                tools.child(
+                    icon_button("swap-singers", IconName::ArrowLeftRight, "Swap singers v1 and v2")
+                        .on_click(cx.listener(|this, _, _, cx| this.session.update(cx, |s, cx| s.edit(cx, |e| e.swap_singers())))),
+                )
+            })
             .child(divider(cx))
             .child(
                 div()

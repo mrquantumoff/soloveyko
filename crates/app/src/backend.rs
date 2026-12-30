@@ -13,6 +13,7 @@ use image::{Frame, ImageBuffer, Rgba};
 use soloveyko_core::audio::{self, Audio};
 use soloveyko_core::lyrics::LyricsDoc;
 use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
+use soloveyko_core::singers;
 use soloveyko_core::spectrogram::{self, BINS};
 use soloveyko_core::sync::{LineText, LineTimes};
 use soloveyko_core::system::{self, SystemInfo};
@@ -266,6 +267,14 @@ pub fn check_lyrics(
     let transcribers: Vec<&str> = transcribers.iter().map(String::as_str).collect();
     let corrections = words::check(pipeline, request, &transcribers, language, doc, cancel.flag(), progress)?;
     Ok((corrections, pipeline.take_notices()))
+}
+
+/// Tells which of two singers sings each line. Notices come along as in [`Aligned`].
+pub fn label_singers(request: &Request, doc: &LyricsDoc, cancel: &Cancel, progress: &mut dyn FnMut(Stage, f32)) -> Result<(Vec<(String, usize)>, Vec<String>)> {
+    let mut engine = Engine::lock()?;
+    let pipeline = engine.pipeline();
+    let labels = singers::label(pipeline, request, doc, cancel.flag(), progress)?;
+    Ok((labels, pipeline.take_notices()))
 }
 
 pub fn stage_label(stage: Stage) -> &'static str {

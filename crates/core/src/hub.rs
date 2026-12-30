@@ -651,7 +651,7 @@ impl Needs {
             Kind::Separator(Arch::MdxNet(_)) => Needs { vram_mb: 2_600, ram_mb: 2_500, cpu_secs_per_min: 25 },
             Kind::Transcriber(_) => Needs { vram_mb: mb + 1_300, ram_mb: mb + 1_300, cpu_secs_per_min: 4 + mb / 130 },
             Kind::Separator(_) => Needs { vram_mb: 8_000, ram_mb: 9_000, cpu_secs_per_min: 600 },
-            Kind::Voice => Needs { vram_mb: 0, ram_mb: 500, cpu_secs_per_min: 5 },
+            Kind::Voice => Needs { vram_mb: 0, ram_mb: 250, cpu_secs_per_min: 2 },
         }
     }
 }

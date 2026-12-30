@@ -6,7 +6,8 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use anyhow::Result;
 use gpui_kit::{Context, EventEmitter};
-use soloveyko_core::lyrics::ops::{align_lines_input, all_lines, is_empty_line, new_doc, realign_range};
+use soloveyko_core::lyrics::ops::{SINGERS, align_lines_input, all_lines, find_line, is_empty_line, new_doc, realign_range};
+use soloveyko_core::lyrics::plain::line_to_text;
 use soloveyko_core::lyrics::{LyricsDoc, WordRef};
 use soloveyko_core::pipeline::{Request, Stage, Stems};
 use soloveyko_core::remote::Track;
@@ -16,6 +17,7 @@ use soloveyko_core::words::Correction;
 use crate::backend::{self, AlignJob, Cancel, Song, Sound, VoiceSource, blocking};
 use crate::corrections::Corrections;
 use crate::editor::{Editor, word_counts};
+use crate::format::plural;
 use crate::links::with_track_info;
 use crate::player::{Player, PlayerEvent};
 use crate::remote;
@@ -40,6 +42,8 @@ pub enum Job {
     Listen,
     Write,
     Check,
+    /// Telling which singer sings each line.
+    Label,
 }
 
 /// A job in progress; the stage is unknown until the engine reports one.
@@ -69,6 +73,16 @@ pub struct Session {
 }
 
 impl EventEmitter<Notice> for Session {}
+
+/// What came of telling the singers apart.
+fn labelled(labels: &[(String, usize)]) -> String {
+    let second = labels.iter().filter(|(_, singer)| *singer == 1).count();
+    if second == 0 {
+        return "Every line sounds like the same singer.".into();
+    }
+    let [one, two] = SINGERS;
+    format!("{one} sings {} and {two} {second}. Look them over: some come out wrong, mostly short ones.", plural(labels.len() - second, "line"))
+}
 
 impl Session {
     pub fn new(volume: f32, cx: &mut Context<Self>) -> Self {
@@ -312,6 +326,28 @@ impl Session {
         });
     }
 
+    /// Marks which of two singers sings each line, in one step to undo.
+    pub fn start_labelling(&mut self, separator: Option<String>, cx: &mut Context<Self>) {
+        let Some(song) = self.song.clone() else { return };
+        let heard = self.doc().clone();
+        let request = Request { audio: song.path.clone(), aligners: Vec::new(), separator, stems: self.stems.clone() };
+        let label = {
+            let doc = heard.clone();
+            move |cancel: &Cancel, progress: &mut dyn FnMut(Stage, f32)| backend::label_singers(&request, &doc, cancel, progress)
+        };
+        self.start_job(Job::Label, "Couldn't tell the singers apart", label, cx, move |this, (mut labels, notices), cx| {
+            notices.into_iter().for_each(|n| cx.emit(Notice(n)));
+            // Other lyrics have lines by the same ids.
+            let text = |doc: &LyricsDoc, id: &str| find_line(doc, id).map(line_to_text);
+            labels.retain(|(id, _)| text(&heard, id) == text(this.doc(), id));
+            if !this.plays(&song) || labels.is_empty() {
+                return cx.emit(Notice("The song or its lyrics changed meanwhile, so the singers weren't marked.".into()));
+            }
+            this.editor.label_singers(&labels);
+            cx.emit(Notice(labelled(&labels)));
+        });
+    }
+
     fn plays(&self, song: &Arc<Song>) -> bool {
         self.song.as_ref().is_some_and(|s| Arc::ptr_eq(s, song))
     }
@@ -396,5 +432,17 @@ impl Session {
         if let Some(sync) = &self.sync {
             sync.cancel.cancel();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_sings_how_much_is_told() {
+        let labels = |singers: &[usize]| singers.iter().map(|s| (String::new(), *s)).collect::<Vec<_>>();
+        assert!(labelled(&labels(&[0, 1, 1])).starts_with("v1 sings 1 line and v2 2."));
+        assert!(labelled(&labels(&[0, 0])).contains("same singer"));
     }
 }

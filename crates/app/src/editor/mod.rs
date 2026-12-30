@@ -10,11 +10,11 @@ use std::sync::Arc;
 
 use soloveyko_core::aligner::WordTime;
 use soloveyko_core::lyrics::ops::{
-    EditOp, all_lines, all_lines_mut, apply_edits, clamp_time, doc_timing, find_line, find_line_mut, fresh_line_id, lane_words, lane_words_mut,
-    locate_line, match_words, settle, snap_all, sync_line_times,
+    EditOp, add_singer, all_lines, all_lines_mut, apply_edits, clamp_time, doc_timing, find_line, find_line_mut, fresh_line_id, label_singers, lane_words,
+    lane_words_mut, locate_line, match_words, settle, snap_all, swap_singers, sync_line_times,
 };
 use soloveyko_core::lyrics::plain::{line_to_text, parse_line};
-use soloveyko_core::lyrics::{Agent, AgentType, LOW_CONFIDENCE, Lane, Line, LyricsDoc, Seconds, Section, SongInfo, Word, WordRef};
+use soloveyko_core::lyrics::{Agent, LOW_CONFIDENCE, Lane, Line, LyricsDoc, Seconds, Section, SongInfo, Word, WordRef};
 use soloveyko_core::sync::LineTimes;
 
 use give_way::{Span, earliest_begin, give_way};
@@ -595,9 +595,7 @@ impl Editor {
 
     pub fn set_agent(&mut self, line_ids: &[String], agent: &str) {
         self.edit(None, |doc, _| {
-            if !doc.agents.iter().any(|a| a.id == agent) {
-                doc.agents.push(Agent { id: agent.to_string(), kind: AgentType::Person, name: None });
-            }
+            add_singer(doc, agent);
             for line in all_lines_mut(doc) {
                 if line_ids.contains(&line.id) {
                     line.agent = agent.to_string();
@@ -605,6 +603,15 @@ impl Editor {
             }
             true
         });
+    }
+
+    /// Gives lines to the first (0) or second (1) singer.
+    pub fn label_singers(&mut self, labels: &[(String, usize)]) {
+        self.edit(None, |doc, _| label_singers(doc, labels));
+    }
+
+    pub fn swap_singers(&mut self) {
+        self.edit(None, |doc, _| swap_singers(doc));
     }
 
     pub fn set_language(&mut self, language: &str) {
