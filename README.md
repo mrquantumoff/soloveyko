@@ -27,7 +27,7 @@ Installers for Windows and other Linux distributions are on the [releases page](
 
 ## Editing
 
-Words the model was unsure of are flagged on the timeline.
+Words that may start somewhere else are flagged on the timeline. Point at a word in the lyrics list to see how sure the model is of its place, in percent.
 
 - **Words.** Drag a word to move it. A drag starts once the pointer moves a few pixels, so clicking a word never retimes it. Drag a word's end, or just past the end of a narrow word, to stretch it. `[` and `]` select the previous and next word.
 - **Selections.** Drag across empty timeline to box-select words. Shift or Ctrl adds to the selection, and Ctrl-click toggles one word. Drag any selected word to move them all.
@@ -94,12 +94,11 @@ Tick **Also ask** on other models in the Models panel to run the same song throu
 
 | Aligners | Starts within 50 ms | Within 100 ms | Within 1 s | Ends within 100 ms | Mean error | Words over 0.3 s off that are flagged |
 |---|---|---|---|---|---|---|
-| Omnilingual 1B | 61.9% | 86.8% | 96.9% | 62.8% | 261 ms | 70 of 245 |
-| Music Lyrics | 58.8% | 85.9% | 99.2% | 54.4% | 93 ms | 21 of 102 |
-| Music Lyrics and 1B | 59.0% | 86.0% | 99.3% | 54.4% | 79 ms | 80 of 95 |
-| Music Lyrics, 1B and [Sylla 600M](https://huggingface.co/radiant-lyrics/sylla-600m-v1) | 62.7% | 89.0% | 99.2% | 64.9% | 74 ms | 67 of 96 |
+| Omnilingual 1B | 68.8% | 88.6% | 96.8% | 79.0% | 266 ms | 214 of 240 |
+| Music Lyrics | 65.7% | 88.7% | 99.2% | 80.8% | 83 ms | 90 of 102 |
+| Music Lyrics and 1B | 65.9% | 88.9% | 99.3% | 80.9% | 78 ms | 65 of 87 |
 
-So three aligners time words better than any one of them. Sylla isn't in the list, so add it with its link. Two hardly do, but they show you where to look: words they put more than 0.3 s apart are flagged on the timeline, which catches most of the badly placed ones. Each aligner adds a few seconds per song. They run one after another, so they need no more memory than the largest.
+In version 0.10.0, three aligners timed words better than any one of them: with [Sylla 600M](https://huggingface.co/radiant-lyrics/sylla-600m-v1) as the third, 89.0% of starts were within 100 ms, against 86.8% for the best one alone. We haven't scored three since. Sylla isn't in the list, so add it with its link. Two hardly time words better than Music Lyrics alone. Words that two of them put more than 0.3 s apart are flagged on the timeline, though since version 0.11.0 one aligner marks its own misplaced words just as well. Each aligner adds a few seconds per song. They run one after another, so they need no more memory than the largest.
 
 **Transcribers.** With two or more, **Check lyrics** only suggests what at least two of them heard. That gives a third fewer needless suggestions, as the table above shows. It finds slightly fewer of the mistakes (137 of 174 against 145) and puts slightly more of them right (108 against 101). Writing lyrics uses one model, since putting two transcripts together made no fewer mistakes than the better one.
 
@@ -209,10 +208,10 @@ The Models panel detects your GPU and VRAM, recommends a setup, and labels every
 |---|---|---|---|---|
 | Omnilingual 300M | 1.3 GB | 2.5 GB | 3.1 GB | Small GPUs and slow CPUs |
 | Omnilingual 1B | 2.0 GB | 3.5 GB | 6.9 GB | **Default** wherever it fits |
-| Omnilingual 3B | 6.2 GB | 7.6 GB | 17 GB | Same word timing as 1B, slower, low self-confidence |
+| Omnilingual 3B | 6.2 GB | 7.6 GB | 17 GB | Same word timing as 1B, slower |
 | Omnilingual 7B | 13.1 GB | 14.5 GB | 35 GB | No accuracy gain in our tests |
-| Music Lyrics (w2v-BERT) | 2.3 GB | 3.5 GB | 4.0 GB | Trained on songs. On JamendoLyrics it loses its place less than Omnilingual and hears the words better; word ends are less exact |
-| [Solovey](https://huggingface.co/qqqnnnttt/Solovey) | 2.3 GB | 3.5 GB | 4.0 GB | Music Lyrics fine-tuned on rap. Loses its place least on JamendoLyrics and transcribes best in our tests; word ends are less exact |
+| Music Lyrics (w2v-BERT) | 2.3 GB | 3.5 GB | 4.0 GB | Trained on songs. On JamendoLyrics it loses its place less than Omnilingual and hears the words better |
+| [Solovey](https://huggingface.co/qqqnnnttt/Solovey) | 2.3 GB | 3.5 GB | 4.0 GB | Music Lyrics fine-tuned on rap. Loses its place least on JamendoLyrics and transcribes best in our tests |
 | UVR MDX-Net Voc FT | 67 MB | 2.6 GB | 2.5 GB | **Default** vocal separation before alignment |
 | UVR MDX-Net Kim Vocal 2 | 67 MB | 2.6 GB | 2.5 GB | Same network as Voc FT, trained separately; same timing in our tests |
 | BS-RoFormer (viperx 1297) | 645 MB | 11 GB | 8.9 GB | Much cleaner vocals (character error rate 51.6% vs 60.0%), same line timing, about 7× slower |
@@ -254,22 +253,23 @@ We tested on 18 hard-to-understand rap songs: Nettspend, Yeat, Playboi Carti, Ma
 | 7B | 55.9% | 94.9% | slow on 16 GB |
 | Music Lyrics | 61.3% | 96.9% | ~3 s |
 
-1B and 3B put 88% of words within 50 ms of each other. 1B is twice as fast, transcribes sung vocals better (59.9% CER against 72.5%), and flags 16% of words for review where 3B flags 52%.
+1B and 3B put 88% of words within 50 ms of each other. 1B is twice as fast and transcribes sung vocals better (59.9% CER against 72.5%). These figures, and those of the table above, are from before version 0.11.0.
 
 Hand-timed words are a finer test. We scored 24 songs of [JamendoLyrics](https://github.com/f90/jamendolyrics) (English, French, German and Spanish, 5,797 words) by how far each word's start is from the time a person gave it:
 
 | Model | Vocal separation | Starts within 50 ms | Within 100 ms | Within 1 s | Ends within 100 ms | Character errors | Time per song |
 |---|---|---|---|---|---|---|---|
-| 1B | MDX-Net Voc FT | 61.8% | 86.8% | 96.8% | 62.9% | 23.0% | ~6 s |
-| 1B | Mel-Band RoFormer | 62.3% | 87.6% | 98.2% | 63.4% | 19.2% | ~17 s |
-| Music Lyrics | None | 59.4% | 85.4% | 98.8% | 54.4% | 14.1% | ~3 s |
-| Music Lyrics | MDX-Net Voc FT | 58.8% | 85.8% | 99.1% | 54.3% | 13.1% | ~7 s |
-| Music Lyrics | Mel-Band RoFormer | 59.8% | 86.0% | 99.3% | 54.4% | 11.9% | ~17 s |
-| Solovey | None | 58.7% | 85.7% | 99.4% | 53.8% | 11.5% | ~3 s |
-| Solovey | MDX-Net Voc FT | 58.5% | 85.7% | 99.6% | 54.2% | 11.1% | ~7 s |
-| Solovey | Mel-Band RoFormer | 59.0% | 85.7% | 99.4% | 54.1% | 9.8% | ~17 s |
+| 1B | MDX-Net Voc FT | 68.8% | 88.6% | 96.8% | 79.0% | 23.0% | ~6 s |
+| Music Lyrics | None | 66.6% | 88.2% | 98.7% | 74.8% | 14.1% | ~3 s |
+| Music Lyrics | MDX-Net Voc FT | 65.7% | 88.7% | 99.2% | 80.8% | 11.9% | ~7 s |
+| Solovey | None | 64.7% | 90.6% | 99.4% | 75.5% | 11.5% | ~3 s |
+| Solovey | MDX-Net Voc FT | 64.2% | 90.4% | 99.5% | 80.8% | 9.8% | ~7 s |
 
-Music Lyrics puts about a third as many words more than a second off, and hears the words well enough in the full mix to need no vocal separation. 1B places the words it gets right a little more exactly, mostly their ends. So try Music Lyrics on songs where 1B loses its place. Its training songs aren't published, so some of these may be among them.
+Mel-Band RoFormer was last scored in version 0.10.0. There it got fewer letters wrong than Voc FT did (19.2% against 23.0% for 1B, 11.9% against 13.1% for Music Lyrics, 9.8% against 11.1% for Solovey) and timed words about as well, in about 17 s per song.
+
+Word starts are first found by the aligner, then moved by a small network that listens to the sound around them. Word ends come from how loud the voice is. Both were fitted on the other 55 songs of JamendoLyrics, never on these 24, but the same people timed all of them. So we also checked the starts on a sample of GTSinger, timed by others: the network took Solovey's starts within 50 ms from 49% to 54%, and within 100 ms from 74% to 78%.
+
+1B puts the most words within 50 ms, but it loses its place more often: 3.2% of its words are more than a second off, against about 1% for Music Lyrics and 0.5% for Solovey. Those two also hear the words well enough in the full mix to need no vocal separation. So try them on songs where 1B loses its place. The training songs of Music Lyrics aren't published, so some of these may be among them.
 
 Solovey is Music Lyrics fine-tuned on rap, and the better of the two to try. On songs it wasn't trained on, it gets fewer letters wrong than Music Lyrics:
 
@@ -281,7 +281,7 @@ Solovey is Music Lyrics fine-tuned on rap, and the better of the two to try. On 
 | Russian | 23 | 7.9% | 7.4% |
 | Turkish | 30 | 16.8% | 13.5% |
 
-It also loses its place less: 92 of the 5,797 JamendoLyrics words are more than 0.3 s off, against 152. Its confidence marks fewer of those for review, 7 of the 92 against 29 of the 152. Ticking **Also ask** on 1B makes up for that: with MDX separation, the two flag 80 of the 97 words they misplace.
+It also loses its place less: with no separation, 90 of the 5,797 JamendoLyrics words are more than 0.3 s off, against 154. 77 of those 90 are flagged for review, among 3.9% of all words.
 
 1B stays the default because it knows the characters of 1,600+ languages. Music Lyrics and Solovey know Latin, Cyrillic, Greek, Arabic, Hebrew, Thai, Japanese and Korean, and only the most common Chinese characters.
 
@@ -370,6 +370,8 @@ target/release/eval_words check cohere-transcribe,qwen3-asr music-lyrics mdx-voc
 
 `VARIANTS=window:z:lead,...` also scores word starts snapped to onsets in the separated vocals' spectrogram (`crates/core/src/refine.rs`). On the 18-song LRCLIB set this made line starts less consistent at every setting tried, so the app doesn't snap. `SOLOVEYKO_DEVICE=cpu|gpu` forces a device. `TRANSCRIPT=1` prints what the model heard, and `WORDS=file.json` dumps word times. `tools/eval/vram_peak.sh` and `tools/eval/peak_rss.py` measure memory.
 
+`NUDGE=<file>` writes what the network that moves word starts takes for every word. `tools/train/nudge.py` fits it on those files and hand-timed words, and writes `crates/core/assets/nudge.f32`.
+
 ## Licences
 
-The code is MIT. The Inter fonts in `crates/app/assets/fonts` are under the SIL Open Font License; their family name is changed so an installed Inter doesn't replace them. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT and Kim Vocal 2 come from the Ultimate Vocal Remover project's public model repository; check their terms before redistributing. The BS-RoFormer ONNX export ([xycld/BS-RoFormer-ONNX](https://huggingface.co/xycld/BS-RoFormer-ONNX)) is MIT; its weights were trained by viperx on MUSDB18-HQ plus other songs, and their terms are unverified. Music Lyrics ([mrfakename/w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc)) is MIT, and so is Solovey, which is based on it. ReDimNet-M (ID R&D) is MIT too; its graph, `crates/core/assets/redimnet-m.onnx`, comes with the app. Mel-Band RoFormer is MIT as well, trained by Kimberley Jensen ([ONNX export by audiojs](https://huggingface.co/audiojs/mel-roformer)). Cohere Transcribe 2.0 and Qwen3-ASR are Apache-2.0, and llama.cpp is MIT. Models you add have their own licences, and many on Hugging Face forbid commercial use. The Models panel shows what each one states.
+The code is MIT. The Inter fonts in `crates/app/assets/fonts` are under the SIL Open Font License; their family name is changed so an installed Inter doesn't replace them. Omnilingual ASR models are Apache-2.0 (Meta). UVR MDX-Net Voc FT and Kim Vocal 2 come from the Ultimate Vocal Remover project's public model repository; check their terms before redistributing. The BS-RoFormer ONNX export ([xycld/BS-RoFormer-ONNX](https://huggingface.co/xycld/BS-RoFormer-ONNX)) is MIT; its weights were trained by viperx on MUSDB18-HQ plus other songs, and their terms are unverified. Music Lyrics ([mrfakename/w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc)) is MIT, and so is Solovey, which is based on it. ReDimNet-M (ID R&D) is MIT too; its graph, `crates/core/assets/redimnet-m.onnx`, comes with the app. The network that moves word starts, `crates/core/assets/nudge.f32`, was fitted on the word times of [JamendoLyrics](https://huggingface.co/datasets/jamendolyrics/jamendolyrics), whose page states no licence for them. Mel-Band RoFormer is MIT as well, trained by Kimberley Jensen ([ONNX export by audiojs](https://huggingface.co/audiojs/mel-roformer)). Cohere Transcribe 2.0 and Qwen3-ASR are Apache-2.0, and llama.cpp is MIT. Models you add have their own licences, and many on Hugging Face forbid commercial use. The Models panel shows what each one states.
