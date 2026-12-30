@@ -171,6 +171,11 @@ impl Editor {
         self.gesture = None;
     }
 
+    /// Whether the next step of `drag` would still be measured from where the drag started.
+    pub fn continues(&self, drag: u64) -> bool {
+        self.gesture == Some(Gesture::Drag(drag))
+    }
+
     pub fn select(&mut self, word: WordRef) {
         self.gesture = None;
         self.selection = Selection::only(word);

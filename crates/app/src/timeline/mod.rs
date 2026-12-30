@@ -18,12 +18,13 @@ use gpui_kit::{
     Pixels, Point, Role, ScrollEvent, WeakEntity, Window, canvas, div, px, size,
 };
 use soloveyko_core::lyrics::ops::{all_lines, find_line, lane_words};
+use soloveyko_core::lyrics::plain::line_to_text;
 use soloveyko_core::lyrics::{LyricsDoc, Seconds, WordRef};
 
 use self::map::{Area, Part, Shapes, View, boxed, line_span, snap_time};
 use self::paint::Scene;
 use crate::backend::{Sound, SpectrogramImage, blocking, load_spectrogram};
-use crate::editor::{Edge, word_at};
+use crate::editor::{Edge, Editor, word_at};
 use crate::format::minutes;
 use crate::layout::{LaneEdge, Lanes, RULER, TimelineView, lane_handle_at, lane_handles, lane_rows, timeline_height};
 use crate::lyrics_list::click_selection;
@@ -48,14 +49,45 @@ struct Grab {
     /// The lyrics when the drag started. Neighbours that give way come back from here, and so do snap targets.
     doc: Arc<LyricsDoc>,
     x: f32,
+    /// Where the pointer was at the latest step.
+    at: f32,
     moved: bool,
     /// Set once the pointer is a snap distance from where it started; see `Timeline::targets`.
     unstuck: bool,
 }
 
+impl Grab {
+    /// Whether nothing but this drag changed the lyrics since it started.
+    fn holds(&self, editor: &Editor) -> bool {
+        editor.continues(self.id) || Arc::ptr_eq(editor.doc(), &self.doc)
+    }
+}
+
 enum Several {
     Words(Vec<WordRef>),
     Lines(Vec<String>),
+}
+
+/// What is under the pointer while several move.
+enum Held {
+    Word(WordRef),
+    Line(String),
+}
+
+impl Held {
+    fn begin(&self, doc: &LyricsDoc) -> Option<Seconds> {
+        match self {
+            Held::Word(word) => word_at(doc, word)?.begin,
+            Held::Line(line) => Some(line_span(find_line(doc, line)?)?.0),
+        }
+    }
+
+    fn line(&self) -> &str {
+        match self {
+            Held::Word(word) => &word.line_id,
+            Held::Line(line) => line,
+        }
+    }
 }
 
 enum Drag {
@@ -67,8 +99,47 @@ enum Drag {
     /// A selection box: times across, pixels down.
     Box { from: Seconds, to: Seconds, top: f32, bottom: f32, additive: bool, moved: bool },
     Word { word: WordRef, part: Part, begin: Seconds, end: Seconds, grab: Grab },
-    /// Words or lines moving together. `anchor` is the start of the one under the pointer, `first` of the earliest.
-    Several { what: Several, anchor: Seconds, first: Seconds, grab: Grab },
+    /// Words or lines moving together. `anchor` is the start of the one that is held, `first` of the earliest.
+    Several { what: Several, held: Held, anchor: Seconds, first: Seconds, grab: Grab },
+}
+
+impl Drag {
+    fn word(word: WordRef, part: Part, grab: Grab) -> Option<Drag> {
+        let (begin, end) = word_at(&grab.doc, &word).and_then(|w| w.begin.zip(w.end))?;
+        Some(Drag::Word { word, part, begin, end, grab })
+    }
+
+    fn several(what: Several, held: Held, grab: Grab) -> Option<Drag> {
+        let anchor = held.begin(&grab.doc)?;
+        let begins: Vec<Seconds> = match &what {
+            Several::Words(words) => words.iter().filter_map(|w| word_at(&grab.doc, w)?.begin).collect(),
+            Several::Lines(lines) => all_lines(&grab.doc).into_iter().filter(|l| lines.contains(&l.id)).filter_map(|l| Some(line_span(l)?.0)).collect(),
+        };
+        let first = begins.into_iter().fold(anchor, f64::min);
+        Some(Drag::Several { what, held, anchor, first, grab })
+    }
+
+    fn grab(&self) -> Option<&Grab> {
+        match self {
+            Drag::Word { grab, .. } | Drag::Several { grab, .. } => Some(grab),
+            _ => None,
+        }
+    }
+
+    /// The same drag going on from `new`, or None when what it held is no longer there.
+    fn again(self, new: Grab) -> Option<Drag> {
+        let there = |old: &Grab, line: &str| {
+            let text = |doc: &LyricsDoc| find_line(doc, line).map(line_to_text);
+            // Other lyrics have lines by the same ids.
+            text(&old.doc) == text(&new.doc)
+        };
+        match self {
+            Drag::Word { word, part, grab, .. } if there(&grab, &word.line_id) => Drag::word(word, part, new),
+            Drag::Several { what, held, grab, .. } if there(&grab, held.line()) => Drag::several(what, held, new),
+            Drag::Word { .. } | Drag::Several { .. } => None,
+            other => Some(other),
+        }
+    }
 }
 
 enum Spectrogram {
@@ -222,7 +293,7 @@ impl Timeline {
 
     fn grab(&mut self, x: f32, cx: &Context<Self>) -> Grab {
         self.drags += 1;
-        Grab { id: self.drags, doc: self.session.read(cx).doc().clone(), x, moved: false, unstuck: false }
+        Grab { id: self.drags, doc: self.session.read(cx).doc().clone(), x, at: x, moved: false, unstuck: false }
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -253,7 +324,9 @@ impl Timeline {
 
     fn word_down(&mut self, word: WordRef, part: Part, x: f32, modifiers: &Modifiers, cx: &mut Context<Self>) {
         let grab = self.grab(x, cx);
-        let Some((begin, end)) = word_at(&grab.doc, &word).and_then(|w| w.begin.zip(w.end)) else { return };
+        if word_at(&grab.doc, &word).is_none_or(|w| w.begin.is_none() || w.end.is_none()) {
+            return;
+        }
         let selection = self.session.read(cx).editor.selection.clone();
         if toggles(modifiers) {
             let mut words = selection.words;
@@ -272,7 +345,7 @@ impl Timeline {
         let with_words = selection.words.len() > 1 && selection.words.contains(&word);
         let with_lines = selection.lines.len() > 1 && selection.lines.contains(&word.line_id);
         if part != Part::Body || !(with_words || with_lines || modifiers.alt) {
-            self.drag = Some(Drag::Word { word: word.clone(), part, begin, end, grab });
+            self.drag = Drag::word(word.clone(), part, grab);
             self.selected = Some(word.clone());
             return self.session.update(cx, |s, cx| s.edit(cx, |e| e.select(word)));
         }
@@ -281,7 +354,7 @@ impl Timeline {
         } else {
             Several::Lines(if with_lines { selection.lines } else { vec![word.line_id.clone()] })
         };
-        self.start_several(what, begin, grab);
+        self.drag = Drag::several(what, Held::Word(word.clone()), grab);
         self.selected = Some(word.clone());
         self.session.update(cx, |s, cx| s.edit(cx, |e| if with_words || with_lines { e.grab(word) } else { e.select(word) }));
     }
@@ -293,23 +366,17 @@ impl Timeline {
             let lines = click_selection(&grab.doc, &selected, line, *modifiers);
             return self.session.update(cx, |s, cx| s.edit(cx, |e| e.select_lines(lines)));
         }
-        let Some((anchor, _)) = find_line(&grab.doc, line).and_then(line_span) else { return };
+        let held = Held::Line(line.to_string());
+        if held.begin(&grab.doc).is_none() {
+            return;
+        }
         let together = selected.len() > 1 && selected.iter().any(|l| l == line);
         let lines = if together { selected } else { vec![line.to_string()] };
         if !together {
             let lines = lines.clone();
             self.session.update(cx, |s, cx| s.edit(cx, |e| e.select_words(Vec::new(), lines)));
         }
-        self.start_several(Several::Lines(lines), anchor, grab);
-    }
-
-    fn start_several(&mut self, what: Several, anchor: Seconds, grab: Grab) {
-        let begins: Vec<Seconds> = match &what {
-            Several::Words(words) => words.iter().filter_map(|w| word_at(&grab.doc, w)?.begin).collect(),
-            Several::Lines(lines) => all_lines(&grab.doc).into_iter().filter(|l| lines.contains(&l.id)).filter_map(|l| Some(line_span(l)?.0)).collect(),
-        };
-        let first = begins.into_iter().fold(anchor, f64::min);
-        self.drag = Some(Drag::Several { what, anchor, first, grab });
+        self.drag = Drag::several(Several::Lines(lines), held, grab);
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, over: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -326,6 +393,12 @@ impl Timeline {
             }
             return;
         };
+        if let Some(grab) = drag.grab().filter(|g| !g.holds(&self.session.read(cx).editor)) {
+            // Something else changed the lyrics, such as a sync that just finished, so the drag goes on from what is there now.
+            let new = Grab { moved: grab.moved, ..self.grab(grab.at, cx) };
+            let Some(going) = drag.again(new) else { return cx.notify() };
+            drag = going;
+        }
         self.drag_to(&mut drag, event, window, cx);
         self.drag = Some(drag);
         cx.notify();
@@ -368,6 +441,7 @@ impl Timeline {
             if !grab.moved {
                 return;
             }
+            grab.at = x;
         }
         match drag {
             Drag::Scrub => self.session.update(cx, |s, cx| s.seek(view.time(x), cx)),
@@ -379,7 +453,7 @@ impl Timeline {
                 (*to, *bottom) = (view.time(x), y);
                 *moved |= ((*to - *from).abs() * view.scale) as f32 > CLICK_PX || (*bottom - *top).abs() > CLICK_PX;
             }
-            Drag::Several { what, anchor, first, grab } => {
+            Drag::Several { what, anchor, first, grab, .. } => {
                 let mut delta = (f64::from(x - grab.x) / view.scale).max(-*first);
                 let targets = if no_snap { Vec::new() } else { Self::targets(grab, vec![now], &[*anchor], delta, tolerance) };
                 if let Some(snapped) = snap_time(*anchor + delta, &targets, tolerance) {
@@ -737,5 +811,70 @@ impl Render for Timeline {
                         .child("Computing spectrogram…"),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use soloveyko_core::lyrics::{Lane, parse_lyrics};
+
+    use super::*;
+
+    fn editor(text: &str) -> Editor {
+        Editor::new(parse_lyrics(text, "en", Some("song.lrc")).unwrap().0)
+    }
+
+    const SONG: &str = "[00:01.00]<00:01.00>one <00:02.00>two <00:03.00>\n[00:09.00]<00:09.00>three <00:10.00>four <00:11.00>";
+
+    fn grab(id: u64, editor: &Editor) -> Grab {
+        Grab { id, doc: editor.doc().clone(), x: 0.0, at: 0.0, moved: true, unstuck: false }
+    }
+
+    fn word(line_id: &str, index: usize) -> WordRef {
+        WordRef { line_id: line_id.into(), lane: Lane::Main, index }
+    }
+
+    #[test]
+    fn a_drag_goes_on_from_where_it_was_when_something_else_changes_the_lyrics() {
+        let mut editor = editor(SONG);
+        let held = word("L2", 1);
+        let begin = |editor: &Editor| word_at(editor.doc(), &held).unwrap().begin.unwrap();
+        let drag = Drag::word(held.clone(), Part::Body, grab(1, &editor)).unwrap();
+        assert!(drag.grab().unwrap().holds(&editor));
+        editor.move_words(std::slice::from_ref(&held), 2.0, Some(1));
+        assert!(drag.grab().unwrap().holds(&editor), "its own steps don't end it");
+
+        editor.label_singers(&[("L1".into(), 0), ("L2".into(), 1)]);
+        assert!(!drag.grab().unwrap().holds(&editor));
+        let Some(Drag::Word { begin: from, grab, .. }) = drag.again(grab(2, &editor)) else { panic!("the word is still there") };
+        assert_eq!(from, 12.0);
+        editor.move_words(std::slice::from_ref(&held), 0.5, Some(grab.id));
+        editor.move_words(std::slice::from_ref(&held), 1.0, Some(grab.id));
+        assert_eq!(begin(&editor), 13.0);
+        // The rest of the drag, the labels and the start of the drag are taken back one by one.
+        for (at, singer) in [(12.0, "v2"), (12.0, "v1"), (10.0, "v1")] {
+            editor.undo();
+            assert_eq!((begin(&editor), find_line(editor.doc(), "L2").unwrap().agent.as_str()), (at, singer));
+        }
+    }
+
+    #[test]
+    fn saving_during_a_drag_moves_nothing() {
+        let mut editor = editor(SONG);
+        let drag = Drag::several(Several::Lines(vec!["L2".into()]), Held::Line("L2".into()), grab(1, &editor)).unwrap();
+        editor.offset(2.0, Some(&["L2".into()]), Some(1));
+        editor.mark_saved(editor.doc().clone());
+        assert!(!drag.grab().unwrap().holds(&editor));
+        let Some(Drag::Several { anchor, first, .. }) = drag.again(grab(2, &editor)) else { panic!("the line is still there") };
+        assert_eq!((anchor, first), (11.0, 11.0));
+    }
+
+    #[test]
+    fn a_drag_lets_go_of_lyrics_that_are_gone() {
+        let before = editor(SONG);
+        let held = || Drag::word(word("L2", 1), Part::End, grab(1, &before)).unwrap();
+        assert!(held().again(grab(2, &editor("[00:01.00]only"))).is_none());
+        assert!(held().again(grab(2, &editor(&SONG.replace("three", "other")))).is_none(), "other lyrics with the same ids");
+        assert!(held().again(grab(2, &before)).is_some());
     }
 }
