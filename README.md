@@ -103,6 +103,25 @@ So three aligners time words better than any one of them. Sylla isn't in the lis
 
 **Transcribers.** With two or more, **Check lyrics** only suggests what at least two of them heard. That gives a third fewer needless suggestions, as the table above shows. It finds slightly fewer of the mistakes (137 of 174 against 145) and puts slightly more of them right (108 against 101). Writing lyrics uses one model, since putting two transcripts together made no fewer mistakes than the better one.
 
+## Who sings what
+
+When two artists share a song, **Label singers** marks who sings each line. It goes by the sound of the voices, once the lyrics are synced. Whoever sings first is `v1` and the other is `v2`, which the preview shows on the right, as Apple Music does. The button beside it swaps the two. To correct a line or a whole section, pick its singer in the lyrics list. Names go under **Song info…**.
+
+It needs [ReDimNet-M](https://github.com/IDRnD/ReDimNet), a 20 MB model listed under **Telling singers apart** in the Models panel, and either a vocal separator or your own acapella. A song takes a few seconds on the CPU once its vocals are separated.
+
+On 60 songs by two artists:
+
+| Lines | Right |
+|---|---|
+| All 3,750 | 92% |
+| Under 1 second | 77% |
+| 1 to 2.5 seconds | 93% |
+| Longer | 94% |
+
+These figures are estimates. Nobody marked the lines by hand. The right answers came from other voice models that also knew songs by each artist alone, a method that is right for 96% of the lines of such songs. In 49 of the 60 songs at least 90% of the lines were right, but in the worst one only 58% were, so look the result over. `tools/eval/score_singers.py` counts them.
+
+Use it only on songs with two singers. It can't tell that a song has just one, and splits that as well. Songs with three or more singers weren't tested.
+
 ## Your own stems
 
 If you have the song's voices on their own, add them under **Stems…**. Both are optional.
@@ -146,6 +165,7 @@ soloveyko sync song.mp3 --lyrics song.txt --vocals acapella.wav --adlibs adlibs.
 soloveyko sync song.mp3 --lyrics song.txt --aligner music-lyrics,omni-1b  # ask two aligners
 soloveyko write song.mp3 --lang es                      # write the lyrics from the song
 soloveyko check song.mp3 --lyrics song.txt              # suggest corrections (--apply makes them)
+soloveyko singers song.mp3 song.ttml                    # mark which of two singers sings each line
 soloveyko inspect song.ttml --words --json              # word timings, metadata, and overlap checks
 soloveyko realign song.mp3 song.ttml --lines L3,L4      # re-align specific lines in place
 soloveyko edit song.ttml --title "Track" --offset -0.1  # edit metadata, timings, or apply JSON patches
@@ -158,7 +178,7 @@ soloveyko open song.mp3 song.ttml                       # open synced files in t
 
 ### MCP server
 
-`soloveyko mcp` (or `soloveyko-cli mcp`) runs the server over stdio. It offers these tools: `system_info`, `list_models`, `add_model`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `write_lyrics`, `check_lyrics`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio` and `convert_lyrics`. It also offers the resources `soloveyko://system`, `soloveyko://models` and `soloveyko://cache`, plus workflow prompts. Agents can pass `vocals` and `adlibs` files to `sync_song`, `realign_lines` and the pairs of `batch_sync`, and `vocals` to `transcribe_audio`. The server keeps models loaded between calls. It also keeps the last song's acoustic emissions, so follow-up `transcribe_audio` and `realign_lines` calls skip the neural network.
+`soloveyko mcp` (or `soloveyko-cli mcp`) runs the server over stdio. It offers these tools: `system_info`, `list_models`, `add_model`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `write_lyrics`, `check_lyrics`, `label_singers`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio` and `convert_lyrics`. It also offers the resources `soloveyko://system`, `soloveyko://models` and `soloveyko://cache`, plus workflow prompts. Agents can pass `vocals` and `adlibs` files to `sync_song`, `realign_lines` and the pairs of `batch_sync`, and `vocals` to `transcribe_audio`. The server keeps models loaded between calls. It also keeps the last song's acoustic emissions, so follow-up `transcribe_audio` and `realign_lines` calls skip the neural network.
 
 In the desktop app, **Settings** adds the server to Claude Code, Claude Desktop and Codex. Turn on auto-enable to add it to every detected client and keep its path current at each start. The same works from the terminal:
 
@@ -199,6 +219,7 @@ The Models panel detects your GPU and VRAM, recommends a setup, and labels every
 | Mel-Band RoFormer (Kim) | 464 MB | 5.0 GB | 4.7 GB | Leaves fewer words misplaced than Voc FT; less than half the time and memory of BS-RoFormer, about 3× slower than Voc FT |
 | Cohere Transcribe 2.0 | 2.3 GB | 2.7 GB | 2.7 GB | **Recommended** for writing and checking lyrics. Knows 14 languages |
 | Qwen3-ASR 1.7B | 2.5 GB | 3.2 GB | 3.6 GB | Writes 30 languages, Turkish and Russian among them, and a rough Ukrainian |
+| ReDimNet-M | 20 MB | none | 0.3 GB | Tells two singers apart. Always runs on the CPU |
 
 On dedicated GPUs, 2 GB is kept free for the desktop. A model that doesn't fit runs on the CPU, and the app shows a notice if a GPU run fails and falls back.
 
