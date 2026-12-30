@@ -10,7 +10,7 @@ use ort::session::{Session, SessionInputValue};
 use ort::value::{Tensor, TensorRef};
 use serde::{Deserialize, Serialize};
 
-use crate::ctc::{BLANK, Pin, viterbi};
+use crate::ctc::{BLANK, Pin, certainty, viterbi};
 use crate::fbank::{self, Fbank};
 use crate::hold::Loudness;
 use crate::models::{Kind, Model};
@@ -262,7 +262,8 @@ fn standardize(x: &mut [f32], eps: f64) {
 pub struct WordTime {
     pub start: f64,
     pub end: f64,
-    /// Mean log-probability of the word's frames; near 0 is confident.
+    /// How surely the word starts there, not somewhere else: 0 when hardly anything else is possible, and
+    /// [`crate::lyrics::LOW_CONFIDENCE`] when that is one time in ten.
     pub confidence: f32,
 }
 
@@ -274,6 +275,18 @@ pub enum Stars {
     Word,
     /// Only between lines.
     Line,
+}
+
+/// The log-probability above which a letter is taken as sung already.
+const HEARD: f32 = -1.0;
+
+/// What singing the lyrics leave out costs per frame when telling how sure a word's place is.
+const UNKNOWN: f32 = 0.3;
+
+/// A probability as [`WordTime::confidence`]: its log-odds, moved so that nine in ten is [`crate::lyrics::LOW_CONFIDENCE`].
+fn confidence(p: f32) -> f32 {
+    const LEAST: f32 = -15.0;
+    ((p / (1.0 - p)).ln() - 9f32.ln() + crate::lyrics::LOW_CONFIDENCE).clamp(LEAST, 0.0)
 }
 
 /// How strongly a line is held near the time it is said to begin.
@@ -353,20 +366,19 @@ pub fn align_near(
             last[i] = t;
         }
     }
+    let asked: Vec<(usize, usize)> = spans.iter().flatten().flatten().map(|span| (span.start, first[span.start])).collect();
+    let mut sure = certainty(slice, em.vocab, &targets, &pins, &path, UNKNOWN, &asked).into_iter();
     for (l, line_spans) in spans.iter().enumerate() {
         for (w, span) in line_spans.iter().enumerate() {
             let Some(span) = span else { continue };
             let (a, b) = (first[span.start], last[span.end - 1] + 1);
-            let score: f32 = (a..b)
-                .map(|t| {
-                    let k = path[t].map_or(0, |i| targets[i]) as usize;
-                    slice[t * em.vocab + k]
-                })
-                .sum();
+            // The wildcard is free, so it also takes the first frames of a letter the model isn't quite sure of yet.
+            let is_letter = |t: usize| slice[t * em.vocab + targets[span.start] as usize] > HEARD;
+            let start = (0..a).rev().take_while(|&t| path[t].is_none_or(|i| targets[i] == star) && is_letter(t)).last().unwrap_or(a);
             out[l][w] = Some(WordTime {
-                start: (f0 + a) as f64 * em.frame_secs,
+                start: (f0 + start) as f64 * em.frame_secs,
                 end: (f0 + b) as f64 * em.frame_secs,
-                confidence: score / (b - a) as f32,
+                confidence: confidence(sure.next().unwrap_or_default()),
             });
         }
     }

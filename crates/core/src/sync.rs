@@ -395,6 +395,16 @@ mod tests {
     }
 
     #[test]
+    fn a_word_starts_where_its_first_letter_is_first_heard() {
+        let start = |before: f32| {
+            let em = emissions(&[(1, 8..10, before), (1, 10..12, -0.05)]);
+            sync_lines(&em, None, &|_| vec![1], &[LineText::parse("a")], None, &mut |_| {}).unwrap()[0].words[0].unwrap().start
+        };
+        assert!((start(-0.6) - 0.16).abs() < 1e-9);
+        assert!((start(-3.0) - 0.2).abs() < 1e-9);
+    }
+
+    #[test]
     fn a_held_word_ends_with_the_voice() {
         // "a" at 0.2 s is held until 0.9 s, and "b" comes at 1.4 s.
         let mut em = emissions(&[(1, 10..11, -0.05), (2, 70..71, -0.05)]);

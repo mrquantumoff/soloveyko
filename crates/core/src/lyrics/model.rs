@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 pub type Seconds = f64;
 
-/// Words with alignment confidence below this threshold are flagged for review.
+/// Words with alignment confidence below this threshold are flagged for review: they are more than one time in ten likely to
+/// start somewhere else.
 pub const LOW_CONFIDENCE: f32 = -3.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
