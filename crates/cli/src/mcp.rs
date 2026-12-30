@@ -1314,7 +1314,7 @@ fn tool_definitions() -> Value {
                     "audio": { "type": "string", "description": "Path to audio file (mp3, flac, m4a, ogg, opus, wav)" },
                     "lyricsPath": { "type": "string", "description": "Path to TTML or LRC lyrics that have times" },
                     "outputPath": { "type": "string", "description": "A .ttml file (defaults to lyricsPath, or for LRC a new .ttml file beside it)" },
-                    "separatorId": { "type": "string", "description": "Separator model id (defaults to the recommended one)" },
+                    "separatorId": { "type": "string", "description": "Separator model id (defaults to the recommended one, or another that is installed)" },
                     "vocals": { "type": "string", "description": "Path to the song's own acapella, starting when the song does; used instead of separating the vocals" }
                 },
                 "required": ["audio", "lyricsPath"],

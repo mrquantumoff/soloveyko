@@ -2,7 +2,7 @@
 
 A .pt file is a zip that stores its tensors uncompressed, and an ONNX tensor may be a byte range of any file beside the
 graph. So the app downloads the original file, and only this graph comes with the app. It takes the log-mel features
-`voices.rs` computes, as (1, 72, frames), and returns a voiceprint of 192 numbers.
+`singers.rs` computes, as (1, 72, frames), and returns a voiceprint of 192 numbers.
 
     pip install torch torchaudio onnx onnxscript onnxruntime
     python3 tools/voices/export.py

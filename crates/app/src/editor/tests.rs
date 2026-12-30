@@ -538,6 +538,21 @@ mod singers {
     }
 }
 
+mod song_info {
+    use super::*;
+
+    #[test]
+    fn singers_added_meanwhile_stay() {
+        let mut editor = Editor::new(timed("one\ntwo", &[1.0, 5.0]));
+        let mut named = editor.doc().agents.clone();
+        named[0].name = Some("First".into());
+        editor.label_singers(&[("L1".into(), 0), ("L2".into(), 1)]);
+        editor.set_song_info(Default::default(), Vec::new(), named);
+        let agents: Vec<_> = editor.doc().agents.iter().map(|a| (a.id.as_str(), a.name.as_deref())).collect();
+        assert_eq!(agents, [("v1", Some("First")), ("v2", None)]);
+    }
+}
+
 mod lyrics_from_the_song {
     use super::*;
 

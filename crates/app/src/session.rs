@@ -74,14 +74,18 @@ pub struct Session {
 
 impl EventEmitter<Notice> for Session {}
 
-/// What came of telling the singers apart.
-fn labelled(labels: &[(String, usize)]) -> String {
+/// What came of telling the singers apart. `skipped` lines were changed meanwhile.
+fn labelled(labels: &[(String, usize)], skipped: usize) -> String {
     let second = labels.iter().filter(|(_, singer)| *singer == 1).count();
-    if second == 0 {
-        return "Every line sounds like the same singer.".into();
-    }
     let [one, two] = SINGERS;
-    format!("{one} sings {} and {two} {second}. Look them over: some come out wrong, mostly short ones.", plural(labels.len() - second, "line"))
+    let mut told = match second {
+        0 => "Every line sounds like the same singer.".into(),
+        _ => format!("{one} sings {} and {two} {second}. Look them over: some come out wrong, mostly short ones.", plural(labels.len() - second, "line")),
+    };
+    if skipped > 0 {
+        told += &format!(" {} changed meanwhile and kept the singer.", plural(skipped, "line"));
+    }
+    told
 }
 
 impl Session {
@@ -337,14 +341,15 @@ impl Session {
         };
         self.start_job(Job::Label, "Couldn't tell the singers apart", label, cx, move |this, (mut labels, notices), cx| {
             notices.into_iter().for_each(|n| cx.emit(Notice(n)));
-            // Other lyrics have lines by the same ids.
-            let text = |doc: &LyricsDoc, id: &str| find_line(doc, id).map(line_to_text);
-            labels.retain(|(id, _)| text(&heard, id) == text(this.doc(), id));
+            // Other lyrics have lines by the same ids, and a singer picked meanwhile stays.
+            let line = |doc: &LyricsDoc, id: &str| find_line(doc, id).map(|l| (line_to_text(l), l.agent.clone()));
+            let all = labels.len();
+            labels.retain(|(id, _)| line(&heard, id) == line(this.doc(), id));
             if !this.plays(&song) || labels.is_empty() {
                 return cx.emit(Notice("The song or its lyrics changed meanwhile, so the singers weren't marked.".into()));
             }
             this.editor.label_singers(&labels);
-            cx.emit(Notice(labelled(&labels)));
+            cx.emit(Notice(labelled(&labels, all - labels.len())));
         });
     }
 
@@ -442,7 +447,8 @@ mod tests {
     #[test]
     fn who_sings_how_much_is_told() {
         let labels = |singers: &[usize]| singers.iter().map(|s| (String::new(), *s)).collect::<Vec<_>>();
-        assert!(labelled(&labels(&[0, 1, 1])).starts_with("v1 sings 1 line and v2 2."));
-        assert!(labelled(&labels(&[0, 0])).contains("same singer"));
+        assert!(labelled(&labels(&[0, 1, 1]), 0).starts_with("v1 sings 1 line and v2 2."));
+        assert!(labelled(&labels(&[0, 0]), 0).ends_with("same singer."));
+        assert!(labelled(&labels(&[0, 1]), 2).ends_with(" 2 lines changed meanwhile and kept the singer."));
     }
 }

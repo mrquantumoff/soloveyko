@@ -69,6 +69,7 @@ enum Command {
     Check(CheckArgs),
     /// Mark which of two singers sings each line of synced lyrics (v1 and v2), by the sound of their voices.
     /// For songs with two singers: a solo song gets split as well. About 1 line in 12 comes out wrong.
+    /// Needs the voice model: `models download redimnet-m`.
     Singers(SingersArgs),
     /// Inspect timing, metadata, word counts and overlaps in a lyrics file (use - for stdin).
     Inspect {
@@ -427,7 +428,7 @@ struct SingersArgs {
     /// A .ttml file, as only TTML names singers [default: the lyrics file, or a .ttml file beside it].
     #[arg(short, long)]
     output: Option<PathBuf>,
-    /// The model that takes the music away [default: the recommended one].
+    /// The model that takes the music away [default: the recommended one, or another that is installed].
     #[arg(long, conflicts_with = "vocals")]
     separator: Option<String>,
     /// The song's own acapella, starting when the song does. No separator is needed then.

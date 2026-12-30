@@ -12,8 +12,8 @@ use ort::value::TensorRef;
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex32;
 
-use crate::lyrics::ops::{all_lines, is_empty_line, line_begin, line_end};
-use crate::lyrics::{Line, LyricsDoc};
+use crate::lyrics::ops::{SINGERS, all_lines, is_empty_line, line_begin, line_end};
+use crate::lyrics::{AgentType, Line, LyricsDoc};
 use crate::models::{self, Model, Role};
 use crate::pipeline::{Pipeline, Request, Stage};
 use crate::system::SystemInfo;
@@ -58,10 +58,14 @@ pub fn label(pipeline: &mut Pipeline, req: &Request, doc: &LyricsDoc, cancel: &A
 }
 
 /// When each line's lead is sung. Backing vocals count only in lines that have nothing else, as they are often
-/// someone else's.
+/// someone else's. Lines of a group are left out: one of the two would be wrong for them.
 fn spans(doc: &LyricsDoc) -> Vec<(String, (f64, f64))> {
     let lines: Vec<&Line> = all_lines(doc).into_iter().filter(|l| !is_empty_line(l) && line_begin(l).is_some()).collect();
+    let group = |line: &Line| !SINGERS.contains(&line.agent.as_str()) && doc.agents.iter().any(|a| a.id == line.agent && a.kind == AgentType::Group);
     let span = |(i, line): (usize, &&Line)| {
+        if group(line) {
+            return None;
+        }
         let begin = line.words.iter().filter_map(|w| w.begin).reduce(f64::min);
         let end = line.words.iter().filter_map(|w| w.end).reduce(f64::max);
         let (begin, end) = match (begin, end) {
@@ -337,6 +341,13 @@ mod tests {
         let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div><p><span begin="5" end="6">lead</span> <span ttm:role="x-bg"><span begin="6" end="9">(back)</span></span></p><p>untimed</p><p><span ttm:role="x-bg"><span begin="10" end="11">(only back)</span></span></p></div></body></tt>"#;
         let (doc, _) = parse_lyrics(ttml, "en", None).unwrap();
         assert_eq!(spans(&doc), [("L1".to_string(), (5.0, 6.0)), ("L3".to_string(), (10.0, 11.0))]);
+    }
+
+    #[test]
+    fn lines_of_a_group_stay_with_it() {
+        let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><head><metadata><ttm:agent type="group" xml:id="v1"/><ttm:agent type="group" xml:id="v1000"/><ttm:agent type="person" xml:id="v3"/></metadata></head><body><div><p begin="1" ttm:agent="v1">a band</p><p begin="5" end="6" ttm:agent="v1000">both</p><p begin="7" end="8" ttm:agent="v3">another</p></div></body></tt>"#;
+        let (doc, _) = parse_lyrics(ttml, "en", None).unwrap();
+        assert_eq!(spans(&doc), [("L1".to_string(), (1.0, 5.0)), ("L3".to_string(), (7.0, 8.0))]);
     }
 
     /// Made with the features of ReDimNet itself, of the same two tones.

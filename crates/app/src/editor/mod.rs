@@ -622,8 +622,11 @@ impl Editor {
         });
     }
 
-    pub fn set_song_info(&mut self, info: SongInfo, songwriters: Vec<String>, agents: Vec<Agent>) {
+    pub fn set_song_info(&mut self, info: SongInfo, songwriters: Vec<String>, mut agents: Vec<Agent>) {
         self.edit(None, |doc, _| {
+            // Singers may have been added while the names were being typed.
+            let new: Vec<Agent> = doc.agents.iter().filter(|a| !agents.iter().any(|b| b.id == a.id)).cloned().collect();
+            agents.extend(new);
             let changed = doc.info != info || doc.songwriters != songwriters || doc.agents != agents;
             doc.info = info;
             doc.songwriters = songwriters;
