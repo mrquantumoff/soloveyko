@@ -201,7 +201,7 @@ impl SystemInfo {
     /// The default model for a role on this machine.
     ///
     /// On 18 hard-to-understand rap songs, Omnilingual 1B and 3B put 88% of words within 50 ms of each
-    /// other and tie on line timing, while 1B runs twice as fast, transcribes sung vocals best and its
+    /// other and tie on line timing, while 1B runs twice as fast, transcribes sung vocals better and its
     /// confidence scores flag far fewer words for review. 7B scored lowest. So 1B is the default wherever
     /// it runs comfortably, and 300M covers small GPUs and slow CPUs.
     pub fn recommended(&self, role: Role) -> Option<&'static str> {
@@ -230,7 +230,7 @@ fn recommendation_text(info: &SystemInfo) -> String {
             if vram_gb >= 8.0 {
                 format!("Omnilingual 3B also fits in your {vram_gb:.0} GB of usable memory; it times words the same as 1B in our tests and is slower.")
             } else {
-                "This is the most accurate setup we measured.".into()
+                "It knows the most languages and places words well for its speed.".into()
             }
         ),
         Some(g) => format!("{} has too little free memory for the larger models, so {} runs on the CPU with MDX-Net.", g.name, aligner.name),

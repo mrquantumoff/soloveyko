@@ -133,7 +133,8 @@ pub fn models() -> Vec<&'static Model> {
     let Ok(dirs) = fs::read_dir(models_dir()) else { return Vec::new() };
     let mut found: Vec<_> = dirs
         .flatten()
-        .filter(|d| d.path().join(MANIFEST).exists())
+        // One added before its id became a built-in model's is that model now, and lends it its files.
+        .filter(|d| d.path().join(MANIFEST).exists() && CATALOG.iter().all(|m| d.file_name() != m.id))
         .filter_map(|d| match Manifest::read(&d.path()) {
             Ok(m) => Some(intern(m)),
             Err(e) => {

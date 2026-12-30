@@ -191,7 +191,8 @@ The Models panel detects your GPU and VRAM, recommends a setup, and labels every
 | Omnilingual 1B | 2.0 GB | 3.5 GB | 6.9 GB | **Default** wherever it fits |
 | Omnilingual 3B | 6.2 GB | 7.6 GB | 17 GB | Same word timing as 1B, slower, low self-confidence |
 | Omnilingual 7B | 13.1 GB | 14.5 GB | 35 GB | No accuracy gain in our tests |
-| Music Lyrics (w2v-BERT) | 2.3 GB | 3.5 GB | 4.0 GB | Trained on songs. Loses its place least and transcribes best in our tests; word ends are less exact |
+| Music Lyrics (w2v-BERT) | 2.3 GB | 3.5 GB | 4.0 GB | Trained on songs. On JamendoLyrics it loses its place less than Omnilingual and hears the words better; word ends are less exact |
+| [Solovey](https://huggingface.co/qqqnnnttt/Solovey) | 2.3 GB | 3.5 GB | 4.0 GB | Music Lyrics fine-tuned on rap. Loses its place least on JamendoLyrics and transcribes best in our tests; word ends are less exact |
 | UVR MDX-Net Voc FT | 67 MB | 2.6 GB | 2.5 GB | **Default** vocal separation before alignment |
 | UVR MDX-Net Kim Vocal 2 | 67 MB | 2.6 GB | 2.5 GB | Same network as Voc FT, trained separately; same timing in our tests |
 | BS-RoFormer (viperx 1297) | 645 MB | 11 GB | 8.9 GB | Much cleaner vocals (character error rate 51.6% vs 60.0%), same line timing, about 7× slower |
@@ -232,7 +233,7 @@ We tested on 18 hard-to-understand rap songs: Nettspend, Yeat, Playboi Carti, Ma
 | 7B | 55.9% | 94.9% | slow on 16 GB |
 | Music Lyrics | 61.3% | 96.9% | ~3 s |
 
-1B and 3B put 88% of words within 50 ms of each other. 1B is twice as fast, transcribes sung vocals best (59.9% CER against 72.5% for 3B), and flags 16% of words for review where 3B flags 52%.
+1B and 3B put 88% of words within 50 ms of each other. 1B is twice as fast, transcribes sung vocals better (59.9% CER against 72.5%), and flags 16% of words for review where 3B flags 52%.
 
 Hand-timed words are a finer test. We scored 24 songs of [JamendoLyrics](https://github.com/f90/jamendolyrics) (English, French, German and Spanish, 5,797 words) by how far each word's start is from the time a person gave it:
 
@@ -243,11 +244,13 @@ Hand-timed words are a finer test. We scored 24 songs of [JamendoLyrics](https:/
 | Music Lyrics | None | 59.4% | 85.4% | 98.8% | 54.4% | 14.1% | ~3 s |
 | Music Lyrics | MDX-Net Voc FT | 58.8% | 85.8% | 99.1% | 54.3% | 13.1% | ~7 s |
 | Music Lyrics | Mel-Band RoFormer | 59.8% | 86.0% | 99.3% | 54.4% | 11.9% | ~17 s |
-| [Solovey](https://huggingface.co/qqqnnnttt/Solovey) | None | 58.7% | 85.7% | 99.4% | 53.8% | 11.5% | ~3 s |
+| Solovey | None | 58.7% | 85.7% | 99.4% | 53.8% | 11.5% | ~3 s |
+| Solovey | MDX-Net Voc FT | 58.5% | 85.7% | 99.6% | 54.2% | 11.1% | ~7 s |
+| Solovey | Mel-Band RoFormer | 59.0% | 85.7% | 99.4% | 54.1% | 9.8% | ~17 s |
 
 Music Lyrics puts about a third as many words more than a second off, and hears the words well enough in the full mix to need no vocal separation. 1B places the words it gets right a little more exactly, mostly their ends. So try Music Lyrics on songs where 1B loses its place. Its training songs aren't published, so some of these may be among them.
 
-[Solovey](https://huggingface.co/qqqnnnttt/Solovey) is Music Lyrics fine-tuned on rap. It isn't in the list, so add it with **Add a model…** and `qqqnnnttt/Solovey`. On songs it wasn't trained on, it gets fewer letters wrong than Music Lyrics:
+Solovey is Music Lyrics fine-tuned on rap, and the better of the two to try. On songs it wasn't trained on, it gets fewer letters wrong than Music Lyrics:
 
 | Language | Songs | Music Lyrics | Solovey |
 |---|---|---|---|
@@ -257,9 +260,9 @@ Music Lyrics puts about a third as many words more than a second off, and hears 
 | Russian | 23 | 7.9% | 7.4% |
 | Turkish | 30 | 16.8% | 13.5% |
 
-It also loses its place less: 92 of the 5,797 JamendoLyrics words are more than 0.3 s off, against 152. Its confidence marks fewer of those for review, 7 of the 92 against 29 of the 152.
+It also loses its place less: 92 of the 5,797 JamendoLyrics words are more than 0.3 s off, against 152. Its confidence marks fewer of those for review, 7 of the 92 against 29 of the 152. Ticking **Also ask** on 1B makes up for that: with MDX separation, the two flag 80 of the 97 words they misplace.
 
-1B stays the default because it knows the characters of 1,600+ languages. Music Lyrics knows Latin, Cyrillic, Greek, Arabic, Hebrew, Thai, Japanese and Korean, and only the most common Chinese characters.
+1B stays the default because it knows the characters of 1,600+ languages. Music Lyrics and Solovey know Latin, Cyrillic, Greek, Arabic, Hebrew, Thai, Japanese and Korean, and only the most common Chinese characters.
 
 No CTC model bigger than Omnilingual 7B turned up on Hugging Face, and size didn't help here anyway: training on songs did.
 

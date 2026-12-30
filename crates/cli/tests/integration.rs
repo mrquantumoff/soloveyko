@@ -18,6 +18,18 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 #[test]
+fn a_model_added_before_it_was_built_in_is_listed_once() {
+    let dir = temp_dir("built-in");
+    fs::create_dir_all(dir.join("solovey")).unwrap();
+    fs::write(dir.join("solovey/model.json"), "{}").unwrap();
+    let list = Command::new(bin()).args(["models", "list", "--json"]).env("SOLOVEYKO_MODELS", &dir).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&list.stderr), "");
+    let models: Vec<Value> = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(models.iter().filter(|m| m["id"] == "solovey").count(), 1);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn cli_system_models_and_match() {
     let sys = Command::new(bin()).args(["system", "--json"]).output().unwrap();
     assert!(sys.status.success(), "stderr: {}", String::from_utf8_lossy(&sys.stderr));
