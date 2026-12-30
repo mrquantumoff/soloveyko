@@ -1,7 +1,7 @@
 use super::lrc::{parse_lrc, to_lrc};
 use super::model::{Agent, AgentType, Lane, LyricsDoc, LyricsFormat, SongInfo, Timing, Word};
 use super::ops::{
-    EditOp, align_lines_input, apply_aligned, apply_edits, doc_timing, inspect_doc, line_begin, line_end, match_words,
+    EditOp, align_lines_input, all_lines, apply_aligned, apply_edits, doc_timing, inspect_doc, label_singers, line_begin, line_end, match_words,
     overlapping, realign_range, snap_overlaps,
 };
 use super::patch::patch;
@@ -767,4 +767,22 @@ fn patches_lrc_only_while_its_pauses_fit() {
     assert_eq!(patched("a.lrc", text, &[edit, EditOp::DeleteLine { line_id: "L2".into() }]), Some(text.replace("]one", "]won").replace("[00:21.00]two\n", "")));
     let bare = text.replace("[00:20.00]\n", "").replace("[00:30.00][00:40.00]\n", "");
     assert!(patched("a.lrc", &bare, &[offset(5.0, None)]).is_some_and(|t| t.contains("[00:15.00]one")));
+}
+
+#[test]
+fn singers_are_labelled_and_traded() {
+    let mut doc = parse_plain_lyrics("one\ntwo\nthree", "en");
+    let label = |line: &str, singer| (line.to_string(), singer);
+    let singers = |doc: &LyricsDoc| all_lines(doc).iter().map(|l| l.agent.clone()).collect::<Vec<_>>();
+    assert!(!label_singers(&mut doc, &[label("L1", 0), label("gone", 1)]), "nothing changes hands");
+    assert_eq!(doc.agents.len(), 1);
+    assert!(label_singers(&mut doc, &[label("L1", 0), label("L2", 1)]));
+    assert_eq!(singers(&doc), ["v1", "v2", "v1"]);
+    doc.agents[1].name = Some("Pam".into());
+    let third = EditOp::SetAgent { line_ids: vec!["L3".into()], agent: "v3".into() };
+    assert_eq!(apply_edits(&mut doc, &[third, EditOp::SwapSingers]).unwrap(), 2);
+    assert_eq!(singers(&doc), ["v2", "v1", "v3"]);
+    assert_eq!(doc.agents.iter().map(|a| (a.id.as_str(), a.name.as_deref())).collect::<Vec<_>>(), [("v1", None), ("v2", Some("Pam")), ("v3", None)]);
+    let again = parse_ttml(&serialize_ttml(&doc)).unwrap();
+    assert_eq!((singers(&again), &again.agents), (singers(&doc), &doc.agents));
 }

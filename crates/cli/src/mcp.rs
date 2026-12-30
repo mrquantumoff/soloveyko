@@ -25,6 +25,7 @@ use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::system::{self, SystemInfo};
 
 use crate::cli::build_model_entries;
+use crate::singers::Label;
 use crate::words::{Check, Original, Plan, SEVERAL_ALIGNERS, SEVERAL_TRANSCRIBERS, Song, Write as WriteLyrics, adjacent_lyrics, default_output, guess_notice, nullable, untimed};
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -253,6 +254,7 @@ fn handle_message(state: &mut ServerState, writer: &StdoutWriter, msg: Value, ca
                         "For folders of songs, call `match_batch` first to inspect auto-paired and guessed matches, then `batch_sync`. ",
                         "Without lyrics, call `write_lyrics` for a synced draft; to look for mistakes in lyrics, call `check_lyrics` and pass the `edit` of the corrections you agree with to `edit_lyrics`. ",
                         "Both need a transcriber, an optional model that `download_model` only fetches by id (such as cohere-transcribe): ask the user before downloading one. ",
+                        "When two artists share a song, `label_singers` marks who sings each line. ",
                         "`alignerId` and the `transcriberId` of `check_lyrics` take several ids separated by commas, for a settled answer. ",
                         "To QA a synced song, pass `includeTranscript: true` to `sync_song` (or call `transcribe_audio`), check `lowConfidence` words, ",
                         "and refine with `realign_lines` or `edit_lyrics`. Emissions stay cached across calls for the last processed song."
@@ -277,7 +279,7 @@ fn handle_message(state: &mut ServerState, writer: &StdoutWriter, msg: Value, ca
                     {
                         "uri": "soloveyko://models",
                         "name": "Model Catalog",
-                        "description": "All aligner, vocal separator and transcriber models with install status, sizes, and hardware fit.",
+                        "description": "All aligner, vocal separator, transcriber and voice models with install status, sizes, and hardware fit.",
                         "mimeType": "application/json"
                     },
                     {
@@ -435,6 +437,7 @@ fn handle_tool_call(state: &mut ServerState, writer: &StdoutWriter, id: Value, p
             | "batch_sync"
             | "write_lyrics"
             | "check_lyrics"
+            | "label_singers"
             | "inspect_lyrics"
             | "realign_lines"
             | "edit_lyrics"
@@ -848,6 +851,12 @@ fn dispatch_tool(
             state.cache_plan(&plan);
             Ok(serde_json::to_value(res)?)
         }
+        "label_singers" => {
+            let job: Label = serde_json::from_value(args)?;
+            let audio = job.audio.clone();
+            let system = state.system.clone();
+            Ok(serde_json::to_value(job.run(&system, state.pipeline()?, cancel, &mut stage_progress(writer, token, &audio))?)?)
+        }
         "inspect_lyrics" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -1113,7 +1122,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "list_models",
-            "description": "List all aligner, vocal separator and transcriber models, from the catalog and added by the user, with download size, VRAM/RAM requirements, installed status, and hardware fit.",
+            "description": "List all aligner, vocal separator, transcriber and voice models, from the catalog and added by the user, with download size, VRAM/RAM requirements, installed status, and hardware fit.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "idempotentHint": true }
         },
@@ -1297,6 +1306,23 @@ fn tool_definitions() -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": false }
         },
         {
+            "name": "label_singers",
+            "description": "Mark which of two singers sings each line of synced lyrics, v1 and v2, by the sound of their voices, and save the result as TTML. Whoever sings first is v1. Only for songs that are known to have two singers: it can't tell a solo song and splits it as well. About 1 line in 12 comes out wrong, most of them short, so look the lines over and fix them with `set_agent` in `edit_lyrics`; `swap_singers` trades v1 and v2. Needs the voice model redimnet-m (20 MB), which `download_model` fetches by id, and a vocal separator or the song's own acapella.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "audio": { "type": "string", "description": "Path to audio file (mp3, flac, m4a, ogg, opus, wav)" },
+                    "lyricsPath": { "type": "string", "description": "Path to TTML or LRC lyrics that have times" },
+                    "outputPath": { "type": "string", "description": "A .ttml file (defaults to lyricsPath, or for LRC a new .ttml file beside it)" },
+                    "separatorId": { "type": "string", "description": "Separator model id (defaults to the recommended one)" },
+                    "vocals": { "type": "string", "description": "Path to the song's own acapella, starting when the song does; used instead of separating the vocals" }
+                },
+                "required": ["audio", "lyricsPath"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false }
+        },
+        {
             "name": "inspect_lyrics",
             "description": "Inspect a plain, LRC, or TTML lyrics file or text: timing mode, duration, word counts, metadata, overlaps, and optionally full word timestamps.",
             "inputSchema": {
@@ -1338,7 +1364,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "edit_lyrics",
-            "description": "Apply structured edits to a lyrics/TTML file (edit_line preserving aligned timings, set_song_info, offset, fill_gaps, snap_overlaps, set_word_time, split_line, merge_next, insert_line, delete_line, set_song_part, set_agent, set_language). Takes the `edit` of `check_lyrics` corrections as it is. Lines are named by id: the key in TTML, else L1, L2 and so on in order, as `inspect_lyrics` with `includeWords` shows them. Ids change when lines are added or removed, so make all edits in one call, or inspect the result before the next one. New words come without times. LRC can't hold lines without any, so inserting one there is an error: use `check_lyrics` with `apply: true`, or an `outputPath` that ends in .ttml. In timed TTML, pass the lines in `untimedLines` to `realign_lines`, one call for each run of neighbouring lines.",
+            "description": "Apply structured edits to a lyrics/TTML file (edit_line preserving aligned timings, set_song_info, offset, fill_gaps, snap_overlaps, set_word_time, split_line, merge_next, insert_line, delete_line, set_song_part, set_agent, swap_singers, set_language). Takes the `edit` of `check_lyrics` corrections as it is. Lines are named by id: the key in TTML, else L1, L2 and so on in order, as `inspect_lyrics` with `includeWords` shows them. Ids change when lines are added or removed, so make all edits in one call, or inspect the result before the next one. New words come without times. LRC can't hold lines without any, so inserting one there is an error: use `check_lyrics` with `apply: true`, or an `outputPath` that ends in .ttml. In timed TTML, pass the lines in `untimedLines` to `realign_lines`, one call for each run of neighbouring lines.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1354,7 +1380,7 @@ fn tool_definitions() -> Value {
                             "properties": {
                                 "op": {
                                     "type": "string",
-                                    "enum": ["set_language", "set_song_info", "edit_line", "set_word_time", "offset", "fill_gaps", "snap_overlaps", "split_line", "merge_next", "insert_line", "delete_line", "set_song_part", "set_agent"]
+                                    "enum": ["set_language", "set_song_info", "edit_line", "set_word_time", "offset", "fill_gaps", "snap_overlaps", "split_line", "merge_next", "insert_line", "delete_line", "set_song_part", "set_agent", "swap_singers"]
                                 },
                                 "lineId": { "type": "string", "description": "The line for edit_line, set_word_time, split_line, merge_next and delete_line. Also accepted as line_id" },
                                 "text": { "type": "string", "description": "The whole line for edit_line and insert_line, with (backing vocals) in parentheses" },

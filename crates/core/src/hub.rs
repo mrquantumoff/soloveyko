@@ -60,7 +60,7 @@ pub fn inspect(source: &str) -> Result<Manifest> {
         license: repo.license.clone(),
         languages: match found.kind {
             Kind::Aligner(_) | Kind::Transcriber(_) => repo.languages.clone(),
-            Kind::Separator(_) => "any".into(),
+            Kind::Separator(_) | Kind::Voice => "any".into(),
         },
         vram_mb: needs.vram_mb,
         ram_mb: needs.ram_mb,
@@ -651,6 +651,7 @@ impl Needs {
             Kind::Separator(Arch::MdxNet(_)) => Needs { vram_mb: 2_600, ram_mb: 2_500, cpu_secs_per_min: 25 },
             Kind::Transcriber(_) => Needs { vram_mb: mb + 1_300, ram_mb: mb + 1_300, cpu_secs_per_min: 4 + mb / 130 },
             Kind::Separator(_) => Needs { vram_mb: 8_000, ram_mb: 9_000, cpu_secs_per_min: 600 },
+            Kind::Voice => Needs { vram_mb: 0, ram_mb: 500, cpu_secs_per_min: 5 },
         }
     }
 }

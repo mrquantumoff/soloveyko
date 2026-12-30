@@ -23,6 +23,7 @@ pub mod refine;
 pub mod remote;
 pub mod safetensors;
 pub mod separate;
+pub mod singers;
 pub mod spectrogram;
 pub mod spm;
 pub mod suggest;

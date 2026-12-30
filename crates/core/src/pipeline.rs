@@ -18,6 +18,7 @@ use crate::hold::{Loudness, Sound};
 use crate::llama::{self, Server};
 use crate::models::{self, Kind, Role};
 use crate::separate;
+use crate::singers::{self, Voice};
 use crate::sync::{self, LineText, LineTimes};
 use crate::system::SystemInfo;
 use crate::transcribe::{self, Clip, Language};
@@ -337,6 +338,25 @@ impl Pipeline {
         }
         self.transcripts.push(Transcript { heard, language, clips: clips.clone() });
         Ok(clips)
+    }
+
+    /// The voice heard at each of `times`, or None where there is hardly any. Uses no aligner.
+    pub fn voices(&mut self, req: &Request, times: &[(f64, f64)], cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<Vec<Option<Voice>>> {
+        let model = models::get(singers::MODEL).context("unknown voice model")?;
+        ensure_installed(model)?;
+        let source = req.source();
+        ensure!(source != Source::Mix, "telling singers apart needs their voices without the music: choose a vocal separator or add the song's own vocals");
+        let wav = self.listen(&req.audio, &source, cancel, progress)?;
+        progress(Stage::LoadingModel, 0.0);
+        let (mut session, _) = self.load(model, Device::Cpu)?;
+        let mut voices = Vec::with_capacity(times.len());
+        for (n, &time) in times.iter().enumerate() {
+            ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
+            progress(Stage::Analyzing, n as f32 / times.len() as f32);
+            voices.push(singers::listen(&mut session, &wav, time)?);
+        }
+        progress(Stage::Analyzing, 1.0);
+        Ok(voices)
     }
 
     fn hear(&mut self, heard: &Heard, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<(Emissions, Arc<Alphabet>)> {

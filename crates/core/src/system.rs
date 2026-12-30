@@ -213,6 +213,7 @@ impl SystemInfo {
             }
             Role::Separator => Some("mdx-voc-ft"),
             Role::Transcriber => Some("cohere-transcribe"),
+            Role::Voice => Some(crate::singers::MODEL),
         }
     }
 }

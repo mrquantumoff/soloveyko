@@ -471,6 +471,48 @@ pub enum EditOp {
         line_ids: Vec<String>,
         agent: String,
     },
+    /// Trades the lines of the first and the second singer.
+    SwapSingers,
+}
+
+/// What lyrics call the first and the second singer.
+pub const SINGERS: [&str; 2] = ["v1", "v2"];
+
+/// Makes sure the lyrics know the singer `id`.
+pub fn add_singer(doc: &mut LyricsDoc, id: &str) {
+    if !doc.agents.iter().any(|a| a.id == id) {
+        doc.agents.push(Agent { id: id.to_string(), kind: AgentType::Person, name: None });
+    }
+}
+
+/// Gives lines to the first (0) or second (1) singer, by line id. Returns whether any line changed hands.
+pub fn label_singers(doc: &mut LyricsDoc, labels: &[(String, usize)]) -> bool {
+    let labels: HashMap<&str, usize> = labels.iter().map(|(id, singer)| (id.as_str(), *singer)).collect();
+    let mut changed = false;
+    for line in all_lines_mut(doc) {
+        let Some(singer) = labels.get(line.id.as_str()).map(|s| SINGERS[*s]).filter(|s| *s != line.agent) else { continue };
+        line.agent = singer.into();
+        changed = true;
+    }
+    if changed {
+        SINGERS.iter().filter(|s| labels.values().any(|l| SINGERS[*l] == **s)).for_each(|s| add_singer(doc, s));
+    }
+    changed
+}
+
+/// Trades the lines of the first and the second singer. Their names stay, as those were never mixed up with the
+/// voices. Returns whether any line changed hands.
+pub fn swap_singers(doc: &mut LyricsDoc) -> bool {
+    let mut changed = false;
+    for line in all_lines_mut(doc) {
+        let Some(at) = SINGERS.iter().position(|s| *s == line.agent) else { continue };
+        line.agent = SINGERS[1 - at].into();
+        changed = true;
+    }
+    if changed {
+        SINGERS.iter().for_each(|s| add_singer(doc, s));
+    }
+    changed
 }
 
 fn shift(t: Option<Seconds>, delta: Seconds) -> Option<Seconds> {
@@ -708,9 +750,7 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
                 applied += 1;
             }
             EditOp::SetAgent { line_ids, agent } => {
-                if !doc.agents.iter().any(|a| a.id == *agent) {
-                    doc.agents.push(Agent { id: agent.clone(), kind: AgentType::Person, name: None });
-                }
+                add_singer(doc, agent);
                 for line in all_lines_mut(doc) {
                     if line_ids.iter().any(|id| id == &line.id) {
                         line.agent = agent.clone();
@@ -718,6 +758,7 @@ pub fn apply_edits(doc: &mut LyricsDoc, ops: &[EditOp]) -> Result<usize> {
                 }
                 applied += 1;
             }
+            EditOp::SwapSingers => applied += usize::from(swap_singers(doc)),
         }
         settle(doc);
     }

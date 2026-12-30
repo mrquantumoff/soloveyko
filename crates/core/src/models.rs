@@ -23,6 +23,8 @@ pub enum Role {
     Separator,
     /// Writes down what is sung.
     Transcriber,
+    /// Tells whose voice it is.
+    Voice,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +33,7 @@ pub enum Kind {
     Aligner(Ctc),
     Separator(Arch),
     Transcriber(Dialect),
+    Voice,
 }
 
 impl Role {
@@ -39,6 +42,7 @@ impl Role {
             Role::Aligner => "aligner",
             Role::Separator => "separator",
             Role::Transcriber => "transcriber",
+            Role::Voice => "voice",
         }
     }
 }
@@ -49,6 +53,7 @@ impl Kind {
             Kind::Aligner(_) => Role::Aligner,
             Kind::Separator(_) => Role::Separator,
             Kind::Transcriber(_) => Role::Transcriber,
+            Kind::Voice => Role::Voice,
         }
     }
 }
@@ -70,7 +75,7 @@ pub struct Model {
     pub description: &'static str,
     pub files: &'static [RemoteFile],
     /// Peak GPU memory (MB) while running, weights included: the larger of WebGPU and CUDA on an RTX 5080,
-    /// plus headroom where sampling missed allocation spikes.
+    /// plus headroom where sampling missed allocation spikes. 0 for models that always run on the CPU.
     pub vram_mb: u32,
     /// Peak RAM (MB) when running on the CPU, measured.
     pub ram_mb: u32,
@@ -323,6 +328,21 @@ pub static CATALOG: &[Model] = &[
         entry: "Qwen3-ASR-1.7B-Q8_0.gguf",
         source: None,
     },
+    Model {
+        id: crate::singers::MODEL,
+        name: "ReDimNet-M",
+        role: Role::Voice,
+        kind: Kind::Voice,
+        description: "Hears whose voice it is, to mark which of two singers sings each line. Small, and always runs on the CPU.",
+        files: &[RemoteFile { name: "model.pt", url: "https://github.com/IDRnD/ReDimNet/releases/download/latest/M-vb2%2Bvox2%2Bcnc-ft_mix.pt", size: 19_726_074, sha256: Some("1e0716c2f351e79df054554f17c525b899045d2d05e4c839208b975e87d94e6a") }],
+        vram_mb: 0,
+        ram_mb: 500,
+        cpu_secs_per_min: 5,
+        license: "MIT",
+        languages: "any",
+        entry: "model.pt",
+        source: None,
+    },
 ];
 
 /// The built-in models, then the ones the user added.
@@ -359,6 +379,7 @@ impl Model {
                 let weights: Vec<&str> = self.files.iter().map(|f| f.name).filter(|n| n.ends_with(".safetensors")).collect();
                 crate::native::prepare(&self.dir(), &weights, aligner::INPUT)
             }
+            Kind::Voice => crate::singers::prepare(&self.dir()),
             _ => Ok(self.entry_path()),
         }
     }

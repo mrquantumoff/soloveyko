@@ -277,6 +277,7 @@ fn mcp_stdio_lifecycle_tools_resources_prompts_and_errors() {
         "batch_sync",
         "write_lyrics",
         "check_lyrics",
+        "label_singers",
         "inspect_lyrics",
         "realign_lines",
         "edit_lyrics",

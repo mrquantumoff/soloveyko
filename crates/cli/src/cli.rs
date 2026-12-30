@@ -25,6 +25,7 @@ use soloveyko_core::system::{self, Fit};
 use soloveyko_core::words::Correction;
 
 use crate::integrations::{self, McpClientId};
+use crate::singers::Label;
 use crate::words::{self, Check, Original, SEVERAL_ALIGNERS, SEVERAL_TRANSCRIBERS, Song, adjacent_lyrics, default_output, guess_notice, nullable};
 
 #[derive(Parser, Debug)]
@@ -66,6 +67,9 @@ enum Command {
     Write(WriteArgs),
     /// Suggest corrections to a song's lyrics: words sung differently, missing lines, lines nobody sings.
     Check(CheckArgs),
+    /// Mark which of two singers sings each line of synced lyrics (v1 and v2), by the sound of their voices.
+    /// For songs with two singers: a solo song gets split as well. About 1 line in 12 comes out wrong.
+    Singers(SingersArgs),
     /// Inspect timing, metadata, word counts and overlaps in a lyrics file (use - for stdin).
     Inspect {
         lyrics: String,
@@ -416,6 +420,24 @@ struct RealignArgs {
 }
 
 #[derive(Args, Debug)]
+struct SingersArgs {
+    audio: PathBuf,
+    /// Lyrics with word or line times.
+    lyrics: PathBuf,
+    /// A .ttml file, as only TTML names singers [default: the lyrics file, or a .ttml file beside it].
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// The model that takes the music away [default: the recommended one].
+    #[arg(long, conflicts_with = "vocals")]
+    separator: Option<String>,
+    /// The song's own acapella, starting when the song does. No separator is needed then.
+    #[arg(long)]
+    vocals: Option<PathBuf>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
 struct EditArgs {
     lyrics: String,
     #[arg(short, long, conflicts_with = "stdout")]
@@ -450,6 +472,9 @@ struct EditArgs {
     set_lines: Vec<String>,
     #[arg(long = "set-agent", value_name = "IDS=AGENT")]
     set_agents: Vec<String>,
+    /// Trade the lines of the singers v1 and v2.
+    #[arg(long)]
+    swap_singers: bool,
     /// Edits as a JSON list, such as the `edit` of the corrections `check --json` prints.
     #[arg(long, value_name = "JSON_FILE_OR_-")]
     patch: Option<String>,
@@ -533,6 +558,7 @@ fn dispatch(cmd: Command) -> Result<i32> {
         Command::Realign(args) => cmd_realign(args).map(|_| 0),
         Command::Write(args) => cmd_write(args).map(|_| 0),
         Command::Check(args) => cmd_check(args).map(|_| 0),
+        Command::Singers(args) => cmd_singers(args).map(|_| 0),
         Command::Inspect { lyrics, lang, words, json } => cmd_inspect(&lyrics, &lang, words, json).map(|_| 0),
         Command::Edit(args) => cmd_edit(args).map(|_| 0),
         Command::Convert { input, to, output, lang } => cmd_convert(&input, to, output.as_deref(), &lang).map(|_| 0),
@@ -1032,6 +1058,24 @@ fn cmd_check(args: CheckArgs) -> Result<()> {
     Ok(())
 }
 
+fn cmd_singers(args: SingersArgs) -> Result<()> {
+    let job = Label { audio: args.audio.clone(), lyrics_path: args.lyrics, output_path: args.output, separator_id: args.separator, vocals: args.vocals };
+    let system = system::detect();
+    let res = job.run(&system, &mut Pipeline::new(system.clone())?, &AtomicBool::new(false), &mut report_progress(&args.audio))?;
+    for notice in &res.notices {
+        eprintln!("notice: {notice}");
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&res)?);
+        return Ok(());
+    }
+    for line in &res.lines {
+        println!("{} {}: {}", line.agent, line.line_id, line.text);
+    }
+    println!("Labelled {} line(s) -> {}", res.lines.len(), res.output.display());
+    Ok(())
+}
+
 /// Such as `1:02.5 L12: "hold me closet" -> "hold me closer" (gain 23)`.
 fn correction_text(correction: &Correction) -> String {
     let at = correction.at.map(|t| (t * 10.0).round() as u32).map_or("-".into(), |t| format!("{}:{:02}.{}", t / 600, t / 10 % 60, t % 10));
@@ -1413,6 +1457,9 @@ fn cmd_edit(args: EditArgs) -> Result<()> {
             .with_context(|| format!("invalid --set-agent '{spec}', expected IDS=AGENT"))?;
         let line_ids: Vec<String> = ids_str.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         edit_ops.push(EditOp::SetAgent { line_ids, agent: agent.trim().to_string() });
+    }
+    if args.swap_singers {
+        edit_ops.push(EditOp::SwapSingers);
     }
     if let Some(delta) = args.offset {
         edit_ops.push(EditOp::Offset { delta, line_ids: args.offset_lines });
