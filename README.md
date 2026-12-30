@@ -105,7 +105,7 @@ So three aligners time words better than any one of them. Sylla isn't in the lis
 
 ## Who sings what
 
-When two artists share a song, **Label singers** marks who sings each line. It goes by the sound of the voices, once the lyrics are synced. Whoever sings first is `v1` and the other is `v2`, which the preview shows on the right, as Apple Music does. The button beside it swaps the two. To correct a line or a whole section, pick its singer in the lyrics list. Names go under **Song info…**.
+When two artists share a song, **Label singers** marks who sings each line. It goes by the sound of the voices, once the lyrics are synced. Whoever sings first is `v1` and the other is `v2`, which the preview shows on the right, as Apple Music does. The button beside it swaps the two. Both are at the top of the lyrics list. To correct a line or a whole section, pick its singer in the lyrics list. Names go under **Song info…**.
 
 It needs [ReDimNet-M](https://github.com/IDRnD/ReDimNet), a 20 MB model listed under **Telling singers apart** in the Models panel, and either a vocal separator or your own acapella. A song takes a few seconds on the CPU once its vocals are separated.
 
@@ -219,7 +219,7 @@ The Models panel detects your GPU and VRAM, recommends a setup, and labels every
 | Mel-Band RoFormer (Kim) | 464 MB | 5.0 GB | 4.7 GB | Leaves fewer words misplaced than Voc FT; less than half the time and memory of BS-RoFormer, about 3× slower than Voc FT |
 | Cohere Transcribe 2.0 | 2.3 GB | 2.7 GB | 2.7 GB | **Recommended** for writing and checking lyrics. Knows 14 languages |
 | Qwen3-ASR 1.7B | 2.5 GB | 3.2 GB | 3.6 GB | Writes 30 languages, Turkish and Russian among them, and a rough Ukrainian |
-| ReDimNet-M | 20 MB | none | 0.3 GB | Tells two singers apart. Always runs on the CPU |
+| ReDimNet-M | 20 MB | none | 0.2 GB | Tells two singers apart. Always runs on the CPU |
 
 On dedicated GPUs, 2 GB is kept free for the desktop. A model that doesn't fit runs on the CPU, and the app shows a notice if a GPU run fails and falls back.
 

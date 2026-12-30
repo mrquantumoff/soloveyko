@@ -6,8 +6,8 @@ use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::{AssetSource, Result, SharedString};
 
 icon_assets!(ExtraIcons, [
-    AudioLines, Captions, Download, FileMusic, FileOutput, Link, ListMusic, Merge, MicVocal, Music, PenLine, Pencil, Pointer, Save,
-    SeparatorHorizontal, Sparkles, SpellCheck, Split, Trash, Upload, ZoomIn, ZoomOut,
+    ArrowLeftRight, AudioLines, Captions, Download, FileMusic, FileOutput, Link, ListMusic, Merge, MicVocal, Music, PenLine, Pencil, Pointer, Save,
+    SeparatorHorizontal, Sparkles, SpellCheck, Split, Trash, Upload, UsersRound, ZoomIn, ZoomOut,
 ]);
 
 const LOGO: &[u8] = include_bytes!("../icons/icon.svg");

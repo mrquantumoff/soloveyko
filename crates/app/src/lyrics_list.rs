@@ -16,7 +16,7 @@ use gpui_kit::{
     MouseButton, MouseMoveEvent, Pixels, Point, Role, SharedString, StrikethroughStyle, StyledText, Subscription, Toggled, WeakEntity, Window, div, list,
     px, relative,
 };
-use soloveyko_core::lyrics::ops::{EditOp, all_lines, find_line, is_empty_line, lane_words, overlapping};
+use soloveyko_core::lyrics::ops::{EditOp, SINGERS, all_lines, find_line, is_empty_line, lane_words, overlapping};
 use soloveyko_core::lyrics::plain::line_to_text;
 use soloveyko_core::lyrics::{Agent, LOW_CONFIDENCE, Lane, Line, LyricsDoc, Section, WordRef};
 use soloveyko_core::words::Correction;
@@ -24,13 +24,15 @@ use soloveyko_core::words::Correction;
 use crate::corrections::{Mark, anchor, describe, difference};
 use crate::editor::{Editor, line_words};
 use crate::format::plural;
-use crate::session::Session;
+use crate::models::Models;
+use crate::session::{Job, Session};
 use crate::theme::{Palette, palette};
 use crate::ui::{even_digits, icon_button};
 use crate::workspace::Workspace;
 
 const SONG_PARTS: [&str; 7] = ["Intro", "Verse", "PreChorus", "Chorus", "Bridge", "Hook", "Outro"];
 const HEADER_HEIGHT: f32 = 40.0;
+const TOP_SECTION: &str = "top-section";
 const ACTION_SIZE: f32 = 26.0;
 const ACTIONS: usize = 6;
 
@@ -133,6 +135,7 @@ struct Editing {
 pub struct LyricsList {
     workspace: WeakEntity<Workspace>,
     session: Entity<Session>,
+    models: Entity<Models>,
     /// The document `items` was built from.
     doc: Arc<LyricsDoc>,
     /// What a check found, by number.
@@ -151,14 +154,16 @@ pub struct LyricsList {
 }
 
 impl LyricsList {
-    pub fn new(workspace: WeakEntity<Workspace>, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: WeakEntity<Workspace>, session: Entity<Session>, models: Entity<Models>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_in(&session, window, Self::refresh).detach();
+        cx.observe(&models, |_, _, cx| cx.notify()).detach();
         let doc = session.read(cx).doc().clone();
         let items = items(&doc, &[]);
         let list = ListState::new(items.len(), ListAlignment::Top, px(100.0));
         LyricsList {
             workspace,
             session,
+            models,
             doc,
             corrections: Vec::new(),
             items,
@@ -353,7 +358,37 @@ impl LyricsList {
             .border_color(p.border)
             .child(part_menu)
             .child(self.agent_menu(format!("{id}-singer-{index}").into(), "Singer of every line in this section".into(), shown.into(), lines, agent))
+            // Only the header that stays on top has them, because they are about the whole song.
+            .when(id == TOP_SECTION, |header| header.child(div().flex_1()).child(self.singer_tools(cx)))
             .into_any_element()
+    }
+
+    /// Tells the singers of the whole song apart, and swaps them.
+    fn singer_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let session = self.session.read(cx);
+        let job = session.sync.as_ref().map(|s| s.job);
+        let blocker = Workspace::label_blocker(session, self.models.read(cx), cx).map(|(why, _)| why);
+        let two = all_lines(&self.doc).iter().any(|l| l.agent == SINGERS[1]);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .when(two, |tools| {
+                tools.child(icon_button("swap-singers", IconName::ArrowLeftRight, "Swap singers v1 and v2").small().on_click(cx.listener(|this, _, _, cx| this.edit(cx, Editor::swap_singers))))
+            })
+            .child(
+                Button::new("label-singers")
+                    .ghost()
+                    .small()
+                    .icon(IconName::UsersRound)
+                    .label("Label singers")
+                    .tooltip(blocker.unwrap_or_else(|| "Mark which of two singers sings each line, by the sound of their voices. Only for songs with two".into()))
+                    .loading(job == Some(Job::Label))
+                    .disabled(job.is_some_and(|j| j != Job::Label))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.workspace.update(cx, |w, cx| w.label_singers(window, cx)).ok();
+                    })),
+            )
     }
 
     fn line_row(&self, id: &str, section: usize, number: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -810,7 +845,7 @@ impl Render for LyricsList {
                 .child(Button::new("add-line").secondary().icon(IconName::Plus).label("Add a line").on_click(cx.listener(|this, _, window, cx| this.add_line(None, window, cx))))
                 .into_any_element();
         }
-        let header = self.top_section().map(|s| div().absolute().top_0().left_0().right_0().occlude().child(self.section_header(s, "top-section", cx)));
+        let header = self.top_section().map(|s| div().absolute().top_0().left_0().right_0().occlude().child(self.section_header(s, TOP_SECTION, cx)));
         let count = self.corrections.len();
         let rows = div()
             .relative()

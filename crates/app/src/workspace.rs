@@ -120,7 +120,7 @@ impl Workspace {
         Workspace {
             _tab: tab,
             top_bar: cx.new(|cx| TopBar::new(this.clone(), session.clone(), models.clone(), window, cx)),
-            lyrics: cx.new(|cx| LyricsList::new(this.clone(), session.clone(), window, cx)),
+            lyrics: cx.new(|cx| LyricsList::new(this.clone(), session.clone(), models.clone(), window, cx)),
             karaoke: cx.new(|cx| Karaoke::new(session.clone(), cx)),
             transport: cx.new(|cx| Transport::new(this.clone(), session.clone(), models.clone(), window, cx)),
             timeline: cx.new(|cx| Timeline::new(this.clone(), session.clone(), window, cx)),
