@@ -512,18 +512,23 @@ impl Repo {
         ensure!(scores[2].is_none_or(|v| v >= pieces.len()), "the model scores {} characters but lists {}", scores[2].unwrap_or(0), pieces.len());
         files.push(file);
         #[derive(Deserialize)]
-        struct Pad {
+        struct ConfigFields {
             pad_token_id: Option<u32>,
+            #[serde(default)]
+            ctc_frames_late: usize,
         }
         let config = self.near(dir, "config.json").map(|f| f.fetch()).transpose()?;
-        let pad = config.and_then(|c| serde_json::from_slice::<Pad>(&c).ok()).and_then(|c| c.pad_token_id);
+        let parsed = config.and_then(|c| serde_json::from_slice::<ConfigFields>(&c).ok());
+        let pad = parsed.as_ref().and_then(|c| c.pad_token_id);
+        let late = parsed.map_or(0, |c| c.ctc_frames_late);
+        ensure!(late <= 25, "the model can't be {late} frames late");
         let named = || ["<blank>", "<blk>", "<pad>", "[PAD]"].iter().find_map(|b| pieces.iter().position(|p| p == b)).map(|i| i as u32);
         // fairseq's lists start this way, and its models use the first entry as the blank.
         let fairseq = (pieces.first().is_some_and(|p| p == "<s>") && pieces.get(1).is_some_and(|p| p == "<pad>")).then_some(0);
         let blank = pad.or(fairseq).or_else(named).unwrap_or(0);
         ensure!((blank as usize) < scores[2].unwrap_or(pieces.len()), "the model doesn't score its own blank character");
         let input = if fbank { Input::Fbank } else { Input::Waveform { normalize: self.normalizes(dir)? } };
-        Ok(Kind::Aligner(Ctc { input, blank, holds: false, late: 0 }))
+        Ok(Kind::Aligner(Ctc { input, blank, holds: false, late }))
     }
 
     fn onnx_separator(&self, model: &Listed, dir: &str, header: &Header) -> Result<Arch> {
@@ -887,9 +892,11 @@ mod tests {
         assert!(inspect(dir.to_str().unwrap()).unwrap_err().to_string().contains("list of its characters"));
         let dir = model("kinds/coarse", &[1, aligner::INPUT], &[1, 475, letters.len()], &[("vocab.json", &vocab)]);
         assert!(inspect(dir.to_str().unwrap()).unwrap_err().to_string().contains("20 ms"));
-        // The settings may name a blank the list of characters leaves out.
-        let dir = model("kinds/silent", &[1, aligner::INPUT], &[1, 949, 32], &[("vocab.json", &vocab), ("config.json", r#"{"pad_token_id": 31}"#)]);
-        assert!(matches!(inspect(dir.to_str().unwrap()).unwrap().kind, Kind::Aligner(Ctc { blank: 31, .. })));
+        // The settings may name a blank the list of characters leaves out, and how late the model marks letters.
+        let dir = model("kinds/silent", &[1, aligner::INPUT], &[1, 949, 32], &[("vocab.json", &vocab), ("config.json", r#"{"pad_token_id": 31, "ctc_frames_late": 2}"#)]);
+        assert!(matches!(inspect(dir.to_str().unwrap()).unwrap().kind, Kind::Aligner(Ctc { blank: 31, late: 2, .. })));
+        let dir = model("kinds/too-late", &[1, aligner::INPUT], &[1, 949, 32], &[("vocab.json", &vocab), ("config.json", r#"{"ctc_frames_late": 900}"#)]);
+        assert!(inspect(dir.to_str().unwrap()).is_err());
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 }
