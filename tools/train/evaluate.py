@@ -27,7 +27,7 @@ def distance(a: str, b: str) -> int:
 
 def spell(ids, letters: dict[int, str]) -> str:
     ids = [k for n, k in enumerate(ids) if k and (n == 0 or ids[n - 1] != k)]
-    return " ".join("".join(letters[k] for k in ids).replace("|", " ").split())
+    return " ".join("".join(letters[k] for k in ids if not letters[k].startswith("<")).replace("|", " ").split())
 
 
 @torch.inference_mode()
@@ -68,9 +68,9 @@ def places(model, songs: list[dict], work, vocab, features) -> dict[str, list[li
         for s in songs:
             sound = torch.from_numpy(audio(work, s["id"])).cuda()
             total, pieces = len(sound) // HOP, []
-            begins = [(max(0, b - 100), b) for b in range(0, total, 1300)]
+            begins = [(max(0, b - 100), b) for b in range(0, total, 1300) if len(sound) - max(0, b - 100) * HOP >= 400]
             for k in range(0, len(begins), 8):
-                x, mask = features([sound[a * HOP:(a + 1500) * HOP + 80] for a, _ in begins[k:k + 8]])
+                x, mask = features([sound[a * HOP:(a + 1500) * HOP + 240] for a, _ in begins[k:k + 8]])
                 with torch.autocast("cuda", torch.bfloat16):
                     y = model(input_features=x, attention_mask=mask).logits
                 y = y.float().log_softmax(-1).half()

@@ -49,7 +49,7 @@ def sound(work: pathlib.Path, clip: Clip) -> torch.Tensor:
 def batches(songs: list[dict], epoch: int, speeds: float) -> list[list[Clip]]:
     rng, tempo = random.Random(epoch), random.Random(f"speed {epoch}")
     pool = [played(s["id"], c, speeds, tempo) for s in songs for c in clips(s, rng)]
-    pool.sort(key=lambda c: c.cut.end - c.cut.start + rng.uniform(-50, 50))
+    pool.sort(key=lambda c: c.frames + rng.uniform(-50, 50))
     out, batch, longest = [], [], 0
     for c in pool:
         longest = max(longest, c.frames)
@@ -66,21 +66,22 @@ def mask_features(x: torch.Tensor, lengths: list[int]):
     """SpecAugment. Bands are hidden in both of a frame's 80-bin halves."""
     for row, n in zip(x, lengths):
         for _ in range(2):
-            width, low = random.randint(0, 12), random.randint(0, 67)
-            row[:, low:low + width] = 0
-            row[:, 80 + low:80 + low + width] = 0
+            width = random.randint(0, 12)
+            low = random.randint(0, 80 - width)
+            row[:n, low:low + width] = 0
+            row[:n, 80 + low:80 + low + width] = 0
         for _ in range(max(1, n // 250)):
             width = random.randint(0, 20)
             at = random.randint(0, max(0, n - width))
             row[at:at + width] = 0
 
 
-def lateness(logp: torch.Tensor, batch: list[Clip], targets: list[torch.Tensor]) -> torch.Tensor:
+def lateness(logp: torch.Tensor, batch: list[Clip], targets: list[torch.Tensor], lengths: list[int]) -> torch.Tensor:
     """How unlikely the model finds well-timed words to begin on time, or a frame early. CTC alone doesn't care when a
     letter is marked, and lets it slip later. `logp` is (frames, clips, letters)."""
     # Changing the speed moves words by a frame or so, so those clips can't say when a word begins.
     at = [(f - c.cut.start, k, int(targets[k][place])) for k, c in enumerate(batch) if c.speed == 1.0 for f, place in c.cut.onsets]
-    at = [(t, k, letter) for t, k, letter in at if 1 <= t < len(logp)]
+    at = [(t, k, letter) for t, k, letter in at if 1 <= t < lengths[k]]
     if not at:
         return logp.sum() * 0
     t, k, letter = torch.tensor(at, device=logp.device).T
@@ -98,6 +99,7 @@ def main():
     p.add_argument("--speeds", type=float, default=0.1, help="play clips up to this much slower or faster, at the same pitch")
     p.add_argument("--anchor", type=float, default=0.3, help="weight of keeping words where the first model heard them")
     p.add_argument("--check", type=int, default=400, help="steps between dev scores")
+    p.add_argument("--late", type=int, default=None, help="ctc_frames_late to write into saved config.json")
     args = p.parse_args()
     import bitsandbytes as bnb
 
@@ -111,6 +113,10 @@ def main():
     plan = [(e, i, b) for e in range(math.ceil(args.epochs)) for i, b in enumerate(batches(train, e, args.speeds))]
     plan = plan[: round(len(plan) * args.epochs / math.ceil(args.epochs))]
     model, features = load(str(args.model)), Features()
+    base_cfg = json.loads((args.model / "config.json").read_text())
+    late_frames = args.late if args.late is not None else base_cfg.get("ctc_frames_late")
+    if late_frames is not None:
+        model.config.ctc_frames_late = late_frames
     model.gradient_checkpointing_enable()
     model.config.layerdrop = 0.0
     decay = [q for q in model.parameters() if q.ndim > 1]
@@ -142,12 +148,14 @@ def main():
 
     def save(step: int):
         part = state.with_suffix(".part")
-        torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "schedule": schedule.state_dict(), "step": step, "lowest": lowest}, part)
+        torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "schedule": schedule.state_dict(), "step": step, "lowest": lowest, "steps": len(plan)}, part)
         os.replace(part, state)
 
     pause = args.out / "pause"
     if state.exists():
         saved = torch.load(state, map_location="cpu", weights_only=False)
+        if saved.get("steps") is not None and saved["steps"] != len(plan):
+            raise RuntimeError(f"saved state expects {saved['steps']} steps, but current plan has {len(plan)}; refusing to resume on a mismatched split")
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
         schedule.load_state_dict(saved["schedule"])
@@ -180,7 +188,7 @@ def main():
                 logp = model.lm_head(model.dropout(hidden).float()).log_softmax(-1).transpose(0, 1)
                 sizes = torch.tensor([len(t) for t in targets])
                 loss = torch.nn.functional.ctc_loss(logp, torch.cat(targets).cuda(), torch.tensor(lengths), sizes, blank=0, reduction="sum", zero_infinity=True) / sizes.sum()
-                late = lateness(logp, batch, targets)
+                late = lateness(logp, batch, targets, lengths)
                 (loss + args.anchor * late).backward()
                 norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item()
                 losses.append((loss.item(), late.item()))

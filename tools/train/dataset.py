@@ -2,10 +2,12 @@
 import collections, itertools, json, pathlib, random, re
 from typing import NamedTuple
 
-from songs import split
+from songs import artists, language, lead, split
 
 LOST = -4.0  # songs below this have the wrong lyrics: another song's score -4.2 or less, and right ones -3.4 or more
+LOST_AGREE = -5.5  # even when two sources agree, a song this far off has the wrong version or audio
 BAD_LINE = -4.5  # lines below this aren't sung as written, unless two sources agree on them
+BAD_AGREE_LINE = -8.0  # floor even when two sources agree: drops unsung tags and foreign-script lines
 LONGEST_WORD = 250
 LONGEST_LINE = 600  # frames; a doubtful line that seems longer was stretched over a break
 SURE = -1.5  # words of lines above this are timed well enough to cut between
@@ -13,7 +15,8 @@ SURE = -1.5  # words of lines above this are timed well enough to cut between
 
 def read(path: pathlib.Path) -> dict[str, dict]:
     """Songs by id, each with its best version's `lines`, its `lang` and its `split`."""
-    rows = [json.loads(l) for l in open(path)]
+    with open(path) as f:
+        rows = [json.loads(l) for l in f]
     songs = {}
     for row in rows:
         versions = row["versions"]
@@ -23,27 +26,47 @@ def read(path: pathlib.Path) -> dict[str, dict]:
         chosen = versions[source]
         texts = [" ".join(l["text"] for l in v["lines"]) for v in versions.values()]
         agree = len(texts) == 2 and overlap(*texts) > 0.8
-        lines = [l | {"ok": "*" not in l["raw"] and (agree or l["score"] > BAD_LINE)} for l in chosen["lines"]]
+        lines = [l | {"ok": "*" not in l["raw"] and (l["score"] > BAD_LINE or (agree and l["score"] > BAD_AGREE_LINE))} for l in chosen["lines"]]
         if len(versions) == 2:
             uncensor(lines, versions[({*versions} - {source}).pop()]["lines"])
+        lang = language(" ".join(l["raw"] for l in chosen["lines"]))
         songs[row["id"]] = {k: row[k] for k in ("id", "artist", "title", "isrc", "frames")} | {
-            "source": source, "lines": lines, "lang": chosen["lang"], "score": chosen["score"], "timed": chosen["timed"], "ok": agree or chosen["score"] > LOST}
+            "source": source, "lines": lines, "lang": lang, "score": chosen["score"], "timed": chosen["timed"],
+            "ok": chosen["score"] > LOST or (agree and chosen["score"] > LOST_AGREE)}
     parts = split({id: (s["artist"], s["lang"]) for id, s in songs.items()})
     held = collections.defaultdict(set)
+    held_artists = set()
+    held_isrcs = set()
     for id, s in songs.items():
         s["split"] = parts[id]
         if parts[id] != "train":
             for g in grams(s):
                 held[g].add(id)
-    seen = set()
-    for id, s in songs.items():
+            if s["isrc"]:
+                held_isrcs.add(s["isrc"])
+            if parts[id] in ("dev", "test") and s["lang"] != "tr":
+                held_artists.add(lead(s["artist"]).casefold())
+    seen_text, seen_isrc = set(), set()
+    # Check held-out splits before train so duplicates shared across splits stay held out, and keep the best-scoring copy.
+    order = sorted(songs, key=lambda i: (songs[i]["split"] == "train", -songs[i]["score"], i))
+    for id in order:
+        s = songs[id]
+        if not s["ok"]:
+            continue
         key = " ".join(l["text"] for l in s["lines"])
+        isrc = s["isrc"]
+        dup = key in seen_text or (isrc and isrc in seen_isrc)
         g = grams(s)
-        # Remixes and features of held-out songs, and second copies of a song, don't train.
         copied = collections.Counter(i for x in g for i in held.get(x, ()))
-        if s["split"] == "train" and (key in seen or (g and copied and copied.most_common(1)[0][1] > 0.2 * len(g))):
+        leaks_lyrics = bool(g and copied and copied.most_common(1)[0][1] > 0.2 * len(g))
+        leaks_artist = bool(artists(s["artist"], s["title"]) & held_artists)
+        leaks_isrc = bool(isrc and isrc in held_isrcs)
+        if dup or (s["split"] == "train" and (leaks_lyrics or leaks_artist or leaks_isrc)):
             s["ok"] = False
-        seen.add(key)
+            continue
+        seen_text.add(key)
+        if isrc:
+            seen_isrc.add(isrc)
     return songs
 
 
@@ -91,7 +114,8 @@ def cuts(song: dict) -> list[tuple[int, int, str, bool] | None]:
             # The model may be wrong about where it is, so trust the time it came with.
             start = line["at"] if line["at"] is not None else line["start"]
             after = next((l["at"] if l["at"] is not None else l["start"] for l in lines[n + 1:n + 2]), min(line["end"] + 25, song["frames"]))
-            end = max(start + 1, min(after, max(line["end"], start + 50)))
+            min_end = start + max(50, round(2.5 * len(line["text"])))
+            end = max(start + 1, min(after, max(line["end"], min_end)))
             pieces.append((start, end, line["text"], False) if end - start <= LONGEST_LINE else None)
     return pieces
 

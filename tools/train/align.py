@@ -101,7 +101,7 @@ def main():
 
     work, model_dir, out = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
     vocab = json.loads((pathlib.Path(model_dir) / "vocab.json").read_text())
-    model, features = load(model_dir).eval().half(), Features()
+    model, features = load(model_dir).eval(), Features()
     done = {json.loads(l)["id"] for l in out.open()} if out.exists() else set()
     todo = [(id, s) for id, s in index().items() if id not in done and (work / "audio" / f"{id}.pcm").exists()]
     print(len(todo), "songs to align", flush=True)
@@ -123,8 +123,10 @@ def main():
             with torch.inference_mode():
                 for k in range(0, len(begins), 12):
                     group = [(max(0, b - CONTEXT), b) for b in begins[k:k + 12]]
-                    x, mask = features([sound[a * HOP:(a + WINDOW) * HOP + 80] for a, _ in group])
-                    y = model(input_features=x.half(), attention_mask=mask).logits.float().log_softmax(-1).half()
+                    x, mask = features([sound[a * HOP:(a + WINDOW) * HOP + 240] for a, _ in group])
+                    with torch.autocast("cuda", torch.bfloat16):
+                        y = model(input_features=x, attention_mask=mask).logits
+                    y = y.float().log_softmax(-1).half()
                     for (a, b), row, m in zip(group, y, mask):
                         pieces.append(row[b - a:min(b - a + step, int(m.sum()))])
             path = str(scratch / f"{id}.npy")

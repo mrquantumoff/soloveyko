@@ -6,9 +6,10 @@ import numpy as np
 HOP = 320  # samples per frame at 16 kHz
 LIBRARY = pathlib.Path.home() / ".config/cider-lossless"
 STAMP = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
-GERMAN = {"und", "ich", "nicht", "das", "ist", "der"}
+GERMAN = {"und", "ich", "nicht", "das", "ist", "der", "die", "ein", "eine", "mit", "auf", "für", "mich", "dich", "bin", "wir", "sind", "aber", "auch", "wenn", "doch", "noch", "nur", "schon", "mein", "dein"}
 KNOWN = json.loads(os.environ.get("KNOWN", "{}"))  # {"artist": how many of their songs to hold out}
-TURKISH = {"bir", "ve", "ben", "bu", "için", "gibi", "değil", "yok"}
+TURKISH = {"bir", "ve", "ben", "bu", "için", "gibi", "değil", "yok", "sen", "ama", "var", "beni", "bana", "çok", "her", "bi", "ne", "olan", "ile", "kadar", "daha", "sana", "seni", "artık", "hiç"}
+FEATURE = re.compile(r"(?:feat\.?|ft\.?|with)\s+([^)\]]+)", re.I)
 
 
 def index() -> dict[str, dict]:
@@ -16,13 +17,22 @@ def index() -> dict[str, dict]:
 
 
 def language(text: str) -> str:
-    text = text.lower()
-    if sum("\u0400" <= c < "\u0530" for c in text) > 0.3 * len(text):
-        return "uk" if sum(c in "іїєґ" for c in text) > sum(c in "ыэъё" for c in text) else "ru"
-    words = set(text.split())
-    if len(words & GERMAN) >= 5:
+    text = unicodedata.normalize("NFC", text)
+    low = text.lower()
+    alpha = sum(c.isalpha() for c in low)
+    if alpha and sum("\u0400" <= c < "\u0530" for c in low) > 0.3 * alpha:
+        return "uk" if sum(c in "іїєґ" for c in low) > sum(c in "ыэъё" for c in low) else "ru"
+    tr_words = set(re.findall(r"[^\W\d_]+", text.replace("İ", "i").replace("I", "ı").lower()))
+    de_words = set(re.findall(r"[^\W\d_]+", low))
+    tr_chars = sum(c in "ğışĞİŞ" for c in text)
+    tr_hits, de_hits = len(tr_words & TURKISH), len(de_words & GERMAN)
+    is_tr = tr_chars >= 3 or (tr_chars >= 1 and tr_hits >= 3) or tr_hits >= 5
+    is_de = ("ß" in text and de_hits >= 3) or de_hits >= 5
+    if is_tr and is_de:
+        return "tr" if tr_hits + tr_chars // 5 >= de_hits else "de"
+    if is_de:
         return "de"
-    return "tr" if len(words & TURKISH) >= 4 else "en"
+    return "tr" if is_tr else "en"
 
 
 def normalize(text: str, vocab: dict[str, int], lang: str) -> str:
@@ -71,7 +81,15 @@ def candidates(id: str, song: dict, work: pathlib.Path) -> dict[str, list[tuple[
 
 
 def lead(artist: str) -> str:
-    return re.split(r",| & ", artist)[0]
+    return re.split(r",| & ", artist)[0].strip()
+
+
+def artists(artist: str, title: str = "") -> set[str]:
+    """Every credited and featured artist name, case-folded, so features don't leak across splits."""
+    names = [p.strip() for p in re.split(r",| & ", artist)]
+    for match in FEATURE.finditer(title):
+        names += [p.strip() for p in re.split(r",| & ", match[1])]
+    return {n.casefold() for n in names if n}
 
 
 @functools.cache
@@ -84,20 +102,21 @@ def split(songs: dict[str, tuple[str, str]]) -> dict[str, str]:
     chosen by hash in each language. Turkish has one big artist, so its songs are split by hash instead. `known` holds out
     some songs of the `KNOWN` artists, whose other songs train."""
     out = {}
-    leads = {id: lead(artist) for id, (artist, _) in songs.items()}
+    leads = {id: lead(artist).casefold() for id, (artist, _) in songs.items()}
     main = {}
     for id, (_, lang) in songs.items():
         main.setdefault(leads[id], []).append(lang)
-    main = {a: max(set(l), key=l.count) for a, l in main.items()}
-    for lang in set(main.values()):
-        artists = sorted((a for a in main if main[a] == lang), key=_rank)
-        size = {a: sum(x == a for x in leads.values()) for a in artists}
+    main = {a: max(sorted(set(l)), key=l.count) for a, l in main.items()}
+    known_keys = {a.casefold() for a in KNOWN}
+    for lang in sorted(set(main.values())):
+        by_lang = sorted((a for a in main if main[a] == lang), key=_rank)
+        size = {a: sum(x == a for x in leads.values()) for a in by_lang}
         total = sum(size.values())
         if lang == "tr":
             continue
         left = {"test": 0.1 * total, "dev": 0.05 * total}
-        for a in artists:
-            part = next((p for p in left if left[p] > 0 and size[a] <= 1.5 * left[p] + 2), "train")
+        for a in by_lang:
+            part = "train" if a in known_keys else next((p for p in left if left[p] > 0 and size[a] <= 1.5 * left[p] + 2), "train")
             if part != "train":
                 left[part] -= size[a]
             out |= {id: part for id in songs if leads[id] == a}
@@ -105,7 +124,8 @@ def split(songs: dict[str, tuple[str, str]]) -> dict[str, str]:
         if id not in out:
             out[id] = {0: "test", 1: "test", 2: "dev"}.get(int(_rank(id)[:4], 16) % 10, "train") if lang == "tr" else "train"
     for artist, count in KNOWN.items():
-        out |= {id: "known" for id in sorted((i for i in songs if leads[i] == artist), key=_rank)[:count]}
+        key = artist.casefold()
+        out |= {id: "known" for id in sorted((i for i in songs if leads[i] == key), key=_rank)[:count]}
     return out
 
 
