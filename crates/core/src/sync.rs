@@ -81,15 +81,19 @@ impl LineText {
     }
 }
 
-/// Karaoke wants words to hold until the next one starts; CTC ends a word at its last letter.
-pub fn fill_short_gaps(words: &mut [Option<WordTime>]) {
-    const MAX_GAP: f64 = 0.35;
+/// The longest gap to close after a word that ends at its last letter, in seconds: it was likely held a little longer.
+const LETTER_GAP: f64 = 0.35;
+/// The same where the voice said when the word ends.
+const VOICE_GAP: f64 = 0.1;
+
+/// Karaoke wants words to hold until the next one starts, so gaps shorter than `max_gap` close.
+pub fn fill_short_gaps(words: &mut [Option<WordTime>], max_gap: f64) {
     const MIN_LEN: f64 = 0.08;
     let timed: Vec<usize> = (0..words.len()).filter(|&i| words[i].is_some()).collect();
     for pair in timed.windows(2) {
         let next_start = words[pair[1]].unwrap().start;
         let w = words[pair[0]].as_mut().unwrap();
-        if next_start - w.end < MAX_GAP {
+        if next_start - w.end < max_gap {
             w.end = next_start;
         }
     }
@@ -105,6 +109,20 @@ pub fn fill_short_gaps(words: &mut [Option<WordTime>]) {
             } else {
                 words[pair[0]].as_mut().unwrap().end = next.start;
             }
+        }
+    }
+}
+
+/// Lengthens words, which are in order, for as long as the voice goes on after their last letter. None goes past `to`.
+fn hold_words<'a>(em: &Emissions, words: impl Iterator<Item = &'a mut WordTime>, to: f64) {
+    let Some(loudness) = &em.loudness else { return };
+    let mut words = words.peekable();
+    while let Some(word) = words.next() {
+        let next = words.peek().map_or(to, |w| w.start);
+        let (start, end) = (em.frame_at(word.start), em.frame_at(word.end));
+        let until = loudness.held_until(start, end, em.frame_at(next));
+        if until > end {
+            word.end = until as f64 * em.frame_secs;
         }
     }
 }
@@ -171,8 +189,10 @@ pub fn sync_lines_with(
     if let Some(begins) = expected_begins(lines, &main) {
         main = aligner::align_near(em, &sequential, &begins, pull, from, to, Stars::Word)?;
     }
+    hold_words(em, main.iter_mut().flatten().flatten(), to);
+    let gap = if em.loudness.is_some() { VOICE_GAP } else { LETTER_GAP };
     for words in &mut main {
-        fill_short_gaps(words);
+        fill_short_gaps(words, gap);
     }
     let lead: Vec<(f64, f64)> =
         lines.iter().zip(&main).filter(|(l, _)| !only_background(l)).flat_map(|(_, w)| w.iter().flatten().map(|w| (w.start, w.end))).collect();
@@ -195,7 +215,7 @@ pub fn sync_lines_with(
             // Too little time for the words leaves them untimed, as in any other line.
             let times = times.unwrap_or_else(|_| run.iter().map(|l| vec![None; l.len()]).collect());
             out.extend(times.into_iter().map(|mut background| {
-                fill_short_gaps(&mut background);
+                fill_short_gaps(&mut background, LETTER_GAP);
                 LineTimes { words: Vec::new(), background }
             }));
             progress(out.len() as f32 / lines.len() as f32);
@@ -211,7 +231,7 @@ pub fn sync_lines_with(
                 let window = ((s - lead_in).max(from), (e + 3.0).min(to));
                 if let Ok(bg) = align_background(bg_em, &tok(&line.background), &line.groups, window, &lead, bg_opts) {
                     background = bg;
-                    fill_short_gaps(&mut background);
+                    fill_short_gaps(&mut background, LETTER_GAP);
                 }
             }
             LineTimes { words, background }
@@ -260,7 +280,7 @@ fn align_background(
             }
         }
     }
-    let local = Emissions { logp, frames: f1 - f0, vocab: em.vocab, frame_secs: em.frame_secs };
+    let local = Emissions { logp, frames: f1 - f0, vocab: em.vocab, frame_secs: em.frame_secs, loudness: None };
     let offset = f0 as f64 * em.frame_secs;
     let mut out: Vec<Option<WordTime>> = aligner::align(&local, &phrases, 0.0, local.duration(), stars)?.into_iter().flatten().collect();
     for w in out.iter_mut().flatten() {
@@ -295,7 +315,7 @@ mod tests {
                 logp[f * vocab + class] = *p;
             }
         }
-        Emissions { logp, frames: 100, vocab, frame_secs: 0.02 }
+        Emissions { logp, frames: 100, vocab, frame_secs: 0.02, loudness: None }
     }
 
     /// Lines of one word "a", with the times a line-synced file gave them.
@@ -369,17 +389,30 @@ mod tests {
     fn gaps_close_only_when_short() {
         let wt = |start, end| Some(WordTime { start, end, confidence: 0.0 });
         let mut w = vec![wt(0.0, 0.5), wt(0.7, 0.72), None, wt(2.0, 2.5)];
-        fill_short_gaps(&mut w);
+        fill_short_gaps(&mut w, LETTER_GAP);
         assert_eq!(w[0].unwrap().end, 0.7);
         assert!((w[1].unwrap().end - 0.78).abs() < 1e-9);
         assert_eq!(w[3].unwrap().end, 2.5);
     }
 
     #[test]
+    fn a_held_word_ends_with_the_voice() {
+        // "a" at 0.2 s is held until 0.9 s, and "b" comes at 1.4 s.
+        let mut em = emissions(&[(1, 10..11, -0.05), (2, 70..71, -0.05)]);
+        let lines = ["a", "b"].map(LineText::parse);
+        let tokenize = |w: &str| vec![if w == "a" { 1 } else { 2 }];
+        let end = |em: &Emissions| sync_lines(em, None, &tokenize, &lines, None, &mut |_| {}).unwrap()[0].words[0].unwrap().end;
+        assert!(end(&em) < 0.3);
+        let voice: Vec<f32> = (0..32_000).map(|i| if (3_200..14_400).contains(&i) { 0.3 * (i as f32 * 0.3).sin() } else { 0.0 }).collect();
+        em.loudness = Some(std::sync::Arc::new(crate::hold::Loudness::new(&voice, crate::hold::Sound::Voice)));
+        assert!((end(&em) - 0.9).abs() <= 0.06, "ends at {}", end(&em));
+    }
+
+    #[test]
     fn a_lengthened_word_pushes_the_next_one_back() {
         let wt = |start, end| Some(WordTime { start, end, confidence: 0.0 });
         let mut w = vec![wt(1.0, 1.02), wt(1.04, 1.4), wt(1.42, 1.44), wt(1.46, 1.47)];
-        fill_short_gaps(&mut w);
+        fill_short_gaps(&mut w, LETTER_GAP);
         let w: Vec<_> = w.into_iter().flatten().collect();
         for pair in w.windows(2) {
             assert!(pair[1].start >= pair[0].end && pair[0].end > pair[0].start, "{w:?}");

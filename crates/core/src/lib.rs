@@ -8,6 +8,7 @@ pub mod dsp;
 pub mod engine;
 pub mod fbank;
 pub mod gguf;
+pub mod hold;
 pub mod hub;
 pub mod llama;
 pub mod lyrics;

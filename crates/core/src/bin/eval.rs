@@ -121,7 +121,7 @@ fn main() -> Result<()> {
         let texts: Vec<LineText> = lines.iter().map(|(_, l)| LineText::parse(l)).collect();
         let mut out = serde_json::Map::new();
         for v in spec.split(',').filter(|v| !v.is_empty()) {
-            let mut em = aligner::Emissions { logp: em.logp.clone(), ..*em };
+            let mut em = aligner::Emissions { logp: em.logp.clone(), loudness: em.loudness.clone(), ..*em };
             em.set_star(v.parse()?);
             let synced = sync::sync_lines(&em, None, &|w| pipeline.tokenize(w), &texts, None, &mut |_| {})?;
             let times: Vec<_> = synced.into_iter().map(|t| if t.words.is_empty() { t.background } else { t.words }).collect();

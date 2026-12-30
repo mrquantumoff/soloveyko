@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ctc::{BLANK, Pin, viterbi};
 use crate::fbank::{self, Fbank};
+use crate::hold::Loudness;
 use crate::models::{Kind, Model};
 use crate::vocab;
 
@@ -156,7 +157,7 @@ impl Aligner {
         }
         let frames = wav.len().div_ceil(HOP).min(logp.len() / vocab);
         logp.truncate(frames * vocab);
-        Ok(Emissions { logp, frames, vocab, frame_secs: HOP as f64 / SAMPLE_RATE as f64 })
+        Ok(Emissions { logp, frames, vocab, frame_secs: HOP as f64 / SAMPLE_RATE as f64, loudness: None })
     }
 }
 
@@ -223,6 +224,8 @@ pub struct Emissions {
     /// Columns per frame, including the star.
     pub vocab: usize,
     pub frame_secs: f64,
+    /// How loud what the model heard was, to tell how long words are held. Without it they end at their last letter.
+    pub loudness: Option<Arc<Loudness>>,
 }
 
 impl Emissions {

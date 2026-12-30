@@ -14,6 +14,7 @@ use crate::agree;
 use crate::aligner::{self, Aligner, Alphabet, Emissions};
 use crate::audio::{self, Audio};
 use crate::engine::{self, Device};
+use crate::hold::{Loudness, Sound};
 use crate::llama::{self, Server};
 use crate::models::{self, Kind, Role};
 use crate::separate;
@@ -344,25 +345,31 @@ impl Pipeline {
             bail!("{} is not an aligner", aligner_model.name);
         }
         let wav = self.listen(&heard.audio, &heard.source, cancel, progress)?;
+        let sound = if heard.source == Source::Mix { Sound::Mix } else { Sound::Voice };
+        let (mut emissions, alphabet) = self.run_aligner(aligner_model, &heard.model, &wav, cancel, progress)?;
+        emissions.loudness = Some(Arc::new(Loudness::new(&wav, sound)));
+        Ok((emissions, alphabet))
+    }
 
-        if self.aligner.as_ref().is_none_or(|(k, _, _)| *k != heard.model) {
+    fn run_aligner(&mut self, aligner_model: &models::Model, version: &Version, wav: &[f32], cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<(Emissions, Arc<Alphabet>)> {
+        if self.aligner.as_ref().is_none_or(|(k, _, _)| k != version) {
             ensure_installed(aligner_model)?;
             progress(Stage::LoadingModel, 0.0);
             self.aligner = None;
             let (session, device) = self.load(aligner_model, self.device_for(aligner_model))?;
-            self.aligner = Some((heard.model.clone(), device, Aligner::new(aligner_model, session)?));
+            self.aligner = Some((version.clone(), device, Aligner::new(aligner_model, session)?));
         }
         let (_, device, aligner) = self.aligner.as_mut().unwrap();
-        match aligner.emissions(&wav, cancel, &mut |p| progress(Stage::Analyzing, p)) {
+        match aligner.emissions(wav, cancel, &mut |p| progress(Stage::Analyzing, p)) {
             Err(e) if *device == Device::Gpu && !cancel.load(Ordering::Relaxed) => {
                 self.aligner = None;
                 self.gpu_failed(aligner_model, &e);
                 progress(Stage::LoadingModel, 0.0);
                 let (session, device) = self.load(aligner_model, Device::Cpu)?;
                 let mut aligner = Aligner::new(aligner_model, session)?;
-                let em = aligner.emissions(&wav, cancel, &mut |p| progress(Stage::Analyzing, p))?;
+                let em = aligner.emissions(wav, cancel, &mut |p| progress(Stage::Analyzing, p))?;
                 let alphabet = aligner.alphabet();
-                self.aligner = Some((heard.model.clone(), device, aligner));
+                self.aligner = Some((version.clone(), device, aligner));
                 Ok((em, alphabet))
             }
             result => Ok((result?, aligner.alphabet())),
