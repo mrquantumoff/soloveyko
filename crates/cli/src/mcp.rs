@@ -1143,7 +1143,11 @@ fn fetch_models(
         match result {
             Err(_) if cancel.load(Ordering::Relaxed) => bail!("cancelled"),
             Err(e) => failed.push((m.id, e)),
-            Ok(()) => out.push(json!({ "id": m.id, "name": m.name, "installed": m.installed() })),
+            Ok(()) => {
+                // The page may have had another version than the one asked for.
+                let m = models::get(m.id).unwrap_or(m);
+                out.push(json!({ "id": m.id, "name": m.name, "installed": m.installed() }));
+            }
         }
     }
     Ok((out, failed))

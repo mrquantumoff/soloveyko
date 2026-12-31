@@ -42,9 +42,20 @@ pub fn find(model: &'static Model) -> Result<Option<&'static Model>> {
 
 /// The version to download of a model that isn't installed yet: the newest of those that follow a page, if it can be asked.
 pub fn latest(model: &'static Model) -> &'static Model {
-    let built_in = CATALOG.iter().find(|m| m.id == model.id && model.lacks_files());
-    let newest = built_in.and_then(|m| on_page(m, page(m.id)?).inspect_err(|e| eprintln!("downloading the {} this app knows: {e:#}", m.name)).ok());
+    let followed = CATALOG.iter().find(|m| m.id == model.id && model.lacks_files()).zip(page(model.id));
+    let Some((built_in, page)) = followed else { return model };
+    let newest = on_page(built_in, page).or_else(|e| {
+        eprintln!("can't ask for the newest {}: {e:#}", built_in.name);
+        // One that has begun to arrive is better finished than thrown away for this app's own.
+        begun(&built_in.dir()).context("nothing of it is here")
+    });
     newest.map_or(model, custom::intern)
+}
+
+/// The version whose download into `dir` was interrupted, unless this app came with a later one.
+fn begun(dir: &Path) -> Option<Manifest> {
+    let app = |m: &Manifest| release(m.app.as_deref());
+    Manifest::read(dir).ok().filter(|m| app(m) >= release(Some(env!("CARGO_PKG_VERSION"))))
 }
 
 /// Who says what the newest version is.
@@ -121,6 +132,7 @@ fn replace(new: &'static Model, cancel: &AtomicBool, progress: &mut dyn FnMut(u6
                 // An interrupted copy must not pass for the whole file.
                 let part = waiting.join(format!("{}.copy", file.name));
                 fs::copy(&from, &part)?;
+                models::flush(&part)?;
                 fs::rename(&part, &to)
             };
             fs::hard_link(&from, &to).or_else(|_| copy()).with_context(|| format!("copying {}", file.name))?;
@@ -128,9 +140,12 @@ fn replace(new: &'static Model, cancel: &AtomicBool, progress: &mut dyn FnMut(u6
     }
     let missing: Vec<_> = new.missing_from(waiting.clone()).collect();
     let total = missing.iter().map(|f| f.size).sum();
-    if let Some(free) = free_space(&waiting).filter(|free| *free < total + SPARE) {
+    let needed = missing.iter().map(|f| f.size.saturating_sub(taken(&waiting.join(format!("{}.part", f.name))))).sum::<u64>() + SPARE;
+    if !missing.is_empty()
+        && let Some(free) = fs4::available_space(&waiting).ok().filter(|free| *free < needed)
+    {
         fs::remove_dir_all(&waiting)?;
-        bail!("the new {} needs {:.1} GB of free space, and there are {:.1} GB", new.name, (total + SPARE) as f64 / 1e9, free as f64 / 1e9);
+        bail!("the new {} needs {:.1} GB of free space, and there are {:.1} GB", new.name, needed as f64 / 1e9, free as f64 / 1e9);
     }
     if let Err(e) = new.fetch(&missing, &waiting, &|| new.dir().exists(), cancel, &mut |n| progress(n, total)) {
         if models::disk_full(&e) {
@@ -153,11 +168,14 @@ fn replace(new: &'static Model, cancel: &AtomicBool, progress: &mut dyn FnMut(u6
 /// What an update leaves free on the drive.
 const SPARE: u64 = 1 << 30;
 
-/// Free bytes on the drive `dir` is on, if that can be told.
-fn free_space(dir: &Path) -> Option<u64> {
-    let dir = dir.canonicalize().ok()?;
-    let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
-    disks.iter().filter(|d| dir.starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len()).map(|d| d.available_space())
+/// What a file takes up on the drive. One that is still arriving has its final length, but on Unix only the space of
+/// what is there.
+fn taken(file: &Path) -> u64 {
+    let Ok(meta) = fs::metadata(file) else { return 0 };
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::blocks(&meta) * 512;
+    #[cfg(not(unix))]
+    meta.len()
 }
 
 /// Puts finished updates in place that couldn't be before the app closed.
@@ -234,7 +252,7 @@ fn put_in_place(id: &str) -> Result<bool> {
 /// Makes sure the new version is on the disk and not only on its way there, since the old one goes next.
 fn flush(new: &Manifest, dir: &Path) -> Result<()> {
     for name in new.files.iter().map(|f| f.name.as_str()).chain([custom::MANIFEST]) {
-        OpenOptions::new().read(true).write(true).open(dir.join(name)).and_then(|f| f.sync_all()).with_context(|| format!("writing {name}"))?;
+        models::flush(&dir.join(name)).with_context(|| format!("writing {name}"))?;
     }
     flush_folders([dir.to_path_buf()]);
     Ok(())
@@ -488,6 +506,36 @@ mod tests {
         assert_eq!((new.name.as_str(), ctc.late, ctc.knows_music, new.vram_mb), ("Solovey 9", 2, true, solovey.vram_mb));
         assert_eq!(new.description, solovey.description);
         assert!(follow(solovey, Manifest { kind: Kind::Voice, ..page }).is_err());
+    }
+
+    #[test]
+    fn an_unfinished_download_is_finished_unless_the_app_knows_better() {
+        let place = Place::new("begun");
+        let dir = models_dir().join("m");
+        let of = |app: &str| {
+            Manifest { app: Some(app.into()), ..place.version("M 2", &[("weights", "bbb")]) }.save_in(&dir).unwrap();
+            begun(&dir).is_some()
+        };
+        assert_eq!([of(env!("CARGO_PKG_VERSION")), of("999.0.0"), of("0.1.0")], [true, true, false]);
+    }
+
+    #[test]
+    fn half_a_file_of_an_older_version_isnt_completed_with_a_newer_one() {
+        let _place = Place::new("half");
+        let built_in = CATALOG.iter().find(|m| m.id == "solovey").unwrap();
+        fs::create_dir_all(built_in.dir()).unwrap();
+        let part = built_in.dir().join("model.safetensors.part");
+        let begin = |sha256: &str| {
+            fs::write(&part, "half").unwrap();
+            fs::remove_file(built_in.dir().join(custom::MANIFEST)).ok();
+            let mut new = Manifest::from(built_in);
+            new.files.iter_mut().filter(|f| f.name == "model.safetensors").for_each(|f| f.sha256 = Some(sha256.into()));
+            new.save_in(&built_in.dir()).unwrap();
+            part.exists()
+        };
+        assert!(!begin("another"));
+        let before = BEFORE.iter().find(|(id, ..)| *id == "solovey").unwrap().2;
+        assert!(begin(before.iter().find(|f| f.name == "model.safetensors").unwrap().sha256.unwrap()));
     }
 
     #[test]

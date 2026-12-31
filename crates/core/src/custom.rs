@@ -125,6 +125,13 @@ impl Manifest {
             {
                 fs::remove_file(&path)?;
             }
+            // Half a file of another version would be completed with this one's bytes.
+            let other = |f: &RemoteFile| f.name == file.name && !File::from(f).same(file);
+            if BEFORE.iter().any(|(id, _, files)| *id == self.id && files.iter().any(other)) {
+                for end in [".part", ".part.chunks"] {
+                    fs::remove_file(dir.join(format!("{}{end}", file.name))).ok();
+                }
+            }
         }
         Ok(())
     }

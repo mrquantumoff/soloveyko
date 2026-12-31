@@ -140,7 +140,7 @@ impl ModelsPanel {
             let label = format!("Update {}", bytes(update::bytes(new)));
             Some(Button::new(id("update")).primary().icon(IconName::Download).label(label).accessibility_label(format!("Update to {}", new.name)).on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                models.update(cx, |models, cx| models.update_to(new, cx));
+                models.update(cx, |models, cx| models.update_to(new, true, cx));
             }))
         } else {
             let label = if entry.incomplete.is_some() { format!("Download {}", bytes(entry.missing)) } else { "Download".into() };

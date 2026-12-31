@@ -909,6 +909,8 @@ fn fetch_models(found: &[&'static Model], json: bool, jsonl: bool, fetch: impl F
             failed.push((m.id, e));
             continue;
         }
+        // The page may have had another version than the one asked for.
+        let m = models::get(m.id).unwrap_or(m);
         if !json && !jsonl {
             eprintln!("\r{}: done      ", m.id);
         }

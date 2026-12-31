@@ -122,12 +122,12 @@ fn write(cx: &mut App) {
     }
     update_models(cx);
     let store = cx.global_mut::<Store>();
-    (store.saved, store.decided) = (store.changes, false);
     let json = serde_json::to_string_pretty(&store.prefs).expect("settings always serialize");
     let Some(path) = path() else { return };
     let result = path.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(anyhow::Error::from);
-    if let Err(e) = result.and_then(|()| soloveyko_core::batch::atomic_write_text(&path, &json)) {
-        eprintln!("couldn't save the settings: {e:#}");
+    match result.and_then(|()| soloveyko_core::batch::atomic_write_text(&path, &json)) {
+        Ok(()) => (store.saved, store.decided) = (store.changes, false),
+        Err(e) => eprintln!("couldn't save the settings: {e:#}"),
     }
 }
 

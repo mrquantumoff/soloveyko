@@ -123,7 +123,7 @@ const SOLOVEY_1: &[RemoteFile] = &[
 
 /// Versions of built-in models from before folders said which one they hold (up to 0.11): the model's id, their
 /// name and files. When the catalog moves on from one of those, it goes here, so that people who have it can keep
-/// using it until the new one is there.
+/// using it until the new one is there. They run like the catalog's version, so its `kind` has to fit them too.
 pub(crate) static BEFORE: &[(&str, &str, &[RemoteFile])] = &[("solovey", "Solovey", SOLOVEY_1)];
 
 pub static CATALOG: &[Model] = &[
@@ -579,8 +579,19 @@ pub(crate) fn fetch(file: &RemoteFile, dest: &Path, cancel: &AtomicBool, progres
         fs::remove_file(&part).ok();
         bail!("checksum mismatch for {}: got {got}, expected {expected}", file.url);
     }
+    // A file with its final name counts as complete, so a power cut must not take back any of it.
+    flush(&part)?;
     fs::rename(&part, dest)?;
     Ok(())
+}
+
+/// Waits until the file is on the disk and not only on its way there.
+pub(crate) fn flush(path: &Path) -> std::io::Result<()> {
+    match OpenOptions::new().read(true).write(true).open(path)?.sync_all() {
+        // Some network drives can't.
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(()),
+        result => result,
+    }
 }
 
 pub(crate) fn disk_full(e: &anyhow::Error) -> bool {

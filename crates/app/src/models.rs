@@ -192,7 +192,7 @@ impl Models {
                     cx.emit(Updated("Every model is up to date.".into()));
                 }
                 if automatic {
-                    this.updates.values().map(|u| u.to).collect::<Vec<_>>().into_iter().for_each(|new| this.update_to(new, cx));
+                    this.updates.values().map(|u| u.to).collect::<Vec<_>>().into_iter().for_each(|new| this.update_to(new, asked, cx));
                 } else if asked && !this.updates.is_empty() {
                     let mut names: Vec<_> = this.updates.values().map(|u| u.from.name).collect();
                     names.sort();
@@ -339,15 +339,16 @@ impl Models {
     }
 
     pub fn download(&mut self, model: &'static Model, cx: &mut Context<Self>) {
-        self.fetch(model, false, cx);
+        self.fetch(model, false, true, cx);
     }
 
-    /// Downloads a version from [`Self::updates`] and puts it in place of the installed one.
-    pub fn update_to(&mut self, new: &'static Model, cx: &mut Context<Self>) {
-        self.fetch(new, true, cx);
+    /// Downloads a version from [`Self::updates`] and puts it in place of the installed one. Nobody is bothered with
+    /// the failure of an update they didn't ask for, since the old version goes on working.
+    pub fn update_to(&mut self, new: &'static Model, asked: bool, cx: &mut Context<Self>) {
+        self.fetch(new, true, asked, cx);
     }
 
-    fn fetch(&mut self, model: &'static Model, updates: bool, cx: &mut Context<Self>) {
+    fn fetch(&mut self, model: &'static Model, updates: bool, asked: bool, cx: &mut Context<Self>) {
         if self.downloads.contains_key(model.id) {
             return;
         }
@@ -387,6 +388,7 @@ impl Models {
                         this.updates.remove(model.id);
                         cx.emit(Updated(format!("{} is up to date now. New syncs use it.", model.name)));
                     }
+                    Err(e) if !asked => eprintln!("couldn't update {}: {e:#}", model.name),
                     Err(e) if !cancel.is_cancelled() => cx.emit(Notice(format!("{} failed: {e:#}", if updates { "Update" } else { "Download" }))),
                     _ => {}
                 }
