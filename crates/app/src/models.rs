@@ -1,13 +1,14 @@
 //! The model catalogue as the user sees it: what fits this machine, what is installed, what is chosen.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use anyhow::Result;
 use gpui_kit::{App, Context, EventEmitter, Task};
 use soloveyko_core::models::{Kind, Model, Role};
 use soloveyko_core::system::{self, Fit, SystemInfo};
 use soloveyko_core::transcribe::Language;
-use soloveyko_core::{hub, llama};
+use soloveyko_core::{hub, llama, update};
 
 use crate::backend::{self, Cancel, blocking};
 use crate::prefs::{self, Separator};
@@ -35,7 +36,17 @@ impl Entry {
     }
 }
 
+/// Keeps the app from looking for new versions of models by itself, whatever the settings say.
+const NO_UPDATES_ENV: &str = "SOLOVEYKO_NO_MODEL_UPDATES";
+const UPDATE_DELAY: Duration = Duration::from_secs(10);
+const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Said once a model was updated.
+pub struct Updated(pub String);
+
 pub struct Download {
+    /// It replaces an older version, which works until then.
+    pub updates: bool,
     pub downloaded: u64,
     pub total: u64,
     cancel: Cancel,
@@ -46,9 +57,14 @@ pub struct Models {
     pub system: Option<&'static SystemInfo>,
     pub entries: Vec<Entry>,
     pub downloads: HashMap<&'static str, Download>,
+    /// Newer versions of installed models, by id.
+    pub updates: HashMap<&'static str, &'static Model>,
+    /// Looking for updates right now.
+    pub checking: bool,
 }
 
 impl EventEmitter<Notice> for Models {}
+impl EventEmitter<Updated> for Models {}
 
 fn entries(system: &SystemInfo) -> Vec<Entry> {
     let entry = |(model, fit, fit_reason): (&'static Model, _, _)| {
@@ -101,6 +117,7 @@ impl Models {
     pub fn new(cx: &mut Context<Self>) -> Self {
         cx.spawn(async move |this, cx| {
             let found = blocking(|| {
+                update::finish();
                 let system = backend::system_info();
                 Ok((system, entries(system)))
             })
@@ -114,10 +131,74 @@ impl Models {
                     Err(e) => cx.emit(Notice(format!("Couldn't check this computer's hardware: {e:#}"))),
                 }
                 cx.notify();
+            })?;
+            if std::env::var_os(NO_UPDATES_ENV).is_some_and(|v| !v.is_empty()) {
+                return anyhow::Ok(());
+            }
+            let mut wait = UPDATE_DELAY;
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = UPDATE_INTERVAL;
+                this.update(cx, |this, cx| {
+                    if prefs::get(cx).update_models {
+                        this.look_for_updates(false, cx);
+                    }
+                })?;
+            }
+        })
+        .detach();
+        Models { system: None, entries: Vec::new(), downloads: HashMap::new(), updates: HashMap::new(), checking: false }
+    }
+
+    /// Asks where the installed models come from for newer versions. The user hears of the outcome only if they `asked`.
+    pub fn look_for_updates(&mut self, asked: bool, cx: &mut Context<Self>) {
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        cx.notify();
+        let installed: Vec<_> = self.entries.iter().filter(|e| e.installed).map(|e| e.model).collect();
+        let job = blocking(move || Ok(installed.into_iter().map(|m| (m, update::find(m))).collect::<Vec<_>>()));
+        cx.spawn(async move |this, cx| {
+            let found = job.await?;
+            this.update(cx, |this, cx| {
+                this.checking = false;
+                let mut failed = Vec::new();
+                this.updates.clear();
+                for (model, newest) in found {
+                    match newest {
+                        Ok(newest) => this.updates.extend(newest.map(|new| (model.id, new))),
+                        Err(e) => failed.push(format!("{}: {e:#}", model.name)),
+                    }
+                }
+                if !failed.is_empty() {
+                    let message = format!("Couldn't look for updates. {}", failed.join(". "));
+                    if asked { cx.emit(Notice(message)) } else { eprintln!("{message}") }
+                } else if asked && this.updates.is_empty() {
+                    cx.emit(Updated("Every model is up to date.".into()));
+                }
+                let automatic = prefs::get(cx).update_models;
+                if asked && !automatic && !this.updates.is_empty() {
+                    let mut names: Vec<_> = this.entries.iter().filter(|e| this.updates.contains_key(e.model.id)).map(|e| e.model.name).collect();
+                    names.sort();
+                    cx.emit(Updated(format!("There is a newer version of {}. Its card has a button to get it.", names.join(", "))));
+                }
+                if automatic {
+                    this.updates.values().copied().collect::<Vec<_>>().into_iter().for_each(|new| this.update_to(new, cx));
+                }
+                cx.notify();
             })
         })
         .detach();
-        Models { system: None, entries: Vec::new(), downloads: HashMap::new() }
+    }
+
+    /// Turns on or off that new versions come by themselves. Turning it on looks for some right away.
+    pub fn update_automatically(&mut self, on: bool, cx: &mut Context<Self>) {
+        prefs::update(cx, |prefs| prefs.update_models = on);
+        if on {
+            self.look_for_updates(false, cx);
+        }
+        cx.notify();
     }
 
     pub fn aligner(&self, cx: &App) -> Option<&Entry> {
@@ -244,19 +325,29 @@ impl Models {
     }
 
     pub fn download(&mut self, model: &'static Model, cx: &mut Context<Self>) {
+        self.fetch(model, false, cx);
+    }
+
+    /// Downloads a version from [`Self::updates`] and puts it in place of the installed one.
+    pub fn update_to(&mut self, new: &'static Model, cx: &mut Context<Self>) {
+        self.fetch(new, true, cx);
+    }
+
+    fn fetch(&mut self, model: &'static Model, updates: bool, cx: &mut Context<Self>) {
         if self.downloads.contains_key(model.id) {
             return;
         }
         let cancel = Cancel::default();
-        self.downloads.insert(model.id, Download { downloaded: 0, total: model.missing_bytes(), cancel: cancel.clone() });
+        self.downloads.insert(model.id, Download { updates, downloaded: 0, total: if updates { update::bytes(model) } else { model.missing_bytes() }, cancel: cancel.clone() });
         cx.notify();
         let (sender, mut progress) = backend::progress();
         let job = blocking({
             let cancel = cancel.clone();
             move || {
-                model.download(cancel.flag(), &mut |downloaded, total| {
+                let mut report = |downloaded, total| {
                     sender.unbounded_send((downloaded, total)).ok();
-                })
+                };
+                if updates { update::install(model, cancel.flag(), &mut report) } else { model.download(cancel.flag(), &mut report) }
             }
         });
         cx.spawn(async move |this, cx| {
@@ -268,7 +359,7 @@ impl Models {
                     cx.notify();
                 })?;
                 // Chunks arrive far faster than anyone can read the numbers.
-                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                cx.background_executor().timer(Duration::from_millis(150)).await;
             }
             anyhow::Ok(())
         })
@@ -277,10 +368,13 @@ impl Models {
             let result = job.await;
             this.update(cx, |this, cx| {
                 this.downloads.remove(model.id);
-                if let Err(e) = result
-                    && !cancel.is_cancelled()
-                {
-                    cx.emit(Notice(format!("Download failed: {e:#}")));
+                match result {
+                    Ok(()) if updates => {
+                        this.updates.remove(model.id);
+                        cx.emit(Updated(format!("{} is up to date now. New syncs use it.", model.name)));
+                    }
+                    Err(e) if !cancel.is_cancelled() => cx.emit(Notice(format!("{} failed: {e:#}", if updates { "Update" } else { "Download" }))),
+                    _ => {}
                 }
                 this.refresh(cx);
             })
@@ -298,6 +392,7 @@ impl Models {
         cx.spawn(async move |this, cx| {
             let result = blocking(move || model.delete()).await;
             this.update(cx, |this, cx| {
+                this.updates.remove(model.id);
                 if let Err(e) = result {
                     cx.emit(Notice(format!("Could not delete: {e:#}")));
                 }

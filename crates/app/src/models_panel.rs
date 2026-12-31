@@ -6,15 +6,17 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{WindowExt as _, v_flex};
+use gpui_kit::component::{Disableable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, FontWeight, ScrollHandle, SharedString, Window, div, px};
 use soloveyko_core::models::{Model, Role};
 use soloveyko_core::system::{Fit, SystemInfo};
+use soloveyko_core::update;
 
 use crate::dialogs::add_model;
 use crate::format::{bytes, megabytes};
 use crate::models::{Entry, Models};
+use crate::prefs;
 use crate::theme::palette;
 use crate::ui::{badge, progress_bar};
 use crate::workspace::confirm;
@@ -127,11 +129,18 @@ impl ModelsPanel {
         let id = |what: &str| SharedString::from(format!("{what}-{}", m.id));
         let models = self.models.clone();
         let (cancelling, deleting) = (models.clone(), models.clone());
-        let main = if download.is_some() {
-            let label = format!("Cancel downloading {}", m.name);
+        let update = self.models.read(cx).updates.get(m.id).copied().filter(|_| entry.installed);
+        let main = if let Some(download) = download {
+            let label = format!("Cancel {} {}", if download.updates { "updating" } else { "downloading" }, m.name);
             Some(Button::new(id("cancel")).outline().label("Cancel").accessibility_label(label).on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 cancelling.read(cx).cancel_download(m.id);
+            }))
+        } else if let Some(new) = update {
+            let label = format!("Update {}", bytes(update::bytes(new)));
+            Some(Button::new(id("update")).primary().icon(IconName::Download).label(label).accessibility_label(format!("Update to {}", new.name)).on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                models.update(cx, |models, cx| models.update_to(new, cx));
             }))
         } else {
             let label = if entry.incomplete.is_some() { format!("Download {}", bytes(entry.missing)) } else { "Download".into() };
@@ -202,8 +211,13 @@ impl ModelsPanel {
                                 .items_center()
                                 .gap(px(8.0))
                                 .text_size(px(12.0))
-                                .child(progress_bar(id("progress"), format!("Downloading {}", m.name), download.downloaded as f32 / download.total.max(1) as f32))
-                                .child(format!("{} / {}", bytes(download.downloaded), bytes(download.total))),
+                                .child(progress_bar(id("progress"), format!("{} {}", if download.updates { "Updating" } else { "Downloading" }, m.name), download.downloaded as f32 / download.total.max(1) as f32))
+                                .child(match download.updates {
+                                    // Models that are at work are updated after it.
+                                    true if download.downloaded == download.total => "Update ready, waiting for the sync to finish".into(),
+                                    true => format!("Updating, {} / {}", bytes(download.downloaded), bytes(download.total)),
+                                    false => format!("{} / {}", bytes(download.downloaded), bytes(download.total)),
+                                }),
                         )
                     })
                     .children(also),
@@ -274,7 +288,7 @@ fn hardware(system: &SystemInfo, cx: &App) -> impl IntoElement {
 
 impl Render for ModelsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let system = self.models.read(cx).system;
+        let (system, checking) = (self.models.read(cx).system, self.models.read(cx).checking);
         // The sheet scrolls by itself, but can't be told where to.
         let content = v_flex()
             .id("models")
@@ -290,13 +304,28 @@ impl Render for ModelsPanel {
                 None => d.child(div().text_color(palette(cx).muted).child("Checking this computer's hardware…")),
             })
             .child(
-                div().flex().child(
+                div().flex().flex_wrap().items_center().gap(px(10.0)).child(
                     Button::new("add-model")
                         .outline()
                         .icon(IconName::Plus)
                         .label("Add a model…")
                         .tooltip("From Hugging Face, ModelScope, a link or this computer")
                         .on_click(cx.listener(|this, _, window, cx| add_model::open(this.models.clone(), window, cx))),
+                )
+                .child(
+                    Button::new("check-models")
+                        .outline()
+                        .icon(IconName::RefreshCw)
+                        .label("Check for updates")
+                        .loading(checking)
+                        .disabled(checking)
+                        .on_click(cx.listener(|this, _, _, cx| this.models.update(cx, |models, cx| models.look_for_updates(true, cx)))),
+                )
+                .child(
+                    Checkbox::new("update-models")
+                        .label("Update models automatically")
+                        .checked(prefs::get(cx).update_models)
+                        .on_click(cx.listener(|this, on: &bool, _, cx| this.models.update(cx, |models, cx| models.update_automatically(*on, cx)))),
                 ),
             )
             .children(SECTIONS.map(|(title, role)| self.section(title, role, cx)));

@@ -157,6 +157,7 @@ soloveyko system --json                                 # hardware info and reco
 soloveyko models list --json                            # installed models and fit
 soloveyko models download --recommended                 # download default aligner + separator
 soloveyko models add facebook/wav2vec2-base-960h        # add and download a model that isn't in the list
+soloveyko models update                                 # bring downloaded models up to date
 soloveyko match ~/Music/album --json                    # preview audio/lyrics pairings and guesses
 soloveyko batch ~/Music/album --jsonl                   # batch-sync folders (streams NDJSON events)
 soloveyko sync song.mp3 --lyrics song.txt --transcript  # sync one file and print what the model heard
@@ -177,7 +178,7 @@ soloveyko open song.mp3 song.ttml                       # open synced files in t
 
 ### MCP server
 
-`soloveyko mcp` (or `soloveyko-cli mcp`) runs the server over stdio. It offers these tools: `system_info`, `list_models`, `add_model`, `download_model`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `write_lyrics`, `check_lyrics`, `label_singers`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio` and `convert_lyrics`. It also offers the resources `soloveyko://system`, `soloveyko://models` and `soloveyko://cache`, plus workflow prompts. Agents can pass `vocals` and `adlibs` files to `sync_song`, `realign_lines` and the pairs of `batch_sync`, and `vocals` to `transcribe_audio`. The server keeps models loaded between calls. It also keeps the last song's acoustic emissions, so follow-up `transcribe_audio` and `realign_lines` calls skip the neural network.
+`soloveyko mcp` (or `soloveyko-cli mcp`) runs the server over stdio. It offers these tools: `system_info`, `list_models`, `add_model`, `download_model`, `update_models`, `delete_model`, `match_batch`, `sync_song`, `batch_sync`, `write_lyrics`, `check_lyrics`, `label_singers`, `inspect_lyrics`, `realign_lines`, `edit_lyrics`, `transcribe_audio` and `convert_lyrics`. It also offers the resources `soloveyko://system`, `soloveyko://models` and `soloveyko://cache`, plus workflow prompts. Agents can pass `vocals` and `adlibs` files to `sync_song`, `realign_lines` and the pairs of `batch_sync`, and `vocals` to `transcribe_audio`. The server keeps models loaded between calls. It also keeps the last song's acoustic emissions, so follow-up `transcribe_audio` and `realign_lines` calls skip the neural network.
 
 In the desktop app, **Settings** adds the server to Claude Code, Claude Desktop and Codex. Turn on auto-enable to add it to every detected client and keep its path current at each start. The same works from the terminal:
 
@@ -221,6 +222,16 @@ The Models panel detects your GPU and VRAM, recommends a setup, and labels every
 | ReDimNet-M | 20 MB | none | 0.2 GB | Tells two singers apart. Always runs on the CPU |
 
 On dedicated GPUs, 2 GB is kept free for the desktop. A model that doesn't fit runs on the CPU, and the app shows a notice if a GPU run fails and falls back.
+
+### Updates to models
+
+Installed models update by themselves. Ten seconds after it starts, and once a day while it runs, the app looks for newer versions and downloads them in the background. The old version keeps working until the new one is complete and its checksums match, and it is never replaced while a song syncs. Only files that changed are downloaded. Songs you synced before keep their times.
+
+- **Solovey** follows [its page](https://huggingface.co/qqqnnnttt/Solovey), so improved versions arrive without a new version of the app.
+- **Models you added** from Hugging Face or ModelScope follow the page they came from. To stay at one version, add the model with a link to a commit (`https://huggingface.co/owner/name/tree/<commit>`).
+- **The other models** stay at the version tested with the app and change only when the app does.
+
+Untick **Update models automatically** in the Models panel to decide yourself: **Check for updates** then finds new versions, and each model's card has a button to get its own. `soloveyko models update` and the `update_models` MCP tool do the same without the app; `--check` only lists what is new. `SOLOVEYKO_NO_MODEL_UPDATES=1` keeps the app from looking by itself.
 
 ### Adding your own models
 

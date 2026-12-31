@@ -38,3 +38,4 @@ You can drive Soloveyko in two ways:
 - `SOLOVEYKO_MODELS`: Override the model download/cache directory.
 - `SOLOVEYKO_DEVICE`: Force `cpu` or `gpu` for testing or troubleshooting.
 - `SOLOVEYKO_NO_UPDATER=1`: Disable updater checks in the desktop app.
+- `SOLOVEYKO_NO_MODEL_UPDATES=1`: Keep the desktop app from updating installed models by itself.

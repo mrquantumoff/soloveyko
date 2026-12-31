@@ -30,7 +30,7 @@ use crate::karaoke::Karaoke;
 use crate::layout::{Layout, SHARE_RANGE, TimelineView, timeline_height, wave_range};
 use crate::links::{is_link, match_note};
 use crate::lyrics_list::LyricsList;
-use crate::models::{Entry, Models};
+use crate::models::{Entry, Models, Updated};
 use crate::models_panel::ModelsPanel;
 use crate::prefs;
 use crate::remote::{self, RemoteAudio};
@@ -92,6 +92,7 @@ impl Workspace {
         let this = cx.weak_entity();
         cx.subscribe_in(&session, window, |_, _, Notice(message), window, cx| show_notice(message, window, cx)).detach();
         cx.subscribe_in(&models, window, |_, _, Notice(message), window, cx| show_notice(message, window, cx)).detach();
+        cx.subscribe_in(&models, window, |_, _, Updated(message), window, cx| window.push_notification(Notification::success(message.clone()), cx)).detach();
         cx.observe_in(&session, window, |this, _, window, cx| this.show_title(window, cx)).detach();
         cx.observe_window_appearance(window, |_, window, cx| theme::apply(window.appearance(), cx)).detach();
 
