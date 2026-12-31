@@ -303,6 +303,17 @@ On another 65 songs by artists none of the training songs are by, 1.1 got 17.7% 
 
 Solovey also loses its place less: with no separation, 72 of the 5,797 JamendoLyrics words are more than 0.3 s off with 1.1 and 90 with 1.0, against 154 with Music Lyrics. 54 of those 72 are flagged for review, among 3.8% of all words.
 
+Solovey 1.1 also tells adlibs from the lead, with a second output for them. We laid adlibs from other songs by the same artist into 35 songs that weren't used in training, 24 in English and 11 in German, Russian, Turkish or Ukrainian, and compared their starts with where they were put:
+
+| Adlib words | | Without the output | With it |
+|---|---|---|---|
+| Between the lead's words | Within 0.3 s | 78% | 84% |
+| | Over 1 s off | 15% | 9% |
+| Over the lead's words | Within 0.3 s | 14% | 31% |
+| | Over 1 s off | 55% | 37% |
+
+Adlibs over the lead still go wrong often. If you have a track of only the adlibs, add it under **Stems…**.
+
 So Solovey 1.1 is the default. Solovey and Music Lyrics know Latin, Cyrillic, Greek, Arabic, Hebrew, Thai, Japanese and Korean, and only the most common Chinese characters. For other scripts, choose Omnilingual 1B, which knows the characters of 1,600+ languages.
 
 No CTC model bigger than Omnilingual 7B turned up on Hugging Face, and size didn't help here anyway: training on songs did.
