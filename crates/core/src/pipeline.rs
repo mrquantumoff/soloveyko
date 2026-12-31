@@ -23,6 +23,7 @@ use crate::singers::{self, Voice};
 use crate::sync::{self, LineText, LineTimes};
 use crate::system::SystemInfo;
 use crate::transcribe::{self, Clip, Language};
+use crate::update::Run;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -72,7 +73,7 @@ pub struct Request {
     pub stems: Stems,
 }
 
-/// A model as it was when it was added. One added again may have changed.
+/// A model as it was when it was put in its folder. One added again or updated may have changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Version {
     id: String,
@@ -206,6 +207,7 @@ impl Pipeline {
 
     /// The vocals `separator` finds in the song at `path`. The last song's are kept.
     pub fn vocals(&mut self, path: &Path, separator: &str, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<&Audio> {
+        let _run = Run::start();
         let key = (path.to_path_buf(), Version::from(separator));
         if self.vocals.as_ref().is_none_or(|(k, _)| *k != key) {
             let model = models::get(separator).context("unknown separator")?;
@@ -243,6 +245,7 @@ impl Pipeline {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(Stage, f32),
     ) -> Result<&Emissions> {
+        let _run = Run::start();
         ensure!(!req.aligners.is_empty(), "no aligner was chosen");
         let mut kept = std::mem::take(&mut self.ears);
         // Emissions are large, so ones this request has no use for go before new ones come.
@@ -291,6 +294,7 @@ impl Pipeline {
 
     /// What `transcriber` hears in the voice `req` asks for. Without a language it works that out itself.
     pub fn transcribe(&mut self, req: &Request, transcriber: &str, language: Option<Language>, cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<Vec<Clip>> {
+        let _run = Run::start();
         let heard = req.voice(transcriber);
         if let Some(known) = self.transcripts.iter().find(|t| t.heard == heard && t.language == language) {
             return Ok(known.clips.clone());
@@ -343,6 +347,7 @@ impl Pipeline {
 
     /// The voice heard at each of `times`, or None where there is hardly any. Uses no aligner.
     pub fn voices(&mut self, req: &Request, times: &[(f64, f64)], cancel: &AtomicBool, progress: &mut dyn FnMut(Stage, f32)) -> Result<Vec<Option<Voice>>> {
+        let _run = Run::start();
         let model = models::get(singers::MODEL).context("unknown voice model")?;
         ensure_installed(model)?;
         let source = req.source();

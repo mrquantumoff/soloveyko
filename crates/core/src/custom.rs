@@ -1,14 +1,15 @@
 //! Models the user added. Each is a folder in the models directory with a `model.json` that says where its
-//! files come from and how to run it.
+//! files come from and how to run it. Built-in models have one too, which tells the version they hold from the one
+//! this app came with.
 
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{CATALOG, Kind, Model, RemoteFile, models_dir};
+use crate::models::{self, CATALOG, Kind, Model, RemoteFile, models_dir};
 
 pub const MANIFEST: &str = "model.json";
 
@@ -39,31 +40,80 @@ pub struct File {
     pub sha256: Option<String>,
 }
 
+impl File {
+    pub(crate) fn same(&self, other: &File) -> bool {
+        let sums = self.sha256.as_ref().zip(other.sha256.as_ref());
+        self.name == other.name && self.size == other.size && sums.is_none_or(|(a, b)| a == b)
+    }
+}
+
 /// File names from a manifest or a server end up as paths, so they must stay inside the model's folder.
 pub fn safe_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':', '\0'])
 }
 
+impl From<&Model> for Manifest {
+    fn from(m: &Model) -> Self {
+        Manifest {
+            id: m.id.into(),
+            name: m.name.into(),
+            description: m.description.into(),
+            source: m.source.unwrap_or_default().into(),
+            kind: m.kind,
+            files: m.files.iter().map(|f| File { name: f.name.into(), url: f.url.into(), size: f.size, sha256: f.sha256.map(Into::into) }).collect(),
+            entry: m.entry.into(),
+            license: m.license.into(),
+            languages: m.languages.into(),
+            vram_mb: m.vram_mb,
+            ram_mb: m.ram_mb,
+            cpu_secs_per_min: m.cpu_secs_per_min,
+        }
+    }
+}
+
 impl Manifest {
-    fn read(dir: &Path) -> Result<Self> {
+    pub(crate) fn read(dir: &Path) -> Result<Self> {
         let manifest: Manifest = serde_json::from_slice(&fs::read(dir.join(MANIFEST))?)?;
         ensure!(dir.file_name().is_some_and(|n| n == manifest.id.as_str()), "the folder isn't named after the model");
         ensure!(manifest.files.iter().all(|f| safe_name(&f.name)) && safe_name(&manifest.entry), "a file name leaves the model's folder");
-        ensure!(CATALOG.iter().all(|m| m.id != manifest.id), "'{}' is a built-in model", manifest.id);
         Ok(manifest)
     }
 
     /// Lists the model from now on. Its files are not downloaded yet, except ones it had before that didn't change.
     pub fn save(&self) -> Result<&'static Model> {
         let dir = models_dir().join(&self.id);
-        fs::create_dir_all(&dir)?;
-        if let Ok(old) = Manifest::read(&dir) {
-            old.clear(&dir, &self.files)?;
-        }
-        let tmp = dir.join(format!("{MANIFEST}.tmp"));
-        fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        fs::rename(&tmp, dir.join(MANIFEST))?;
+        self.save_in(&dir)?;
         Ok(intern(Manifest::read(&dir)?))
+    }
+
+    /// Makes `dir` the place for this version, keeping only files of another one that are the same in both.
+    pub(crate) fn save_in(&self, dir: &Path) -> Result<()> {
+        fs::create_dir_all(dir)?;
+        match Manifest::read(dir) {
+            Ok(old) => old.clear(dir, &self.files)?,
+            Err(_) => self.clear_strangers(dir)?,
+        }
+        let tmp = dir.join(format!("{MANIFEST}.{}.tmp", std::process::id()));
+        fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        Ok(fs::rename(&tmp, dir.join(MANIFEST))?)
+    }
+
+    /// Deletes files that nothing says the version of, unless their checksums are this version's.
+    fn clear_strangers(&self, dir: &Path) -> Result<()> {
+        for file in &self.files {
+            let path = dir.join(&file.name);
+            if let (Some(sha256), true) = (&file.sha256, path.exists())
+                && *sha256 != models::checksum(&path)?
+            {
+                fs::remove_file(&path)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether both are the same version, as far as sizes and known checksums tell.
+    pub(crate) fn same_files(&self, other: &Manifest) -> bool {
+        self.files.len() == other.files.len() && self.files.iter().all(|f| other.files.iter().any(|g| f.same(g)))
     }
 
     /// Deletes what was downloaded for this version of the model and isn't the same in `new`.
@@ -103,7 +153,7 @@ impl Manifest {
             license: text(&self.license),
             languages: text(&self.languages),
             entry: text(&self.entry),
-            source: Some(text(&self.source)),
+            source: CATALOG.iter().all(|m| m.id != self.id).then(|| text(&self.source)),
         }))
     }
 }
@@ -118,7 +168,7 @@ pub fn available(id: &str, source: &str) -> bool {
 /// can hold any model as `&'static Model`; a person adds a handful at most.
 static SEEN: Mutex<Vec<(Manifest, &'static Model)>> = Mutex::new(Vec::new());
 
-fn intern(manifest: Manifest) -> &'static Model {
+pub(crate) fn intern(manifest: Manifest) -> &'static Model {
     let mut seen = SEEN.lock().unwrap();
     if let Some((_, model)) = seen.iter().find(|(m, _)| *m == manifest) {
         return model;
@@ -126,6 +176,30 @@ fn intern(manifest: Manifest) -> &'static Model {
     let model = manifest.leak();
     seen.push((manifest, model));
     model
+}
+
+/// The version of a built-in model that its folder holds, which may be older or newer than the one this app came with.
+pub(crate) fn held(model: &'static Model) -> &'static Model {
+    let Ok(manifest) = Manifest::read(&model.dir()) else { return model };
+    if manifest.same_files(&model.into()) {
+        return model;
+    }
+    let held = intern(manifest);
+    if held.lacks_files() { model } else { held }
+}
+
+/// What is in the folder of an installed model. One from before folders said so is told by its checksums.
+pub(crate) fn identify(model: &'static Model) -> Result<Manifest> {
+    let dir = model.dir();
+    if let Ok(manifest) = Manifest::read(&dir) {
+        return Ok(manifest);
+    }
+    let mut manifest = Manifest::from(model);
+    for file in &mut manifest.files {
+        file.sha256 = Some(models::checksum(&dir.join(&file.name)).with_context(|| format!("reading {}", file.name))?);
+    }
+    manifest.save_in(&dir)?;
+    Ok(manifest)
 }
 
 /// The models added so far, by name. Read from disk each time, since another window or an agent may add some.

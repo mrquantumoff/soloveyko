@@ -31,5 +31,6 @@ pub mod suggest;
 pub mod sync;
 pub mod system;
 pub mod transcribe;
+pub mod update;
 pub mod vocab;
 pub mod words;

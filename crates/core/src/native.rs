@@ -41,6 +41,9 @@ pub struct Config {
     /// model adds it.
     #[serde(default)]
     ctc_frames_late: usize,
+    /// Which version of the model this is, in its maker's words. Not part of Transformers either.
+    #[serde(default)]
+    model_version: Option<String>,
     hidden_size: usize,
     num_hidden_layers: usize,
     num_attention_heads: usize,
@@ -94,6 +97,11 @@ impl Config {
     pub fn late(&self) -> Result<usize> {
         ensure!(self.ctc_frames_late <= 25, "the model can't be {} frames late", self.ctc_frames_late);
         Ok(self.ctc_frames_late)
+    }
+
+    /// Its version, if it is short enough to go in a name.
+    pub fn version(&self) -> Option<&str> {
+        self.model_version.as_deref().map(str::trim).filter(|v| (1..=20).contains(&v.chars().count()) && !v.contains(char::is_control))
     }
 
     /// The network this describes, or why we can't run it.

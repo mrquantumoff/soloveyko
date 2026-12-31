@@ -347,14 +347,24 @@ pub static CATALOG: &[Model] = &[
 
 /// The built-in models, then the ones the user added.
 pub fn all() -> Vec<&'static Model> {
-    CATALOG.iter().chain(crate::custom::models()).collect()
+    CATALOG.iter().map(crate::custom::held).chain(crate::custom::models()).collect()
 }
 
 pub fn get(id: &str) -> Option<&'static Model> {
-    CATALOG.iter().find(|m| m.id == id).or_else(|| crate::custom::models().into_iter().find(|m| m.id == id))
+    CATALOG.iter().find(|m| m.id == id).map(crate::custom::held).or_else(|| crate::custom::models().into_iter().find(|m| m.id == id))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests that install models do it in a folder of their own.
+    pub(crate) static TEST_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 pub fn models_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_DIR.with_borrow(Clone::clone) {
+        return dir;
+    }
     std::env::var_os("SOLOVEYKO_MODELS")
         .map(PathBuf::from)
         .unwrap_or_else(|| dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("soloveyko").join("models"))
@@ -389,9 +399,8 @@ impl Model {
         self.files.iter().find(|f| matches!(self.kind, Kind::Transcriber(_)) && f.name != self.entry).map(|f| self.dir().join(f.name))
     }
 
-    /// When the user added it, since another version can take its place under the same id.
+    /// When the version in its folder was put there, since another one can take its place under the same id.
     pub fn added(&self) -> Option<SystemTime> {
-        self.source?;
         fs::metadata(self.dir().join(crate::custom::MANIFEST)).ok()?.modified().ok()
     }
 
@@ -407,7 +416,7 @@ impl Model {
 
     /// Why this model can't run yet.
     pub fn missing(&self) -> Option<String> {
-        if self.missing_files().next().is_some() {
+        if self.lacks_files() {
             Some(format!("{} is not downloaded yet", self.name))
         } else if self.role == Role::Transcriber && !llama::installed() {
             Some(format!("llama.cpp, the program that runs {}, is not downloaded yet", self.name))
@@ -416,8 +425,15 @@ impl Model {
         }
     }
 
+    pub(crate) fn lacks_files(&self) -> bool {
+        self.missing_files().next().is_some()
+    }
+
     fn missing_files(&self) -> impl Iterator<Item = &'static RemoteFile> {
-        let dir = self.dir();
+        self.missing_from(self.dir())
+    }
+
+    pub(crate) fn missing_from(&self, dir: PathBuf) -> impl Iterator<Item = &'static RemoteFile> {
         self.files.iter().filter(move |f| !fs::metadata(dir.join(f.name)).is_ok_and(|m| m.len() == f.size))
     }
 
@@ -432,21 +448,36 @@ impl Model {
 
     /// Fetches what is missing. `progress` gets the bytes done and [`Model::missing_bytes`] as it was at the start.
     pub fn download(&self, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
+        if self.source.is_none() && self.lacks_files() {
+            crate::custom::Manifest::from(self).save_in(&self.dir())?;
+        }
         let files: Vec<_> = self.missing_files().collect();
-        let mut done = self.missing_program();
+        let done = self.missing_program();
         let total = done + files.iter().map(|f| f.size).sum::<u64>();
         if self.role == Role::Transcriber {
             // First, since it tells right away when this computer can't run the model.
             llama::install(cancel, &mut |n| progress(n, total))?;
         }
+        // Another window may have removed it. Downloading on would leave files no list shows.
+        let listed = || self.source.is_none() || self.added().is_some();
+        self.fetch(&files, &self.dir(), &listed, cancel, &mut |n| progress(done + n, total))?;
+        if self.role == Role::Transcriber {
+            // Deleting another transcriber before this one's files began to arrive takes llama.cpp along.
+            llama::install(cancel, &mut |_| {})?;
+        }
+        progress(total, total);
+        Ok(())
+    }
+
+    /// Downloads `files` to `dir` as long as the model is `wanted`.
+    pub(crate) fn fetch(&self, files: &[&RemoteFile], dir: &Path, wanted: &dyn Fn() -> bool, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<()> {
+        let mut done = 0;
         for f in files {
-            let path = self.dir().join(f.name);
             // Stalls and dropped connections are common on multi-GB files; each retry resumes from the .part file.
             let mut attempt = 0;
             loop {
-                // Another window may have removed it. Downloading on would leave files no list shows.
-                ensure!(self.source.is_none() || self.added().is_some(), "{} was removed from the list", self.name);
-                match fetch(f, &path, cancel, &mut |n| progress(done + n, total)) {
+                ensure!(wanted(), "{} was removed from the list", self.name);
+                match fetch(f, &dir.join(f.name), cancel, &mut |n| progress(done + n)) {
                     Ok(()) => break,
                     Err(e) if attempt < 8 && !f.url.starts_with(crate::hub::DISK) && !cancel.load(Ordering::Relaxed) && !e.to_string().contains("checksum") => {
                         attempt += 1;
@@ -457,15 +488,11 @@ impl Model {
             }
             done += f.size;
         }
-        if self.role == Role::Transcriber {
-            // Deleting another transcriber before this one's files began to arrive takes llama.cpp along.
-            llama::install(cancel, &mut |_| {})?;
-        }
-        progress(total, total);
         Ok(())
     }
 
     pub fn delete(&self) -> Result<()> {
+        crate::update::drop_waiting(self.id)?;
         if self.dir().exists() {
             fs::remove_dir_all(self.dir())?;
         }
@@ -539,24 +566,28 @@ pub(crate) fn fetch(file: &RemoteFile, dest: &Path, cancel: &AtomicBool, progres
     }
     let log = with_suffix(dest, ".part.chunks");
     fetch_chunks(file, &part, &log, cancel, progress)?;
-    let mut hasher = Sha256::new();
-    let mut f = File::open(&part)?;
-    let mut buf = vec![0u8; 4 << 20];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
     fs::remove_file(&log).ok();
-    let got = crate::hub::hex(&hasher.finalize());
+    let got = checksum(&part)?;
     if let Some(expected) = file.sha256.filter(|e| *e != got) {
         fs::remove_file(&part).ok();
         bail!("checksum mismatch for {}: got {got}, expected {expected}", file.url);
     }
     fs::rename(&part, dest)?;
     Ok(())
+}
+
+/// The SHA-256 of a file, in hex.
+pub(crate) fn checksum(path: &Path) -> Result<String> {
+    let mut hasher = Sha256::new();
+    let mut f = File::open(path)?;
+    let mut buf = vec![0u8; 4 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            return Ok(crate::hub::hex(&hasher.finalize()));
+        }
+        hasher.update(&buf[..n]);
+    }
 }
 
 fn copy(from: &Path, to: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<()> {

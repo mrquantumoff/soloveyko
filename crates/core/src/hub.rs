@@ -48,24 +48,19 @@ pub fn inspect(source: &str) -> Result<Manifest> {
         let base = id;
         id = (2..).map(|n| format!("{base}-{n}")).find(|id| free(id)).unwrap();
     }
-    let needs = Needs::guess(found.kind, found.weights);
-    Ok(Manifest {
-        id,
-        name: repo.title.clone(),
-        description: format!("Added from {}. {}", repo.page.trim_start_matches("https://"), found.what),
-        source: repo.page.clone(),
-        kind: found.kind,
-        files: found.files,
-        entry: found.entry,
-        license: repo.license.clone(),
-        languages: match found.kind {
-            Kind::Aligner(_) | Kind::Transcriber(_) => repo.languages.clone(),
-            Kind::Separator(_) | Kind::Voice => "any".into(),
-        },
-        vram_mb: needs.vram_mb,
-        ram_mb: needs.ram_mb,
-        cpu_secs_per_min: needs.cpu_secs_per_min,
-    })
+    Ok(repo.manifest(id, found))
+}
+
+/// What the page the model `id` was added from has now. None for a file from a plain web address or from this
+/// computer, which can't tell its version.
+pub(crate) fn newest(id: &str, page: &str) -> Result<Option<Manifest>> {
+    let place = Place::parse(page)?;
+    if !matches!(place, Place::HuggingFace { .. } | Place::ModelScope { .. }) {
+        return Ok(None);
+    }
+    let repo = place.open()?;
+    let found = repo.examine()?;
+    Ok(Some(repo.manifest(id.into(), found)))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -306,6 +301,8 @@ fn disk(path: &Path) -> Result<Repo> {
 
 struct Found {
     kind: Kind,
+    /// What its maker calls this version.
+    version: Option<String>,
     files: Vec<File>,
     entry: String,
     what: &'static str,
@@ -314,6 +311,27 @@ struct Found {
 }
 
 impl Repo {
+    fn manifest(&self, id: String, found: Found) -> Manifest {
+        let needs = Needs::guess(found.kind, found.weights);
+        Manifest {
+            id,
+            name: found.version.map_or(self.title.clone(), |v| format!("{} {v}", self.title)),
+            description: format!("Added from {}. {}", self.page.trim_start_matches("https://"), found.what),
+            source: self.page.clone(),
+            kind: found.kind,
+            files: found.files,
+            entry: found.entry,
+            license: self.license.clone(),
+            languages: match found.kind {
+                Kind::Aligner(_) | Kind::Transcriber(_) => self.languages.clone(),
+                Kind::Separator(_) | Kind::Voice => "any".into(),
+            },
+            vram_mb: needs.vram_mb,
+            ram_mb: needs.ram_mb,
+            cpu_secs_per_min: needs.cpu_secs_per_min,
+        }
+    }
+
     fn examine(&self) -> Result<Found> {
         let wanted_file = self.wanted.as_ref().and_then(|w| self.files.iter().find(|f| f.path == *w));
         if let Some(file) = wanted_file {
@@ -425,7 +443,8 @@ impl Repo {
         let mut files: Vec<File> = weights.iter().map(|w| w.file()).collect::<Result<_>>()?;
         files.extend([config_file, vocab_file]);
         let kind = Kind::Aligner(Ctc { input, blank, holds: false, late: config.late()?, knows_music: false });
-        Ok(Found { kind, files, entry, what: "A speech recognition model that writes single characters.", weights: floats })
+        let version = config.version().map(str::to_string);
+        Ok(Found { kind, version, files, entry, what: "A speech recognition model that writes single characters.", weights: floats })
     }
 
     /// A model for llama.cpp that hears: one file that writes, and another ("mmproj") that listens.
@@ -462,7 +481,7 @@ impl Repo {
         let files = vec![writer.file()?, ear.file()?];
         ensure!(files[0].name != files[1].name, "both of the model's files have the same name");
         let weights = files.iter().map(|f| f.size).sum();
-        Ok(Found { kind: Kind::Transcriber(dialect), entry: files[0].name.clone(), files, what: "Writes down what is sung.", weights })
+        Ok(Found { kind: Kind::Transcriber(dialect), version: None, entry: files[0].name.clone(), files, what: "Writes down what is sung.", weights })
     }
 
     fn onnx(&self, model: &Listed) -> Result<Found> {
@@ -495,7 +514,7 @@ impl Repo {
             3 if !spectrum && header.inputs[0].dims[2] == Some(fbank::MELS * fbank::STRIDE) => (self.onnx_aligner(dir, &header, &mut files)?, "A speech recognition model that writes single characters."),
             _ => (Kind::Separator(self.onnx_separator(model, dir, &header)?), "Separates the vocals from the song."),
         };
-        Ok(Found { kind, files, entry, what, weights })
+        Ok(Found { kind, version: None, files, entry, what, weights })
     }
 
     fn onnx_aligner(&self, dir: &str, header: &Header, files: &mut Vec<File>) -> Result<Kind> {
