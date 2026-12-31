@@ -48,6 +48,8 @@ struct Store {
     /// Bumped on every change, so only the last of a run of changes is written.
     changes: usize,
     saved: usize,
+    /// Whether models update by themselves was decided in this window and not written yet.
+    decided: bool,
 }
 
 impl Global for Store {}
@@ -56,15 +58,18 @@ fn path() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join(crate::IDENTIFIER).join("settings.json"))
 }
 
-pub fn init(cx: &mut App) {
-    let stored = path().and_then(|p| std::fs::read(p).ok()).and_then(|json| match serde_json::from_slice(&json) {
+fn stored() -> Option<Prefs> {
+    path().and_then(|p| std::fs::read(p).ok()).and_then(|json| match serde_json::from_slice(&json) {
         Ok(prefs) => Some(prefs),
         Err(e) => {
             eprintln!("ignoring the settings file: {e}");
             None
         }
-    });
-    cx.set_global(Store { prefs: stored.unwrap_or_default(), changes: 0, saved: 0 });
+    })
+}
+
+pub fn init(cx: &mut App) {
+    cx.set_global(Store { prefs: stored().unwrap_or_default(), changes: 0, saved: 0, decided: false });
     cx.on_app_quit(|cx| {
         write(cx);
         async {}
@@ -94,12 +99,30 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Prefs)) {
     .detach();
 }
 
-fn write(cx: &mut App) {
+/// Whether models update by themselves. Another window may have decided it since this one started, and updates are too
+/// big to come against somebody's will.
+pub fn update_models(cx: &mut App) -> bool {
     let store = cx.global_mut::<Store>();
-    if store.saved == store.changes {
+    if !store.decided
+        && let Some(stored) = stored()
+    {
+        store.prefs.update_models = stored.update_models;
+    }
+    store.prefs.update_models
+}
+
+pub fn set_update_models(on: bool, cx: &mut App) {
+    cx.global_mut::<Store>().decided = true;
+    update(cx, |prefs| prefs.update_models = on);
+}
+
+fn write(cx: &mut App) {
+    if cx.global::<Store>().saved == cx.global::<Store>().changes {
         return;
     }
-    store.saved = store.changes;
+    update_models(cx);
+    let store = cx.global_mut::<Store>();
+    (store.saved, store.decided) = (store.changes, false);
     let json = serde_json::to_string_pretty(&store.prefs).expect("settings always serialize");
     let Some(path) = path() else { return };
     let result = path.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(anyhow::Error::from);

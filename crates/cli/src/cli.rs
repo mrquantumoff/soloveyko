@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -801,13 +801,13 @@ fn cmd_models(args: ModelsArgs) -> Result<()> {
             }
         }
         ModelsAction::Update { ids, check, json, jsonl } => {
-            update::finish();
-            let (found, failed) = find_updates(&ids)?;
+            let (found, mut failed) = find_updates(&ids, &AtomicBool::new(false))?;
             for (id, e) in &failed {
                 eprintln!("can't check {id}: {e:#}");
             }
             if !check {
-                fetch_models(&found, json, jsonl, update::install)?;
+                update::finish();
+                failed.extend(fetch_models(&found, json, jsonl, update::install)?);
             } else if json {
                 println!("{}", serde_json::to_string_pretty(&found.iter().map(|m| update_state(m)).collect::<Vec<_>>())?);
             } else {
@@ -822,7 +822,7 @@ fn cmd_models(args: ModelsArgs) -> Result<()> {
             if found.is_empty() && failed.is_empty() && !json && !jsonl {
                 println!("every model is up to date");
             }
-            ensure!(failed.is_empty(), "{} of the models couldn't be checked", failed.len());
+            ensure!(failed.is_empty(), "{} couldn't be {}", failed.iter().map(|(id, _)| *id).collect::<Vec<_>>().join(", "), if check { "checked" } else { "updated" });
         }
         ModelsAction::Delete { ids, json } => {
             let mut deleted = Vec::new();
@@ -842,8 +842,11 @@ fn cmd_models(args: ModelsArgs) -> Result<()> {
     Ok(())
 }
 
+/// Models that something didn't work for, by id.
+pub type Failed = Vec<(&'static str, anyhow::Error)>;
+
 /// The new versions of the models named, or of every downloaded one, and those that couldn't be checked.
-pub fn find_updates(ids: &[String]) -> Result<(Vec<&'static Model>, Vec<(&'static str, anyhow::Error)>)> {
+pub fn find_updates(ids: &[String], cancel: &AtomicBool) -> Result<(Vec<&'static Model>, Failed)> {
     let named = |id: &String| {
         let m = models::get(id).with_context(|| format!("unknown model '{id}'"))?;
         ensure!(m.installed(), "{} is not downloaded yet", m.name);
@@ -852,6 +855,7 @@ pub fn find_updates(ids: &[String]) -> Result<(Vec<&'static Model>, Vec<(&'stati
     let asked: Vec<_> = if ids.is_empty() { models::all().into_iter().filter(|m| m.installed()).collect() } else { ids.iter().map(named).collect::<Result<_>>()? };
     let (mut found, mut failed) = (Vec::new(), Vec::new());
     for m in asked {
+        ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
         match update::find(m) {
             Ok(new) => found.extend(new),
             Err(e) => failed.push((m.id, e)),
@@ -869,17 +873,20 @@ fn model_state(m: &Model) -> serde_json::Value {
 }
 
 fn download_models(found: &[&'static Model], json: bool, jsonl: bool) -> Result<()> {
-    fetch_models(found, json, jsonl, |m, cancel, progress| m.download(cancel, progress))
+    let failed = fetch_models(found, json, jsonl, |m, cancel, progress| update::latest(m).download(cancel, progress))?;
+    ensure!(failed.is_empty(), "{} couldn't be downloaded", failed.iter().map(|(id, _)| *id).collect::<Vec<_>>().join(", "));
+    Ok(())
 }
 
-/// Shows how `fetch` gets on with each model.
-fn fetch_models(found: &[&'static Model], json: bool, jsonl: bool, fetch: impl Fn(&'static Model, &AtomicBool, &mut dyn FnMut(u64, u64)) -> Result<()>) -> Result<()> {
+/// Shows how `fetch` gets on with each model. One that fails doesn't keep the others from coming.
+fn fetch_models(found: &[&'static Model], json: bool, jsonl: bool, fetch: impl Fn(&'static Model, &AtomicBool, &mut dyn FnMut(u64, u64)) -> Result<()>) -> Result<Failed> {
     let cancel = AtomicBool::new(false);
+    let mut failed = Vec::new();
     let mut results = Vec::new();
     for m in found {
         let mut last_emit = Instant::now();
         let mut last_pct = 101u64;
-        fetch(m, &cancel, &mut |done, total| {
+        let result = fetch(m, &cancel, &mut |done, total| {
             let pct = done * 100 / total.max(1);
             if jsonl {
                 if last_emit.elapsed().as_millis() >= 250 || done == total {
@@ -896,7 +903,12 @@ fn fetch_models(found: &[&'static Model], json: bool, jsonl: bool, fetch: impl F
                 last_pct = pct;
                 eprint!("\r{}: {pct}%", m.id);
             }
-        })?;
+        });
+        if let Err(e) = result {
+            eprintln!("\r{}: {e:#}", m.id);
+            failed.push((m.id, e));
+            continue;
+        }
         if !json && !jsonl {
             eprintln!("\r{}: done      ", m.id);
         }
@@ -908,7 +920,7 @@ fn fetch_models(found: &[&'static Model], json: bool, jsonl: bool, fetch: impl F
     if json {
         println!("{}", serde_json::to_string_pretty(&results)?);
     }
-    Ok(())
+    Ok(failed)
 }
 
 fn cmd_match(paths: &[PathBuf], max_depth: usize, json: bool) -> Result<()> {

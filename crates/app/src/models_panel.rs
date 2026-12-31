@@ -129,7 +129,7 @@ impl ModelsPanel {
         let id = |what: &str| SharedString::from(format!("{what}-{}", m.id));
         let models = self.models.clone();
         let (cancelling, deleting) = (models.clone(), models.clone());
-        let update = self.models.read(cx).updates.get(m.id).copied().filter(|_| entry.installed);
+        let update = self.models.read(cx).updates.get(m.id).map(|u| u.to);
         let main = if let Some(download) = download {
             let label = format!("Cancel {} {}", if download.updates { "updating" } else { "downloading" }, m.name);
             Some(Button::new(id("cancel")).outline().label("Cancel").accessibility_label(label).on_click(move |_, _, cx| {
@@ -318,7 +318,7 @@ impl Render for ModelsPanel {
                         .icon(IconName::RefreshCw)
                         .label("Check for updates")
                         .loading(checking)
-                        .disabled(checking)
+                        .disabled(checking || system.is_none())
                         .on_click(cx.listener(|this, _, _, cx| this.models.update(cx, |models, cx| models.look_for_updates(true, cx)))),
                 )
                 .child(

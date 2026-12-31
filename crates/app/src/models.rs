@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use gpui_kit::{App, Context, EventEmitter, Task};
-use soloveyko_core::models::{Kind, Model, Role};
+use soloveyko_core::models::{self, Kind, Model, Role};
 use soloveyko_core::system::{self, Fit, SystemInfo};
 use soloveyko_core::transcribe::Language;
 use soloveyko_core::{hub, llama, update};
@@ -41,6 +41,12 @@ const NO_UPDATES_ENV: &str = "SOLOVEYKO_NO_MODEL_UPDATES";
 const UPDATE_DELAY: Duration = Duration::from_secs(10);
 const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// A newer version of an installed model.
+pub struct Update {
+    from: &'static Model,
+    pub to: &'static Model,
+}
+
 /// Said once a model was updated.
 pub struct Updated(pub String);
 
@@ -58,7 +64,7 @@ pub struct Models {
     pub entries: Vec<Entry>,
     pub downloads: HashMap<&'static str, Download>,
     /// Newer versions of installed models, by id.
-    pub updates: HashMap<&'static str, &'static Model>,
+    pub updates: HashMap<&'static str, Update>,
     /// Looking for updates right now.
     pub checking: bool,
 }
@@ -140,7 +146,7 @@ impl Models {
                 cx.background_executor().timer(wait).await;
                 wait = UPDATE_INTERVAL;
                 this.update(cx, |this, cx| {
-                    if prefs::get(cx).update_models {
+                    if prefs::update_models(cx) {
                         this.look_for_updates(false, cx);
                     }
                 })?;
@@ -157,34 +163,40 @@ impl Models {
         }
         self.checking = true;
         cx.notify();
-        let installed: Vec<_> = self.entries.iter().filter(|e| e.installed).map(|e| e.model).collect();
-        let job = blocking(move || Ok(installed.into_iter().map(|m| (m, update::find(m))).collect::<Vec<_>>()));
+        let job = blocking(|| {
+            let installed = models::all().into_iter().filter(|m| m.installed());
+            Ok(installed.map(|m| (m.id, m.name, update::find(m))).collect::<Vec<_>>())
+        });
         cx.spawn(async move |this, cx| {
             let found = job.await?;
             this.update(cx, |this, cx| {
                 this.checking = false;
-                let mut failed = Vec::new();
                 this.updates.clear();
-                for (model, newest) in found {
+                // Some may have been deleted or updated meanwhile.
+                this.refresh(cx);
+                let mut failed = Vec::new();
+                for (id, name, newest) in found {
                     match newest {
-                        Ok(newest) => this.updates.extend(newest.map(|new| (model.id, new))),
-                        Err(e) => failed.push(format!("{}: {e:#}", model.name)),
+                        Ok(newest) => {
+                            let held = this.entries.iter().find(|e| e.model.id == id && e.installed).map(|e| e.model);
+                            this.updates.extend(held.zip(newest).map(|(from, to)| (id, Update { from, to })));
+                        }
+                        Err(e) => failed.push(format!("{name}: {e:#}")),
                     }
                 }
+                let automatic = prefs::update_models(cx);
                 if !failed.is_empty() {
                     let message = format!("Couldn't look for updates. {}", failed.join(". "));
                     if asked { cx.emit(Notice(message)) } else { eprintln!("{message}") }
                 } else if asked && this.updates.is_empty() {
                     cx.emit(Updated("Every model is up to date.".into()));
                 }
-                let automatic = prefs::get(cx).update_models;
-                if asked && !automatic && !this.updates.is_empty() {
-                    let mut names: Vec<_> = this.entries.iter().filter(|e| this.updates.contains_key(e.model.id)).map(|e| e.model.name).collect();
+                if automatic {
+                    this.updates.values().map(|u| u.to).collect::<Vec<_>>().into_iter().for_each(|new| this.update_to(new, cx));
+                } else if asked && !this.updates.is_empty() {
+                    let mut names: Vec<_> = this.updates.values().map(|u| u.from.name).collect();
                     names.sort();
                     cx.emit(Updated(format!("There is a newer version of {}. Its card has a button to get it.", names.join(", "))));
-                }
-                if automatic {
-                    this.updates.values().copied().collect::<Vec<_>>().into_iter().for_each(|new| this.update_to(new, cx));
                 }
                 cx.notify();
             })
@@ -194,7 +206,7 @@ impl Models {
 
     /// Turns on or off that new versions come by themselves. Turning it on looks for some right away.
     pub fn update_automatically(&mut self, on: bool, cx: &mut Context<Self>) {
-        prefs::update(cx, |prefs| prefs.update_models = on);
+        prefs::set_update_models(on, cx);
         if on {
             self.look_for_updates(false, cx);
         }
@@ -306,6 +318,8 @@ impl Models {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(system) = self.system {
             self.entries = entries(system);
+            let entries = &self.entries;
+            self.updates.retain(|_, update| entries.iter().any(|e| e.installed && std::ptr::eq(e.model, update.from)));
         }
         cx.notify();
     }
@@ -347,7 +361,7 @@ impl Models {
                 let mut report = |downloaded, total| {
                     sender.unbounded_send((downloaded, total)).ok();
                 };
-                if updates { update::install(model, cancel.flag(), &mut report) } else { model.download(cancel.flag(), &mut report) }
+                if updates { update::install(model, cancel.flag(), &mut report) } else { update::latest(model).download(cancel.flag(), &mut report) }
             }
         });
         cx.spawn(async move |this, cx| {
@@ -405,8 +419,6 @@ impl Models {
 
 #[cfg(test)]
 mod tests {
-    use soloveyko_core::models;
-
     use super::*;
 
     fn entry(id: &str, fit: Fit, installed: bool) -> Entry {

@@ -115,6 +115,17 @@ const MEL_ROFORMER: Spectral = {
 
 const OMNI_TOKENIZER_SHA: &str = "8aa11a1092142ef472537476ef6e76541123e2f0d789b79f3ebd119008240b1e";
 
+const SOLOVEY_1: &[RemoteFile] = &[
+    RemoteFile { name: "model.safetensors", url: hf!("qqqnnnttt/Solovey", "c26d3990a4f981bb326e7ad178807dce3ce5c70b", "model.safetensors"), size: 2_325_850_852, sha256: Some("01765f0f32f5f391c1eb4876eb4a203d7cf33ce8e479b1fbfc3ca3d5b29e9402") },
+    RemoteFile { name: "config.json", url: hf!("qqqnnnttt/Solovey", "c26d3990a4f981bb326e7ad178807dce3ce5c70b", "config.json"), size: 1_887, sha256: Some("8800c05503f4ef78e37db8726036e598845fa35dbc2be7ba921326122d8cc5f4") },
+    RemoteFile { name: "vocab.json", url: hf!("qqqnnnttt/Solovey", "c26d3990a4f981bb326e7ad178807dce3ce5c70b", "vocab.json"), size: 12_488, sha256: Some("2d9fa2ffb8a0b24ddc33cd30b6a7217dcda08a0a55115d50df9cd9ee23aae6ff") },
+];
+
+/// Versions of built-in models from before folders said which one they hold (up to 0.11): the model's id, their
+/// name and files. When the catalog moves on from one of those, it goes here, so that people who have it can keep
+/// using it until the new one is there.
+pub(crate) static BEFORE: &[(&str, &str, &[RemoteFile])] = &[("solovey", "Solovey", SOLOVEY_1)];
+
 pub static CATALOG: &[Model] = &[
     Model {
         id: "omni-300m",
@@ -216,11 +227,7 @@ pub static CATALOG: &[Model] = &[
         role: Role::Aligner,
         kind: Kind::Aligner(Ctc { input: Input::Fbank, blank: 0, holds: false, late: 1, knows_music: true }),
         description: "Music Lyrics fine-tuned on rap. Hears lyrics best of all in our tests and works on the full mix, without vocal separation. Knows the same characters as Music Lyrics.",
-        files: &[
-            RemoteFile { name: "model.safetensors", url: hf!("qqqnnnttt/Solovey", "c26d3990a4f981bb326e7ad178807dce3ce5c70b", "model.safetensors"), size: 2_325_850_852, sha256: Some("01765f0f32f5f391c1eb4876eb4a203d7cf33ce8e479b1fbfc3ca3d5b29e9402") },
-            RemoteFile { name: "config.json", url: hf!("qqqnnnttt/Solovey", "c26d3990a4f981bb326e7ad178807dce3ce5c70b", "config.json"), size: 1_887, sha256: Some("8800c05503f4ef78e37db8726036e598845fa35dbc2be7ba921326122d8cc5f4") },
-            RemoteFile { name: "vocab.json", url: hf!("qqqnnnttt/Solovey", "c26d3990a4f981bb326e7ad178807dce3ce5c70b", "vocab.json"), size: 12_488, sha256: Some("2d9fa2ffb8a0b24ddc33cd30b6a7217dcda08a0a55115d50df9cd9ee23aae6ff") },
-        ],
+        files: SOLOVEY_1,
         vram_mb: 3_500,
         ram_mb: 4_000,
         cpu_secs_per_min: 20,
@@ -479,7 +486,7 @@ impl Model {
                 ensure!(wanted(), "{} was removed from the list", self.name);
                 match fetch(f, &dir.join(f.name), cancel, &mut |n| progress(done + n)) {
                     Ok(()) => break,
-                    Err(e) if attempt < 8 && !f.url.starts_with(crate::hub::DISK) && !cancel.load(Ordering::Relaxed) && !e.to_string().contains("checksum") => {
+                    Err(e) if attempt < 8 && !f.url.starts_with(crate::hub::DISK) && !cancel.load(Ordering::Relaxed) && !disk_full(&e) && !e.to_string().contains("checksum") => {
                         attempt += 1;
                         std::thread::sleep(Duration::from_secs(2 * attempt));
                     }
@@ -576,6 +583,10 @@ pub(crate) fn fetch(file: &RemoteFile, dest: &Path, cancel: &AtomicBool, progres
     Ok(())
 }
 
+pub(crate) fn disk_full(e: &anyhow::Error) -> bool {
+    e.chain().any(|e| e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull))
+}
+
 /// The SHA-256 of a file, in hex.
 pub(crate) fn checksum(path: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
@@ -647,7 +658,7 @@ fn fetch_chunks(file: &RemoteFile, part: &Path, log: &Path, cancel: &AtomicBool,
                 if e.is::<SlowConnection>() && !cancel.load(Ordering::Relaxed) {
                     continue;
                 }
-                if attempt == 8 || cancel.load(Ordering::Relaxed) {
+                if attempt == 8 || cancel.load(Ordering::Relaxed) || disk_full(&e) {
                     return Err(e);
                 }
                 attempt += 1;

@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{self, CATALOG, Kind, Model, RemoteFile, models_dir};
+use crate::models::{self, BEFORE, CATALOG, Kind, Model, RemoteFile, models_dir};
 
 pub const MANIFEST: &str = "model.json";
 
@@ -29,6 +29,9 @@ pub struct Manifest {
     pub vram_mb: u32,
     pub ram_mb: u32,
     pub cpu_secs_per_min: u32,
+    /// The version of the app a built-in model came with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38,6 +41,12 @@ pub struct File {
     pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+}
+
+impl From<&RemoteFile> for File {
+    fn from(f: &RemoteFile) -> Self {
+        File { name: f.name.into(), url: f.url.into(), size: f.size, sha256: f.sha256.map(Into::into) }
+    }
 }
 
 impl File {
@@ -60,15 +69,20 @@ impl From<&Model> for Manifest {
             description: m.description.into(),
             source: m.source.unwrap_or_default().into(),
             kind: m.kind,
-            files: m.files.iter().map(|f| File { name: f.name.into(), url: f.url.into(), size: f.size, sha256: f.sha256.map(Into::into) }).collect(),
+            files: m.files.iter().map(File::from).collect(),
             entry: m.entry.into(),
             license: m.license.into(),
             languages: m.languages.into(),
             vram_mb: m.vram_mb,
             ram_mb: m.ram_mb,
             cpu_secs_per_min: m.cpu_secs_per_min,
+            app: built_in(m.id).then(|| env!("CARGO_PKG_VERSION").into()),
         }
     }
+}
+
+fn built_in(id: &str) -> bool {
+    CATALOG.iter().any(|m| m.id == id)
 }
 
 impl Manifest {
@@ -93,6 +107,10 @@ impl Manifest {
             Ok(old) => old.clear(dir, &self.files)?,
             Err(_) => self.clear_strangers(dir)?,
         }
+        self.write(dir)
+    }
+
+    fn write(&self, dir: &Path) -> Result<()> {
         let tmp = dir.join(format!("{MANIFEST}.{}.tmp", std::process::id()));
         fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
         Ok(fs::rename(&tmp, dir.join(MANIFEST))?)
@@ -109,6 +127,11 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+
+    /// Whether every file is in `dir` with its final size.
+    pub(crate) fn complete(&self, dir: &Path) -> bool {
+        self.files.iter().all(|f| fs::metadata(dir.join(&f.name)).is_ok_and(|d| d.len() == f.size))
     }
 
     /// Whether both are the same version, as far as sizes and known checksums tell.
@@ -153,7 +176,7 @@ impl Manifest {
             license: text(&self.license),
             languages: text(&self.languages),
             entry: text(&self.entry),
-            source: CATALOG.iter().all(|m| m.id != self.id).then(|| text(&self.source)),
+            source: (!built_in(&self.id)).then(|| text(&self.source)),
         }))
     }
 }
@@ -180,7 +203,11 @@ pub(crate) fn intern(manifest: Manifest) -> &'static Model {
 
 /// The version of a built-in model that its folder holds, which may be older or newer than the one this app came with.
 pub(crate) fn held(model: &'static Model) -> &'static Model {
-    let Ok(manifest) = Manifest::read(&model.dir()) else { return model };
+    let dir = model.dir();
+    let Ok(manifest) = Manifest::read(&dir) else {
+        let before = || BEFORE.iter().filter(|(id, ..)| *id == model.id).map(|&(_, name, files)| before(model, name, files)).find(|m| m.complete(&dir));
+        return model.lacks_files().then(before).flatten().map_or(model, intern);
+    };
     if manifest.same_files(&model.into()) {
         return model;
     }
@@ -188,17 +215,24 @@ pub(crate) fn held(model: &'static Model) -> &'static Model {
     if held.lacks_files() { model } else { held }
 }
 
-/// What is in the folder of an installed model. One from before folders said so is told by its checksums.
+/// A version of a built-in model that an app came with which didn't write down which one it was.
+fn before(model: &Model, name: &str, files: &[RemoteFile]) -> Manifest {
+    Manifest { name: name.into(), files: files.iter().map(File::from).collect(), app: None, ..model.into() }
+}
+
+/// What is in the folder of an installed model. If the folder doesn't say or can't be right, the checksums tell.
 pub(crate) fn identify(model: &'static Model) -> Result<Manifest> {
     let dir = model.dir();
-    if let Ok(manifest) = Manifest::read(&dir) {
+    if let Ok(manifest) = Manifest::read(&dir)
+        && manifest.complete(&dir)
+    {
         return Ok(manifest);
     }
-    let mut manifest = Manifest::from(model);
+    let mut manifest = Manifest { app: None, ..model.into() };
     for file in &mut manifest.files {
         file.sha256 = Some(models::checksum(&dir.join(&file.name)).with_context(|| format!("reading {}", file.name))?);
     }
-    manifest.save_in(&dir)?;
+    manifest.write(&dir)?;
     Ok(manifest)
 }
 
@@ -243,6 +277,7 @@ mod tests {
             vram_mb: 0,
             ram_mb: 0,
             cpu_secs_per_min: 0,
+            app: None,
         };
         for name in ["model.onnx", "model.inline.onnx", "vocab.json", "vocab.json.part", "weights"] {
             fs::write(dir.join(name), "x").unwrap();

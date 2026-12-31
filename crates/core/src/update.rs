@@ -1,19 +1,20 @@
 //! Newer versions of installed models. One is downloaded beside the old version, checked, and takes its place
 //! between two runs, so the model works all the while.
 
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::aligner::Ctc;
 use crate::custom::{self, Manifest};
 use crate::hub;
-use crate::models::{CATALOG, Kind, Model, models_dir};
+use crate::models::{self, CATALOG, Kind, Model, models_dir};
 
 /// Built-in models that get new versions without a new app, and the pages they come from. The other built-in ones
 /// stay at the version that was tested with the app.
@@ -21,22 +22,60 @@ const FOLLOWED: [(&str, &str); 1] = [("solovey", "qqqnnnttt/Solovey")];
 
 /// The newest version of an installed model, if it is another one than the installed. Asks the page it comes from.
 pub fn find(model: &'static Model) -> Result<Option<&'static Model>> {
-    if model.lacks_files() {
+    // Whoever keeps a model on another drive through a link decides what goes there.
+    if model.lacks_files() || model.dir().is_symlink() {
         return Ok(None);
     }
-    let offered = match (CATALOG.iter().find(|m| m.id == model.id), model.source) {
-        (Some(built_in), _) => match FOLLOWED.iter().find(|(id, _)| *id == model.id) {
-            Some((_, page)) => hub::newest(model.id, page)?.map(|newest| follow(built_in, newest)).transpose()?,
-            None => Some(built_in.into()),
+    let newest = match (CATALOG.iter().find(|m| m.id == model.id), model.source) {
+        (Some(built_in), _) => match page(built_in.id) {
+            Some(page) => Some((Origin::Page, on_page(built_in, page)?)),
+            None => Some((Origin::App, built_in.into())),
         },
-        (None, Some(page)) => hub::newest(model.id, page)?,
-        (None, None) => None,
+        (None, Some(page)) if !page.is_empty() => {
+            let entry = model.files.iter().find(|f| f.name == model.entry).map(|f| f.url);
+            hub::newest(model.id, page, entry)?.map(|m| (Origin::Page, m))
+        }
+        _ => None,
     };
-    offered.map_or(Ok(None), |offered| newer(model, offered))
+    newest.map_or(Ok(None), |(origin, offered)| newer(model, origin, offered))
 }
 
-fn newer(model: &'static Model, offered: Manifest) -> Result<Option<&'static Model>> {
-    Ok((!custom::identify(model)?.same_files(&offered)).then(|| custom::intern(offered)))
+/// The version to download of a model that isn't installed yet: the newest of those that follow a page, if it can be asked.
+pub fn latest(model: &'static Model) -> &'static Model {
+    let built_in = CATALOG.iter().find(|m| m.id == model.id && model.lacks_files());
+    let newest = built_in.and_then(|m| on_page(m, page(m.id)?).inspect_err(|e| eprintln!("downloading the {} this app knows: {e:#}", m.name)).ok());
+    newest.map_or(model, custom::intern)
+}
+
+/// Who says what the newest version is.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Page,
+    App,
+}
+
+fn newer(model: &'static Model, origin: Origin, offered: Manifest) -> Result<Option<&'static Model>> {
+    let held = custom::identify(model)?;
+    let better = match origin {
+        // How to run it can change without its files.
+        Origin::Page => !held.same_files(&offered) || held.kind != offered.kind,
+        // A newer app on this computer may have brought a newer one.
+        Origin::App => !held.same_files(&offered) && release(held.app.as_deref()) <= release(offered.app.as_deref()),
+    };
+    Ok(better.then(|| custom::intern(offered)))
+}
+
+/// The numbers of an app version, for telling the later one.
+fn release(app: Option<&str>) -> Vec<u32> {
+    app.unwrap_or_default().split(['.', '-']).map_while(|n| n.parse().ok()).collect()
+}
+
+fn page(id: &str) -> Option<&'static str> {
+    FOLLOWED.iter().find(|(followed, _)| *followed == id).map(|(_, page)| *page)
+}
+
+fn on_page(built_in: &Model, page: &str) -> Result<Manifest> {
+    follow(built_in, hub::newest(built_in.id, page, None)?.context("its page has no versions")?)
 }
 
 /// A version of a built-in model from its page. What the page doesn't say, the app knows.
@@ -54,8 +93,9 @@ pub fn bytes(new: &Model) -> u64 {
     Manifest::from(new).files.iter().filter(|f| !held.iter().any(|h| h.sha256.is_some() && h.same(f))).map(|f| f.size).sum()
 }
 
-/// Downloads `new`, a version from [`find`], and puts it in place of the installed one as soon as no model is
-/// running. An interrupted download goes on where it stopped. `progress` gets the bytes done and [`bytes`].
+/// Downloads `new`, a version from [`find`], or the newest if there is a newer one by now, and puts it in place of the
+/// installed one as soon as no model is running. An interrupted download goes on where it stopped. `progress` gets the
+/// bytes done and [`bytes`].
 pub fn install(new: &'static Model, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
     let _turn = loop {
         ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
@@ -64,29 +104,60 @@ pub fn install(new: &'static Model, cancel: &AtomicBool, progress: &mut dyn FnMu
             None => thread::sleep(Duration::from_millis(200)),
         }
     };
+    // Another window may have had the same idea, or `new` was found long ago.
+    let held = models::get(new.id).with_context(|| format!("{} was removed", new.name))?;
+    find(held)?.map_or(Ok(()), |new| replace(new, cancel, progress))
+}
+
+fn replace(new: &'static Model, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
     let offered = Manifest::from(new);
     let held = Manifest::read(&new.dir());
-    // Another window may have had the same idea.
-    if held.as_ref().is_ok_and(|h| h.same_files(&offered)) && !new.lacks_files() {
-        return Ok(());
-    }
     let waiting = waiting(new.id);
     offered.save_in(&waiting)?;
     for file in held.iter().flat_map(|h| &h.files) {
         let (from, to) = (new.dir().join(&file.name), waiting.join(&file.name));
         if file.sha256.is_some() && offered.files.iter().any(|f| f.same(file)) && !to.exists() {
-            fs::hard_link(&from, &to).or_else(|_| fs::copy(&from, &to).map(drop)).with_context(|| format!("copying {}", file.name))?;
+            let copy = || {
+                // An interrupted copy must not pass for the whole file.
+                let part = waiting.join(format!("{}.copy", file.name));
+                fs::copy(&from, &part)?;
+                fs::rename(&part, &to)
+            };
+            fs::hard_link(&from, &to).or_else(|_| copy()).with_context(|| format!("copying {}", file.name))?;
         }
     }
     let missing: Vec<_> = new.missing_from(waiting.clone()).collect();
     let total = missing.iter().map(|f| f.size).sum();
-    new.fetch(&missing, &waiting, &|| new.dir().exists(), cancel, &mut |n| progress(n, total))?;
+    if let Some(free) = free_space(&waiting).filter(|free| *free < total + SPARE) {
+        fs::remove_dir_all(&waiting)?;
+        bail!("the new {} needs {:.1} GB of free space, and there are {:.1} GB", new.name, (total + SPARE) as f64 / 1e9, free as f64 / 1e9);
+    }
+    if let Err(e) = new.fetch(&missing, &waiting, &|| new.dir().exists(), cancel, &mut |n| progress(n, total)) {
+        if models::disk_full(&e) {
+            fs::remove_dir_all(&waiting).ok();
+        }
+        return Err(e);
+    }
     progress(total, total);
     while !put_in_place(new.id).with_context(|| format!("{} will be updated the next time Soloveyko starts", new.name))? {
-        ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
+        if cancel.load(Ordering::Relaxed) {
+            // Without it [`finish`] leaves the files alone, and the next try finds them still there.
+            fs::remove_file(waiting.join(custom::MANIFEST))?;
+            bail!("cancelled");
+        }
         thread::sleep(Duration::from_millis(200));
     }
     Ok(())
+}
+
+/// What an update leaves free on the drive.
+const SPARE: u64 = 1 << 30;
+
+/// Free bytes on the drive `dir` is on, if that can be told.
+fn free_space(dir: &Path) -> Option<u64> {
+    let dir = dir.canonicalize().ok()?;
+    let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
+    disks.iter().filter(|d| dir.starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len()).map(|d| d.available_space())
 }
 
 /// Puts finished updates in place that couldn't be before the app closed.
@@ -137,7 +208,7 @@ fn put_in_place(id: &str) -> Result<bool> {
     let (home, waiting, old) = (models_dir().join(id), waiting(id), old(id));
     if !home.exists() && old.exists() {
         // Stopped between the two moves.
-        fs::rename(&old, &home)?;
+        rename(&old, &home)?;
     }
     if !home.exists() {
         drop_waiting(id)?;
@@ -146,20 +217,47 @@ fn put_in_place(id: &str) -> Result<bool> {
     if old.exists() {
         fs::remove_dir_all(&old)?;
     }
-    if complete(&waiting) {
-        fs::rename(&home, &old)?;
-        if let Err(e) = fs::rename(&waiting, &home) {
-            fs::rename(&old, &home)?;
+    if let Some(new) = Manifest::read(&waiting).ok().filter(|m| m.complete(&waiting)) {
+        flush(&new, &waiting)?;
+        rename(&home, &old)?;
+        if let Err(e) = rename(&waiting, &home) {
+            rename(&old, &home)?;
             return Err(e.into());
         }
+        flush_folders([models_dir(), models_dir().join(FOLDER)]);
         // Whatever is left of it goes the next time.
         fs::remove_dir_all(&old).ok();
     }
     Ok(true)
 }
 
-fn complete(dir: &Path) -> bool {
-    Manifest::read(dir).is_ok_and(|m| m.files.iter().all(|f| fs::metadata(dir.join(&f.name)).is_ok_and(|d| d.len() == f.size)))
+/// Makes sure the new version is on the disk and not only on its way there, since the old one goes next.
+fn flush(new: &Manifest, dir: &Path) -> Result<()> {
+    for name in new.files.iter().map(|f| f.name.as_str()).chain([custom::MANIFEST]) {
+        OpenOptions::new().read(true).write(true).open(dir.join(name)).and_then(|f| f.sync_all()).with_context(|| format!("writing {name}"))?;
+    }
+    flush_folders([dir.to_path_buf()]);
+    Ok(())
+}
+
+/// Only Unix lets a folder be flushed, and not on every drive.
+fn flush_folders<const N: usize>(dirs: [PathBuf; N]) {
+    if cfg!(unix) {
+        for dir in dirs {
+            File::open(dir).and_then(|d| d.sync_all()).ok();
+        }
+    }
+}
+
+/// Windows can't move a folder while a virus scanner reads the new files in it.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let started = Instant::now();
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && started.elapsed() < Duration::from_secs(5) => thread::sleep(Duration::from_millis(100)),
+            result => return result,
+        }
+    }
 }
 
 const RUNS: &str = "runs.lock";
@@ -168,7 +266,8 @@ const TURNS: &str = "turns.lock";
 fn lock_file(name: &str) -> Result<File> {
     let dir = models_dir().join(FOLDER);
     fs::create_dir_all(&dir)?;
-    Ok(File::create(dir.join(name))?)
+    // Readable too, since network drives share a lock only among readers.
+    Ok(OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(name))?)
 }
 
 fn running() -> MutexGuard<'static, usize> {
@@ -214,7 +313,7 @@ impl Turn {
 mod tests {
     use super::*;
     use crate::aligner::Input;
-    use crate::models::{self, TEST_DIR};
+    use crate::models::{BEFORE, TEST_DIR};
 
     /// A models folder of this test's own, beside a folder that plays the server.
     struct Place(PathBuf);
@@ -267,16 +366,16 @@ mod tests {
         // Not needed, so it isn't asked for.
         fs::remove_file(place.0.join("server/M 2-vocab")).unwrap();
 
-        let new = newer(v1, offered.clone()).unwrap().expect("the same size doesn't hide a new version");
+        let new = newer(v1, Origin::Page, offered.clone()).unwrap().expect("the same size doesn't hide a new version");
         assert_eq!(bytes(new), 3);
         let mut last = (0, 0);
-        install(new, &AtomicBool::new(false), &mut |done, total| last = (done, total)).unwrap();
+        replace(new, &AtomicBool::new(false), &mut |done, total| last = (done, total)).unwrap();
 
         assert_eq!(last, (3, 3));
         assert_eq!((text("weights"), text("vocab")), ("bbb".into(), "v".into()));
         assert_eq!(models::get("m").unwrap().name, "M 2");
         assert!(!new.dir().join("generated.onnx").exists() && !waiting("m").exists() && !old("m").exists());
-        assert!(newer(new, offered).unwrap().is_none());
+        assert!(newer(new, Origin::Page, offered).unwrap().is_none());
     }
 
     /// Other tests of this process may be running models.
@@ -290,17 +389,32 @@ mod tests {
     #[test]
     fn a_running_model_keeps_its_files_until_it_is_done() {
         let place = Place::new("running");
-        let old = place.version("M 1", &[("weights", "aaa")]).save().unwrap();
-        fetch(old);
-        let new = custom::intern(place.version("M 2", &[("weights", "bbb")]));
-        let cancel = AtomicBool::new(false);
+        let v1 = place.version("M 1", &[("weights", "aaa")]).save().unwrap();
+        fetch(v1);
+        // What closing the app leaves when an update waits for a run in another one.
+        place.version("M 2", &[("weights", "bbb")]).save_in(&waiting("m")).unwrap();
+        fs::write(waiting("m").join("weights"), "bbb").unwrap();
         let run = Run::start();
-        // Closing the app while the update waits is the same as cancelling it once all of it is there.
-        let result = install(new, &cancel, &mut |_, _| cancel.store(waiting("m").join("weights").exists(), Ordering::Relaxed));
-        assert!(result.is_err());
+        finish();
         assert_eq!(text("weights"), "aaa");
         drop(run);
         finish_between_runs();
+        assert_eq!(text("weights"), "bbb");
+    }
+
+    #[test]
+    fn a_cancelled_update_stays_away_but_keeps_what_it_downloaded() {
+        let place = Place::new("cancelled");
+        fetch(place.version("M 1", &[("weights", "aaa")]).save().unwrap());
+        let new = custom::intern(place.version("M 2", &[("weights", "bbb")]));
+        let cancel = AtomicBool::new(false);
+        let run = Run::start();
+        assert!(replace(new, &cancel, &mut |_, _| cancel.store(waiting("m").join("weights").exists(), Ordering::Relaxed)).is_err());
+        drop(run);
+        finish_between_runs();
+        assert_eq!(text("weights"), "aaa");
+        fs::remove_file(place.0.join("server/M 2-weights")).unwrap();
+        replace(new, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         assert_eq!(text("weights"), "bbb");
     }
 
@@ -333,7 +447,7 @@ mod tests {
         let model = custom::intern(place.version("M 2", &[("weights", "bbb")]));
         fs::create_dir_all(model.dir()).unwrap();
         fs::write(model.dir().join("weights"), "aaa").unwrap();
-        assert!(newer(model, model.into()).unwrap().is_some());
+        assert!(newer(model, Origin::Page, model.into()).unwrap().is_some());
         // Downloading it from the start doesn't take the old weights for its own either.
         fs::remove_file(model.dir().join(custom::MANIFEST)).unwrap();
         Manifest::from(model).save_in(&model.dir()).unwrap();
@@ -355,6 +469,12 @@ mod tests {
         }
         let held = models::get(built_in.id).unwrap();
         assert!(held.installed() && held.source.is_none());
+        // One that a newer app brought is left alone.
+        let from = |app: &str| {
+            fs::write(built_in.dir().join(custom::MANIFEST), serde_json::to_string(&Manifest { app: Some(app.into()), ..old.clone() }).unwrap()).unwrap();
+            find(models::get(built_in.id).unwrap()).unwrap().is_some()
+        };
+        assert_eq!([from("999.0.0"), from("0.1.0")], [false, true]);
         let new = find(held).unwrap().expect("the app came with another version");
         assert_eq!(bytes(new), built_in.download_bytes());
     }
@@ -368,5 +488,20 @@ mod tests {
         assert_eq!((new.name.as_str(), ctc.late, ctc.knows_music, new.vram_mb), ("Solovey 9", 2, true, solovey.vram_mb));
         assert_eq!(new.description, solovey.description);
         assert!(follow(solovey, Manifest { kind: Kind::Voice, ..page }).is_err());
+    }
+
+    #[test]
+    fn versions_from_before_folders_named_theirs_are_still_known() {
+        let _place = Place::new("before");
+        for (id, name, files) in BEFORE {
+            let built_in = CATALOG.iter().find(|m| m.id == *id).unwrap();
+            fs::create_dir_all(built_in.dir()).unwrap();
+            for f in *files {
+                File::create(built_in.dir().join(f.name)).unwrap().set_len(f.size).unwrap();
+            }
+            let held = models::get(id).unwrap();
+            assert!(held.installed(), "{id} stopped working");
+            assert!(held.name == *name || std::ptr::eq(held, built_in));
+        }
     }
 }

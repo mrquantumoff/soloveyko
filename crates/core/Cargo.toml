@@ -12,7 +12,7 @@ regex = "1"
 roxmltree = "0.21"
 md-5 = "0.11"
 sha2 = "0.11"
-sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["disk", "system"] }
 ureq = "3"
 audioadapter-buffers = "5"
 base64 = "0.23"

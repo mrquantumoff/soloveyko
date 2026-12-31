@@ -52,13 +52,18 @@ pub fn inspect(source: &str) -> Result<Manifest> {
 }
 
 /// What the page the model `id` was added from has now. None for a file from a plain web address or from this
-/// computer, which can't tell its version.
-pub(crate) fn newest(id: &str, page: &str) -> Result<Option<Manifest>> {
+/// computer, which can't tell its version. `entry` is the address of the installed one's main file.
+pub(crate) fn newest(id: &str, page: &str, entry: Option<&str>) -> Result<Option<Manifest>> {
     let place = Place::parse(page)?;
     if !matches!(place, Place::HuggingFace { .. } | Place::ModelScope { .. }) {
         return Ok(None);
     }
-    let repo = place.open()?;
+    let mut repo = place.open()?;
+    // A page may offer several, and more may have come since. Another one is no newer version of this one.
+    let single = entry.filter(|url| [".onnx", ".gguf"].iter().any(|e| url.ends_with(e)));
+    if let Some(same) = single.and_then(|url| repo.files.iter().find(|f| path_on_page(&f.url) == path_on_page(url))) {
+        repo.wanted = Some(same.path.clone());
+    }
     let found = repo.examine()?;
     Ok(Some(repo.manifest(id.into(), found)))
 }
@@ -174,7 +179,7 @@ fn hugging_face(repo: &str, revision: &str, path: Option<String>) -> Result<Repo
     struct Lfs {
         sha256: String,
     }
-    let info = |revision: &str| -> Result<Info> { json(&format!("https://huggingface.co/api/models/{repo}/revision/{}?blobs=true", encode(revision).replace('/', "%2F"))) };
+    let info = |revision: &str| -> Result<Info> { json(&format!("https://huggingface.co/api/models/{repo}/revision/{}?blobs=true", encode_revision(revision))) };
     let mut info_now = info(revision).with_context(|| format!("Hugging Face has no public model '{repo}'. If it is private or asks you to accept terms, set HF_TOKEN"))?;
     let runs = |i: &Info| i.siblings.iter().any(|f| [".onnx", ".safetensors", ".gguf"].iter().any(|e| f.rfilename.ends_with(e)));
     if !runs(&info_now)
@@ -195,7 +200,7 @@ fn hugging_face(repo: &str, revision: &str, path: Option<String>) -> Result<Repo
     };
     Ok(Repo {
         title: repo.rsplit('/').next().unwrap_or(repo).into(),
-        page: format!("https://huggingface.co/{repo}{}", path.as_ref().map(|p| format!("/blob/{revision}/{p}")).or_else(|| (revision != "main").then(|| format!("/tree/{revision}"))).unwrap_or_default()),
+        page: format!("https://huggingface.co/{repo}{}", path.as_ref().map(|p| format!("/blob/{}/{p}", encode_revision(revision))).or_else(|| (revision != "main").then(|| format!("/tree/{}", encode_revision(revision)))).unwrap_or_default()),
         license: text("license_name").or_else(|| text("license")).unwrap_or_else(|| "not stated".into()),
         languages,
         // Pinned to the commit seen now, so the files can't change under a download.
@@ -255,7 +260,7 @@ fn model_scope(repo: &str, revision: &str, path: Option<String>) -> Result<Repo>
     let reply: Reply = json(&list).with_context(|| format!("ModelScope has no public model '{repo}'"))?;
     Ok(Repo {
         title: repo.rsplit('/').next().unwrap_or(repo).into(),
-        page: format!("https://modelscope.cn/models/{repo}{}", path.as_ref().map(|p| format!("/file/view/{revision}/{p}")).or_else(|| (revision != "master").then(|| format!("/resolve/{revision}"))).unwrap_or_default()),
+        page: format!("https://modelscope.cn/models/{repo}{}", path.as_ref().map(|p| format!("/file/view/{}/{p}", encode_revision(revision))).or_else(|| (revision != "master").then(|| format!("/resolve/{}", encode_revision(revision)))).unwrap_or_default()),
         license: "see its page".into(),
         languages: "see its page".into(),
         files: reply
@@ -264,7 +269,7 @@ fn model_scope(repo: &str, revision: &str, path: Option<String>) -> Result<Repo>
             .into_iter()
             .filter(|e| e.r#type == "blob")
             .map(|e| Listed {
-                url: format!("https://modelscope.cn/models/{repo}/resolve/{}/{}", encode(revision), encode(&e.path)),
+                url: format!("https://modelscope.cn/models/{repo}/resolve/{}/{}", encode_revision(revision), encode(&e.path)),
                 path: e.path,
                 size: e.size,
                 sha256: Some(e.sha256).filter(|s| s.len() == 64),
@@ -329,6 +334,7 @@ impl Repo {
             vram_mb: needs.vram_mb,
             ram_mb: needs.ram_mb,
             cpu_secs_per_min: needs.cpu_secs_per_min,
+            app: None,
         }
     }
 
@@ -799,6 +805,16 @@ fn stem(path: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
 
+/// Where a file is on its page, whatever the version: what comes after `/resolve/<version>/`.
+fn path_on_page(url: &str) -> Option<&str> {
+    Some(url.split_once("/resolve/")?.1.split_once('/')?.1)
+}
+
+/// A version as one part of a link, since branches and pull requests can have slashes in their names.
+fn encode_revision(revision: &str) -> String {
+    encode(revision).replace('/', "%2F")
+}
+
 fn slug(name: &str) -> String {
     let words: Vec<String> = name.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
     if words.is_empty() { "model".into() } else { words.join("-") }
@@ -918,5 +934,14 @@ mod tests {
         let dir = model("kinds/too-late", &[1, aligner::INPUT], &[1, 949, 32], &[("vocab.json", &vocab), ("config.json", r#"{"ctc_frames_late": 900}"#)]);
         assert!(inspect(dir.to_str().unwrap()).is_err());
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_same_file_is_found_again_in_another_version() {
+        assert_eq!(path_on_page("https://huggingface.co/owner/name/resolve/abc/onnx/model.onnx"), Some("onnx/model.onnx"));
+        assert_eq!(path_on_page("https://modelscope.cn/models/owner/name/resolve/refs%2Fpr%2F1/m.gguf"), Some("m.gguf"));
+        let revision = encode_revision("refs/pr/1");
+        let place = Place::parse(&format!("https://huggingface.co/owner/name/tree/{revision}")).unwrap();
+        assert_eq!(place, Place::HuggingFace { repo: "owner/name".into(), revision: "refs/pr/1".into(), path: None });
     }
 }

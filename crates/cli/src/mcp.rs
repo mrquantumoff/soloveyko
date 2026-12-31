@@ -25,7 +25,7 @@ use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::system::{self, SystemInfo};
 use soloveyko_core::update;
 
-use crate::cli::{build_model_entries, find_updates, update_state};
+use crate::cli::{Failed, build_model_entries, find_updates, update_state};
 use crate::singers::Label;
 use crate::words::{Check, Original, Plan, SEVERAL_ALIGNERS, SEVERAL_TRANSCRIBERS, Song, Write as WriteLyrics, adjacent_lyrics, default_output, guess_notice, nullable, untimed};
 
@@ -554,13 +554,14 @@ fn dispatch_tool(
             }
             let p: P = serde_json::from_value(args)?;
             emit_progress(writer, token, 0.0, Some(1.0), Some("looking for updates"));
-            update::finish();
-            let (found, failed) = find_updates(&p.ids)?;
-            let unchecked: Vec<_> = failed.iter().map(|(id, e)| json!({ "id": id, "error": format!("{e:#}") })).collect();
+            let (found, unchecked) = find_updates(&p.ids, cancel)?;
+            let problems = |failed: Failed| failed.iter().map(|(id, e)| json!({ "id": id, "error": format!("{e:#}") })).collect::<Vec<_>>();
             if p.check {
-                return Ok(json!({ "available": found.iter().map(|m| update_state(m)).collect::<Vec<_>>(), "unchecked": unchecked }));
+                return Ok(json!({ "available": found.iter().map(|m| update_state(m)).collect::<Vec<_>>(), "unchecked": problems(unchecked) }));
             }
-            Ok(json!({ "updated": fetch_models(&found, writer, token, cancel, update::install)?, "unchecked": unchecked }))
+            update::finish();
+            let (updated, failed) = fetch_models(&found, writer, token, cancel, update::install)?;
+            Ok(json!({ "updated": updated, "failed": problems(failed), "unchecked": problems(unchecked) }))
         }
         "add_model" => {
             #[derive(Deserialize)]
@@ -1117,30 +1118,35 @@ fn download_models(
     token: Option<&Value>,
     cancel: &AtomicBool,
 ) -> Result<Vec<Value>> {
-    fetch_models(found, writer, token, cancel, |m, cancel, progress| m.download(cancel, progress))
+    let (out, failed) = fetch_models(found, writer, token, cancel, |m, cancel, progress| update::latest(m).download(cancel, progress))?;
+    failed.into_iter().next().map_or(Ok(out), |(id, e)| Err(e.context(format!("downloading {id}"))))
 }
 
-/// Reports how `fetch` gets on with each model.
+/// Reports how `fetch` gets on with each model. One that fails doesn't keep the others from coming.
 fn fetch_models(
     found: &[&'static Model],
     writer: &StdoutWriter,
     token: Option<&Value>,
     cancel: &AtomicBool,
     fetch: impl Fn(&'static Model, &AtomicBool, &mut dyn FnMut(u64, u64)) -> Result<()>,
-) -> Result<Vec<Value>> {
-    let mut out = Vec::new();
+) -> Result<(Vec<Value>, Failed)> {
+    let (mut out, mut failed) = (Vec::new(), Vec::new());
     for (idx, m) in found.iter().enumerate() {
         let mut last = Instant::now();
-        fetch(m, cancel, &mut |done, total| {
+        let result = fetch(m, cancel, &mut |done, total| {
             if last.elapsed().as_millis() >= 250 || done == total {
                 last = Instant::now();
                 let frac = (idx as f64 + done as f64 / total.max(1) as f64) / found.len() as f64;
                 emit_progress(writer, token, frac, Some(1.0), Some(&format!("downloading {}: {}%", m.id, done * 100 / total.max(1))));
             }
-        })?;
-        out.push(json!({ "id": m.id, "name": m.name, "installed": m.installed() }));
+        });
+        match result {
+            Err(_) if cancel.load(Ordering::Relaxed) => bail!("cancelled"),
+            Err(e) => failed.push((m.id, e)),
+            Ok(()) => out.push(json!({ "id": m.id, "name": m.name, "installed": m.installed() })),
+        }
     }
-    Ok(out)
+    Ok((out, failed))
 }
 
 fn tool_definitions() -> Value {

@@ -225,7 +225,7 @@ On dedicated GPUs, 2 GB is kept free for the desktop. A model that doesn't fit r
 
 ### Updates to models
 
-Installed models update by themselves. Ten seconds after it starts, and once a day while it runs, the app looks for newer versions and downloads them in the background. The old version keeps working until the new one is complete and its checksums match, and it is never replaced while a song syncs. Only files that changed are downloaded. Songs you synced before keep their times.
+Installed models update by themselves. Ten seconds after it starts, and once a day while it runs, the app looks for newer versions and downloads them in the background. The old version keeps working until the new one is complete and its checksums match, and it is never replaced while a song syncs. Only files that changed are downloaded. An update that would leave less than 1 GB free is skipped, and so is a model whose folder is a link to somewhere else. Songs you synced before keep their times.
 
 - **Solovey** follows [its page](https://huggingface.co/qqqnnnttt/Solovey), so improved versions arrive without a new version of the app.
 - **Models you added** from Hugging Face or ModelScope follow the page they came from. To stay at one version, add the model with a link to a commit (`https://huggingface.co/owner/name/tree/<commit>`).
