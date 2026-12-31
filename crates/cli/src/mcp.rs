@@ -23,8 +23,9 @@ use soloveyko_core::hub;
 use soloveyko_core::models::{self, Model, Role};
 use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::system::{self, SystemInfo};
+use soloveyko_core::update;
 
-use crate::cli::build_model_entries;
+use crate::cli::{build_model_entries, find_updates, update_state};
 use crate::singers::Label;
 use crate::words::{Check, Original, Plan, SEVERAL_ALIGNERS, SEVERAL_TRANSCRIBERS, Song, Write as WriteLyrics, adjacent_lyrics, default_output, guess_notice, nullable, untimed};
 
@@ -431,6 +432,7 @@ fn handle_tool_call(state: &mut ServerState, writer: &StdoutWriter, id: Value, p
             | "list_models"
             | "add_model"
             | "download_model"
+            | "update_models"
             | "delete_model"
             | "match_batch"
             | "sync_song"
@@ -541,6 +543,24 @@ fn dispatch_tool(
             }
             let found: Vec<_> = ids.iter().map(|id| models::get(id).with_context(|| format!("unknown model '{id}'"))).collect::<Result<_>>()?;
             Ok(json!({ "downloaded": download_models(&found, writer, token, cancel)? }))
+        }
+        "update_models" => {
+            #[derive(Deserialize)]
+            struct P {
+                #[serde(default)]
+                ids: Vec<String>,
+                #[serde(default)]
+                check: bool,
+            }
+            let p: P = serde_json::from_value(args)?;
+            emit_progress(writer, token, 0.0, Some(1.0), Some("looking for updates"));
+            update::finish();
+            let (found, failed) = find_updates(&p.ids)?;
+            let unchecked: Vec<_> = failed.iter().map(|(id, e)| json!({ "id": id, "error": format!("{e:#}") })).collect();
+            if p.check {
+                return Ok(json!({ "available": found.iter().map(|m| update_state(m)).collect::<Vec<_>>(), "unchecked": unchecked }));
+            }
+            Ok(json!({ "updated": fetch_models(&found, writer, token, cancel, update::install)?, "unchecked": unchecked }))
         }
         "add_model" => {
             #[derive(Deserialize)]
@@ -1097,10 +1117,21 @@ fn download_models(
     token: Option<&Value>,
     cancel: &AtomicBool,
 ) -> Result<Vec<Value>> {
+    fetch_models(found, writer, token, cancel, |m, cancel, progress| m.download(cancel, progress))
+}
+
+/// Reports how `fetch` gets on with each model.
+fn fetch_models(
+    found: &[&'static Model],
+    writer: &StdoutWriter,
+    token: Option<&Value>,
+    cancel: &AtomicBool,
+    fetch: impl Fn(&'static Model, &AtomicBool, &mut dyn FnMut(u64, u64)) -> Result<()>,
+) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     for (idx, m) in found.iter().enumerate() {
         let mut last = Instant::now();
-        m.download(cancel, &mut |done, total| {
+        fetch(m, cancel, &mut |done, total| {
             if last.elapsed().as_millis() >= 250 || done == total {
                 last = Instant::now();
                 let frac = (idx as f64 + done as f64 / total.max(1) as f64) / found.len() as f64;
@@ -1138,6 +1169,19 @@ fn tool_definitions() -> Value {
                 "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }
+        },
+        {
+            "name": "update_models",
+            "description": "Bring downloaded models up to date. Solovey and models added from Hugging Face or ModelScope are compared with their page, the others with the version this app comes with. The old version works until the new one is downloaded and verified. New versions can be gigabytes, and can time words differently.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ids": { "type": "array", "items": { "type": "string" }, "description": "Only these models (default: every downloaded one)" },
+                    "check": { "type": "boolean", "description": "Only say which have an update, without downloading (default false)" }
+                },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
         },
         {
             "name": "add_model",

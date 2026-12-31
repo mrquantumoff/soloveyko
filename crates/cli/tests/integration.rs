@@ -271,6 +271,7 @@ fn mcp_stdio_lifecycle_tools_resources_prompts_and_errors() {
         "system_info",
         "list_models",
         "download_model",
+        "update_models",
         "delete_model",
         "match_batch",
         "sync_song",

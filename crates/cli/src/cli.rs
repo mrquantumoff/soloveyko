@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use soloveyko_core::batch::{
@@ -22,6 +22,7 @@ use soloveyko_core::lyrics::{self, LyricsDoc};
 use soloveyko_core::models::{self, Model, Role};
 use soloveyko_core::pipeline::{Pipeline, Request, Stage, Stems};
 use soloveyko_core::system::{self, Fit};
+use soloveyko_core::update;
 use soloveyko_core::words::Correction;
 
 use crate::integrations::{self, McpClientId};
@@ -180,6 +181,21 @@ enum ModelsAction {
         /// Only list the models; download them later with `models download`.
         #[arg(long)]
         no_download: bool,
+        #[arg(long, conflicts_with = "jsonl")]
+        json: bool,
+        #[arg(long)]
+        jsonl: bool,
+    },
+    /// Bring downloaded models up to date.
+    ///
+    /// Solovey and models added from Hugging Face or ModelScope are compared with their page, the others with the
+    /// version this app comes with. A model works while its update downloads.
+    Update {
+        /// Only these models instead of every downloaded one.
+        ids: Vec<String>,
+        /// Only say which have an update.
+        #[arg(long)]
+        check: bool,
         #[arg(long, conflicts_with = "jsonl")]
         json: bool,
         #[arg(long)]
@@ -784,6 +800,30 @@ fn cmd_models(args: ModelsArgs) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&added.iter().map(|m| model_state(m)).collect::<Vec<_>>())?);
             }
         }
+        ModelsAction::Update { ids, check, json, jsonl } => {
+            update::finish();
+            let (found, failed) = find_updates(&ids)?;
+            for (id, e) in &failed {
+                eprintln!("can't check {id}: {e:#}");
+            }
+            if !check {
+                fetch_models(&found, json, jsonl, update::install)?;
+            } else if json {
+                println!("{}", serde_json::to_string_pretty(&found.iter().map(|m| update_state(m)).collect::<Vec<_>>())?);
+            } else {
+                for m in &found {
+                    if jsonl {
+                        println!("{}", serde_json::json!({ "event": "update", "id": m.id, "name": m.name, "bytes": update::bytes(m) }));
+                    } else {
+                        println!("{}: {} is available ({:.2} GB to download)", m.id, m.name, update::bytes(m) as f64 / 1e9);
+                    }
+                }
+            }
+            if found.is_empty() && failed.is_empty() && !json && !jsonl {
+                println!("every model is up to date");
+            }
+            ensure!(failed.is_empty(), "{} of the models couldn't be checked", failed.len());
+        }
         ModelsAction::Delete { ids, json } => {
             let mut deleted = Vec::new();
             for id in ids {
@@ -802,17 +842,44 @@ fn cmd_models(args: ModelsArgs) -> Result<()> {
     Ok(())
 }
 
+/// The new versions of the models named, or of every downloaded one, and those that couldn't be checked.
+pub fn find_updates(ids: &[String]) -> Result<(Vec<&'static Model>, Vec<(&'static str, anyhow::Error)>)> {
+    let named = |id: &String| {
+        let m = models::get(id).with_context(|| format!("unknown model '{id}'"))?;
+        ensure!(m.installed(), "{} is not downloaded yet", m.name);
+        Ok(m)
+    };
+    let asked: Vec<_> = if ids.is_empty() { models::all().into_iter().filter(|m| m.installed()).collect() } else { ids.iter().map(named).collect::<Result<_>>()? };
+    let (mut found, mut failed) = (Vec::new(), Vec::new());
+    for m in asked {
+        match update::find(m) {
+            Ok(new) => found.extend(new),
+            Err(e) => failed.push((m.id, e)),
+        }
+    }
+    Ok((found, failed))
+}
+
+pub fn update_state(new: &Model) -> serde_json::Value {
+    serde_json::json!({ "id": new.id, "name": new.name, "bytes": update::bytes(new) })
+}
+
 fn model_state(m: &Model) -> serde_json::Value {
     serde_json::json!({ "id": m.id, "name": m.name, "installed": m.installed() })
 }
 
 fn download_models(found: &[&'static Model], json: bool, jsonl: bool) -> Result<()> {
+    fetch_models(found, json, jsonl, |m, cancel, progress| m.download(cancel, progress))
+}
+
+/// Shows how `fetch` gets on with each model.
+fn fetch_models(found: &[&'static Model], json: bool, jsonl: bool, fetch: impl Fn(&'static Model, &AtomicBool, &mut dyn FnMut(u64, u64)) -> Result<()>) -> Result<()> {
     let cancel = AtomicBool::new(false);
     let mut results = Vec::new();
     for m in found {
         let mut last_emit = Instant::now();
         let mut last_pct = 101u64;
-        m.download(&cancel, &mut |done, total| {
+        fetch(m, &cancel, &mut |done, total| {
             let pct = done * 100 / total.max(1);
             if jsonl {
                 if last_emit.elapsed().as_millis() >= 250 || done == total {
