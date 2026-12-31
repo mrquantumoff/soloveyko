@@ -9,11 +9,12 @@ skipped, so it can be stopped and run again.
 import json, pathlib, re, sys, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-INDEX = pathlib.Path.home() / ".config/cider-lossless/downloads-index.json"
+from songs import index
+
 RAW = "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/refs/heads/main/"
 HEADERS = {"User-Agent": "lyrics-fetch/1.0"}
 work = pathlib.Path(sys.argv[1])
-songs = json.loads(INDEX.read_text())
+songs = index()
 
 
 def get(url: str) -> bytes | None:

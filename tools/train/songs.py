@@ -4,7 +4,7 @@ import functools, hashlib, json, os, pathlib, re, unicodedata
 import numpy as np
 
 HOP = 320  # samples per frame at 16 kHz
-LIBRARY = pathlib.Path.home() / ".config/cider-lossless"
+LIBRARY = pathlib.Path(os.environ.get("LIBRARY", pathlib.Path.home() / ".config/cider-lossless"))
 STAMP = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
 GERMAN = {"und", "ich", "nicht", "das", "ist", "der", "die", "ein", "eine", "mit", "auf", "für", "mich", "dich", "bin", "wir", "sind", "aber", "auch", "wenn", "doch", "noch", "nur", "schon", "mein", "dein"}
 KNOWN = json.loads(os.environ.get("KNOWN", "{}"))  # {"artist": how many of their songs to hold out}
