@@ -110,6 +110,7 @@ pub fn write(pipeline: &mut Pipeline, req: &Request, transcriber: &str, language
     }
     let (ids, texts): (Vec<_>, Vec<_>) = ops::align_lines_input(&doc, None).into_iter().unzip();
     let times = pipeline.align(&texts, None, &mut |p| progress(Stage::Aligning, p))?;
+    pipeline.note_unknown_script(&texts);
     ops::apply_aligned(&mut doc, &ids.into_iter().zip(times).collect::<Vec<_>>());
     Ok(doc)
 }
@@ -149,6 +150,7 @@ pub fn check(pipeline: &mut Pipeline, req: &Request, transcribers: &[&str], lang
     pipeline.emissions(req, cancel, progress)?;
     progress(Stage::Aligning, 0.0);
     let times = pipeline.align(&texts, None, &mut |p| progress(Stage::Aligning, p))?;
+    pipeline.note_unknown_script(&texts);
     let lines: Vec<Line> = ids
         .iter()
         .zip(&times)

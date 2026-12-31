@@ -230,8 +230,8 @@ impl ModelsPanel {
 fn asking_several(role: Role) -> Option<&'static str> {
     match role {
         Role::Aligner => Some(
-            "Asking three puts more words within 0.1 s of where they are sung (89.0% against 86.8% for the best one alone); two don't time \
-             words better, but flag most of the badly placed ones.",
+            "Asking three timed words better than the best one alone in version 0.10.0. We haven't scored it since Solovey became the \
+             default. Two hardly time words better, but words they disagree on are flagged.",
         ),
         Role::Transcriber => Some(
             "With two, checking lyrics only suggests what both heard, which gives a third fewer needless suggestions but finds slightly \

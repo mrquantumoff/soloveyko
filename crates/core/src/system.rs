@@ -205,9 +205,7 @@ impl SystemInfo {
     pub fn recommended(&self, role: Role) -> Option<&'static str> {
         match role {
             Role::Aligner => {
-                let solovey = crate::models::get("solovey")?;
-                let fast_cpu = self.cpu_threads >= FAST_CPU_THREADS && solovey.ram_mb as u64 <= self.ram_mb / 2;
-                Some(if self.device_for(solovey) == Device::Gpu || fast_cpu { solovey.id } else { "omni-300m" })
+                Some(if self.comfortable("solovey") { "solovey" } else { "omni-300m" })
             }
             Role::Separator => Some("mdx-voc-ft"),
             Role::Transcriber => Some("cohere-transcribe"),
@@ -215,11 +213,18 @@ impl SystemInfo {
         }
     }
 
+    /// Whether one of the larger aligners runs on the GPU, or fast enough on the CPU.
+    fn comfortable(&self, id: &str) -> bool {
+        let fast_cpu = |m: &Model| self.cpu_threads >= FAST_CPU_THREADS && m.ram_mb as u64 <= self.ram_mb / 2;
+        crate::models::get(id).is_some_and(|m| self.device_for(m) == Device::Gpu || fast_cpu(m))
+    }
+
     /// The aligner to use when none was chosen: the recommended one, or until that is downloaded one of the
     /// `installed`. What earlier versions recommended comes before what somebody may only have tried.
     pub fn default_aligner(&self, installed: &[&'static str]) -> Option<&'static str> {
         let recommended = self.recommended(Role::Aligner)?;
-        let known = [recommended, "omni-1b", "omni-300m"].into_iter().find(|id| installed.contains(id));
+        let before = if self.comfortable("omni-1b") { ["omni-1b", "omni-300m"] } else { ["omni-300m", "omni-1b"] };
+        let known = std::iter::once(recommended).chain(before).find(|id| installed.contains(id));
         known.or_else(|| installed.first().copied()).or(Some(recommended))
     }
 }
@@ -270,6 +275,7 @@ mod tests {
         assert_eq!(default(&[]), Some("solovey"));
         assert_eq!(default(&["music-lyrics", "omni-300m", "omni-1b"]), Some("omni-1b"));
         assert_eq!(default(&["music-lyrics"]), Some("music-lyrics"));
+        assert_eq!(computer(2_048, 16, 10_000).default_aligner(&["omni-1b", "omni-300m"]), Some("omni-300m"), "1B needs too much of its memory");
         assert_eq!(default(&["omni-1b", "solovey"]), Some("solovey"));
     }
 }

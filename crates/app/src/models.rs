@@ -97,9 +97,14 @@ fn pick<'a>(entries: &'a [Entry], role: Role, chosen: Option<&str>) -> Option<&'
 }
 
 /// The chosen aligner if the catalogue still has it, else the one to start with on this machine.
-fn aligner<'a>(entries: &'a [Entry], chosen: Option<&str>, system: &SystemInfo) -> Option<&'a Entry> {
+fn aligner<'a>(entries: &'a [Entry], chosen: Option<&str>, also: &[String], system: &SystemInfo) -> Option<&'a Entry> {
     let aligners = || entries.iter().filter(|e| e.model.role == Role::Aligner);
-    let installed: Vec<_> = aligners().filter(|e| e.installed).map(|e| e.model.id).collect();
+    let mut installed: Vec<_> = aligners().filter(|e| e.installed).map(|e| e.model.id).collect();
+    // One asked for a second opinion gives it to another one, as long as there is another one.
+    let first = |id: &&str| !also.iter().any(|a| a == id);
+    if installed.iter().any(first) {
+        installed.retain(first);
+    }
     let chosen = chosen.filter(|id| aligners().any(|e| e.model.id == *id));
     pick(entries, Role::Aligner, chosen.or_else(|| system.default_aligner(&installed)))
 }
@@ -222,7 +227,8 @@ impl Models {
     }
 
     pub fn aligner(&self, cx: &App) -> Option<&Entry> {
-        aligner(&self.entries, prefs::get(cx).aligner.as_deref(), self.system?)
+        let prefs = prefs::get(cx);
+        aligner(&self.entries, prefs.aligner.as_deref(), &prefs.second_opinions, self.system?)
     }
 
     /// None when the user wants no vocal separation.
@@ -502,14 +508,17 @@ mod tests {
     #[test]
     fn without_a_choice_a_downloaded_aligner_is_used_until_the_recommended_one_is_there() {
         let system = SystemInfo { cpu_threads: 32, ram_mb: 64_000, ..system::detect() };
-        let id = |solovey, omni, chosen| {
+        let with = |solovey, omni, chosen, also: &[String]| {
             let entries = [entry("omni-300m", Fit::Good, omni), entry("omni-1b", Fit::Good, omni), entry("solovey", Fit::Recommended, solovey), entry("solovey-1", Fit::Good, false)];
-            aligner(&entries, chosen, &system).map(|e| e.model.id).unwrap()
+            aligner(&entries, chosen, also, &system).map(|e| e.model.id).unwrap()
         };
+        let id = |solovey, omni, chosen| with(solovey, omni, chosen, &[]);
         assert_eq!(id(false, false, None), "solovey");
         assert_eq!(id(false, true, None), "omni-1b", "what worked before an update of the app still does");
         assert_eq!(id(true, true, None), "solovey");
         assert_eq!(id(true, true, Some("solovey-1")), "solovey-1");
         assert_eq!(id(true, true, Some("gone")), "solovey");
+        let also = ["solovey".to_string()];
+        assert_eq!([with(true, true, None, &also), with(true, false, None, &also)], ["omni-1b", "solovey"], "it keeps giving a second opinion");
     }
 }

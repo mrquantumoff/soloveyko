@@ -189,6 +189,12 @@ impl Pipeline {
         self.notices.push(format!("{} ran out of GPU memory or hit a GPU error, so it ran on the CPU (slower).", m.name));
     }
 
+    /// Notes it for [`Pipeline::take_notices`] when no aligner asked knows the script of `lines`.
+    pub(crate) fn note_unknown_script(&mut self, lines: &[LineText]) {
+        let notice = self.unknown_script(lines);
+        self.notices.extend(notice);
+    }
+
     /// Notices from the last [`Pipeline::emissions`] call, oldest first.
     pub fn take_notices(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notices)
