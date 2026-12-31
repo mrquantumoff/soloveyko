@@ -524,18 +524,21 @@ mod tests {
         let _place = Place::new("half");
         let built_in = CATALOG.iter().find(|m| m.id == "solovey").unwrap();
         fs::create_dir_all(built_in.dir()).unwrap();
-        let part = built_in.dir().join("model.safetensors.part");
-        let begin = |sha256: &str| {
+        let kept = |name: &str, sha256: &str| {
+            let part = built_in.dir().join(format!("{name}.part"));
             fs::write(&part, "half").unwrap();
             fs::remove_file(built_in.dir().join(custom::MANIFEST)).ok();
             let mut new = Manifest::from(built_in);
-            new.files.iter_mut().filter(|f| f.name == "model.safetensors").for_each(|f| f.sha256 = Some(sha256.into()));
+            new.files.iter_mut().filter(|f| f.name == name).for_each(|f| f.sha256 = Some(sha256.into()));
             new.save_in(&built_in.dir()).unwrap();
             part.exists()
         };
-        assert!(!begin("another"));
+        assert!(!kept("vocab.json", "another"));
+        // Every version so far has had the same one.
         let before = BEFORE.iter().find(|(id, ..)| *id == "solovey").unwrap().2;
-        assert!(begin(before.iter().find(|f| f.name == "model.safetensors").unwrap().sha256.unwrap()));
+        assert!(kept("vocab.json", before.iter().find(|f| f.name == "vocab.json").unwrap().sha256.unwrap()));
+        // It may be half of 1.0's as well as of 1.1's.
+        assert!(!kept("model.safetensors", built_in.files[0].sha256.unwrap()));
     }
 
     #[test]

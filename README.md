@@ -207,7 +207,7 @@ The Models panel detects your GPU and VRAM, recommends a setup, and labels every
 
 | Model | Download | Peak VRAM | CPU RAM | Notes |
 |---|---|---|---|---|
-| [Solovey 1.1](https://huggingface.co/qqqnnnttt/Solovey) | 2.3 GB | 3.5 GB | 4.0 GB | **Default** wherever it fits. Music Lyrics fine-tuned on rap. Loses its place least on JamendoLyrics and transcribes best in our tests |
+| [Solovey 1.1](https://huggingface.co/qqqnnnttt/Solovey) | 2.5 GB | 3.9 GB | 4.4 GB | **Default** wherever it fits. Music Lyrics fine-tuned on rap. Tells adlibs from the lead. Loses its place least on JamendoLyrics and transcribes best in our tests |
 | [Solovey 1.0](https://huggingface.co/qqqnnnttt/Solovey/tree/v1.0) | 2.3 GB | 3.5 GB | 4.0 GB | The first Solovey, for those who prefer it. Times words about as well and gets more letters wrong |
 | Omnilingual 300M | 1.3 GB | 2.5 GB | 3.1 GB | **Default** on small GPUs and slow CPUs |
 | Omnilingual 1B | 2.0 GB | 3.5 GB | 6.9 GB | The one to choose for scripts Solovey doesn't know |
@@ -230,7 +230,7 @@ On dedicated GPUs, 2 GB is kept free for the desktop. A model that doesn't fit r
 
 Installed models update by themselves. Ten seconds after it starts, and once a day while it runs, the app looks for newer versions and downloads them in the background. The old version keeps working until the new one is complete and its checksums match, and it is never replaced while a song syncs. Only files that changed are downloaded. An update that would leave less than 1 GB free is skipped, and so is a model whose folder is a link to somewhere else. Songs you synced before keep their times.
 
-- **Solovey** follows [its page](https://huggingface.co/qqqnnnttt/Solovey), so improved versions arrive without a new version of the app. A Solovey from before version 0.12.0 becomes 1.1 this way. **Solovey 1.0** is a model of its own in the list and never changes.
+- **Solovey** follows [its page](https://huggingface.co/qqqnnnttt/Solovey), so improved versions arrive without a new version of the app. A Solovey from before version 0.12.0 becomes 1.1 this way, and a 1.1 from 0.12.0 gets its output for adlibs. **Solovey 1.0** is a model of its own in the list and never changes.
 - **Models you added** from Hugging Face or ModelScope follow the page they came from. To stay at one version, add the model with a link to a commit (`https://huggingface.co/owner/name/tree/<commit>`).
 - **The other models** stay at the version tested with the app and change only when the app does.
 

@@ -122,15 +122,18 @@ const SOLOVEY_1: &[RemoteFile] = &[
 ];
 
 const SOLOVEY_1_1: &[RemoteFile] = &[
-    RemoteFile { name: "model.safetensors", url: hf!("qqqnnnttt/Solovey", "0179f2ccec3f2cea46bc4ce2f697dbc23038aded", "model.safetensors"), size: 2_325_850_852, sha256: Some("47038dbd4616866bef5335dd6feb9d5849555b1cedf3c25e268adcddb82eeb06") },
-    RemoteFile { name: "config.json", url: hf!("qqqnnnttt/Solovey", "0179f2ccec3f2cea46bc4ce2f697dbc23038aded", "config.json"), size: 1_913, sha256: Some("e2770287e26c70add18c76dadc542aef7a8e28cbf405185e2042264da174faf4") },
-    RemoteFile { name: "vocab.json", url: hf!("qqqnnnttt/Solovey", "0179f2ccec3f2cea46bc4ce2f697dbc23038aded", "vocab.json"), size: 12_488, sha256: Some("2d9fa2ffb8a0b24ddc33cd30b6a7217dcda08a0a55115d50df9cd9ee23aae6ff") },
+    RemoteFile { name: "model.safetensors", url: hf!("qqqnnnttt/Solovey", "2387f70951928cd2a12c27c5ca0a1a5799c207c3", "model.safetensors"), size: 2_325_850_852, sha256: Some("47038dbd4616866bef5335dd6feb9d5849555b1cedf3c25e268adcddb82eeb06") },
+    RemoteFile { name: "config.json", url: hf!("qqqnnnttt/Solovey", "2387f70951928cd2a12c27c5ca0a1a5799c207c3", "config.json"), size: 1_913, sha256: Some("e2770287e26c70add18c76dadc542aef7a8e28cbf405185e2042264da174faf4") },
+    RemoteFile { name: "vocab.json", url: hf!("qqqnnnttt/Solovey", "2387f70951928cd2a12c27c5ca0a1a5799c207c3", "vocab.json"), size: 12_488, sha256: Some("2d9fa2ffb8a0b24ddc33cd30b6a7217dcda08a0a55115d50df9cd9ee23aae6ff") },
+    // Last, so that the ones before it are all of 1.1 as 0.12.0 came with it.
+    RemoteFile { name: "adlibs.safetensors", url: hf!("qqqnnnttt/Solovey", "2387f70951928cd2a12c27c5ca0a1a5799c207c3", "adlibs.safetensors"), size: 195_348_138, sha256: Some("482429afa78f8f1e338d167dc03f7cd927daa050f8992879ed4703a914346330") },
 ];
 
-/// Versions of built-in models from before folders said which one they hold (up to 0.11): the model's id, their
-/// name and files. When the catalog moves on from one of those, it goes here, so that people who have it can keep
-/// using it until the new one is there. They run like the catalog's version, so its `kind` has to fit them too.
-pub(crate) static BEFORE: &[(&str, &str, &[RemoteFile])] = &[("solovey", "Solovey 1.0", SOLOVEY_1)];
+/// Earlier versions of built-in models, for folders that don't say which one they hold (from up to 0.11, or put there
+/// by hand): the model's id, their name and files. When the catalog moves on from one, it goes here, so that people who
+/// have it can keep using it until the new one is there. They run like the catalog's version, so its `kind` has to fit
+/// them too.
+pub(crate) static BEFORE: &[(&str, &str, &[RemoteFile])] = &[("solovey", "Solovey 1.0", SOLOVEY_1), ("solovey", "Solovey 1.1", SOLOVEY_1_1.split_at(3).0)];
 
 pub static CATALOG: &[Model] = &[
     Model {
@@ -138,11 +141,11 @@ pub static CATALOG: &[Model] = &[
         name: "Solovey 1.1",
         role: Role::Aligner,
         kind: Kind::Aligner(Ctc { input: Input::Fbank, blank: 0, holds: false, late: 1, knows_music: true }),
-        description: "Music Lyrics fine-tuned on rap. Hears lyrics best of all in our tests and works on the full mix, without vocal separation. Knows the same characters as Music Lyrics.",
+        description: "Music Lyrics fine-tuned on rap. Hears lyrics best of all in our tests and works on the full mix, without vocal separation. Tells adlibs from the lead, to time them better. Knows the same characters as Music Lyrics.",
         files: SOLOVEY_1_1,
-        vram_mb: 3_500,
-        ram_mb: 4_000,
-        cpu_secs_per_min: 20,
+        vram_mb: 3_900,
+        ram_mb: 4_400,
+        cpu_secs_per_min: 23,
         license: "MIT",
         languages: "Latin, Cyrillic, Greek, Arabic, Hebrew, Thai, Japanese, Korean and common Chinese characters",
         entry: "model.safetensors",
