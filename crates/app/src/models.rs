@@ -96,6 +96,14 @@ fn pick<'a>(entries: &'a [Entry], role: Role, chosen: Option<&str>) -> Option<&'
     chosen.or_else(|| of_role().find(|e| e.fit == Fit::Recommended)).or_else(|| of_role().next())
 }
 
+/// The chosen aligner if the catalogue still has it, else the one to start with on this machine.
+fn aligner<'a>(entries: &'a [Entry], chosen: Option<&str>, system: &SystemInfo) -> Option<&'a Entry> {
+    let aligners = || entries.iter().filter(|e| e.model.role == Role::Aligner);
+    let installed: Vec<_> = aligners().filter(|e| e.installed).map(|e| e.model.id).collect();
+    let chosen = chosen.filter(|id| aligners().any(|e| e.model.id == *id));
+    pick(entries, Role::Aligner, chosen.or_else(|| system.default_aligner(&installed)))
+}
+
 /// The `main` model, then the installed ones of its role among `also`.
 fn asked<'a>(entries: &'a [Entry], main: &'a Entry, also: &[String]) -> Vec<&'a Entry> {
     let others = entries.iter().filter(|e| e.model.role == main.model.role && e.model.id != main.model.id && e.installed && also.iter().any(|id| id == e.model.id));
@@ -214,7 +222,7 @@ impl Models {
     }
 
     pub fn aligner(&self, cx: &App) -> Option<&Entry> {
-        pick(&self.entries, Role::Aligner, prefs::get(cx).aligner.as_deref())
+        aligner(&self.entries, prefs::get(cx).aligner.as_deref(), self.system?)
     }
 
     /// None when the user wants no vocal separation.
@@ -489,5 +497,19 @@ mod tests {
         assert_eq!(id(Some("gone")), Some(aligners[1]));
         assert_eq!(id(None), Some(aligners[1]));
         assert_eq!(pick(&entries, Role::Separator, None).map(|e| e.model.id), None);
+    }
+
+    #[test]
+    fn without_a_choice_a_downloaded_aligner_is_used_until_the_recommended_one_is_there() {
+        let system = SystemInfo { cpu_threads: 32, ram_mb: 64_000, ..system::detect() };
+        let id = |solovey, omni, chosen| {
+            let entries = [entry("omni-300m", Fit::Good, omni), entry("omni-1b", Fit::Good, omni), entry("solovey", Fit::Recommended, solovey), entry("solovey-1", Fit::Good, false)];
+            aligner(&entries, chosen, &system).map(|e| e.model.id).unwrap()
+        };
+        assert_eq!(id(false, false, None), "solovey");
+        assert_eq!(id(false, true, None), "omni-1b", "what worked before an update of the app still does");
+        assert_eq!(id(true, true, None), "solovey");
+        assert_eq!(id(true, true, Some("solovey-1")), "solovey-1");
+        assert_eq!(id(true, true, Some("gone")), "solovey");
     }
 }

@@ -121,10 +121,16 @@ const SOLOVEY_1: &[RemoteFile] = &[
     RemoteFile { name: "vocab.json", url: hf!("qqqnnnttt/Solovey", "c26d3990a4f981bb326e7ad178807dce3ce5c70b", "vocab.json"), size: 12_488, sha256: Some("2d9fa2ffb8a0b24ddc33cd30b6a7217dcda08a0a55115d50df9cd9ee23aae6ff") },
 ];
 
+const SOLOVEY_1_1: &[RemoteFile] = &[
+    RemoteFile { name: "model.safetensors", url: hf!("qqqnnnttt/Solovey", "0179f2ccec3f2cea46bc4ce2f697dbc23038aded", "model.safetensors"), size: 2_325_850_852, sha256: Some("47038dbd4616866bef5335dd6feb9d5849555b1cedf3c25e268adcddb82eeb06") },
+    RemoteFile { name: "config.json", url: hf!("qqqnnnttt/Solovey", "0179f2ccec3f2cea46bc4ce2f697dbc23038aded", "config.json"), size: 1_913, sha256: Some("e2770287e26c70add18c76dadc542aef7a8e28cbf405185e2042264da174faf4") },
+    RemoteFile { name: "vocab.json", url: hf!("qqqnnnttt/Solovey", "0179f2ccec3f2cea46bc4ce2f697dbc23038aded", "vocab.json"), size: 12_488, sha256: Some("2d9fa2ffb8a0b24ddc33cd30b6a7217dcda08a0a55115d50df9cd9ee23aae6ff") },
+];
+
 /// Versions of built-in models from before folders said which one they hold (up to 0.11): the model's id, their
 /// name and files. When the catalog moves on from one of those, it goes here, so that people who have it can keep
 /// using it until the new one is there. They run like the catalog's version, so its `kind` has to fit them too.
-pub(crate) static BEFORE: &[(&str, &str, &[RemoteFile])] = &[("solovey", "Solovey", SOLOVEY_1)];
+pub(crate) static BEFORE: &[(&str, &str, &[RemoteFile])] = &[("solovey", "Solovey 1.0", SOLOVEY_1)];
 
 pub static CATALOG: &[Model] = &[
     Model {
@@ -150,7 +156,7 @@ pub static CATALOG: &[Model] = &[
         name: "Omnilingual 1B",
         role: Role::Aligner,
         kind: OMNILINGUAL,
-        description: "Omnilingual ASR 1B (fp16 weights). The best all-rounder in our tests on fast, mumbled and non-English rap.",
+        description: "Omnilingual ASR 1B (fp16 weights). The one to choose for lyrics in scripts Solovey doesn't know. Places most words very closely, but loses its place in a song more often.",
         files: &[
             RemoteFile { name: "model.onnx", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "fp16/model.onnx"), size: 1_327_125, sha256: Some("0940bddb44754fc3bc31860f4034eacb8e077a2b7b1fe9abd2184d2330bd7f64") },
             RemoteFile { name: "model.onnx.data", url: hf!("EmreAkgul/omniASR-CTC-1B-v2-ONNX", "55ee8ae7d0b566aa87c78276f8dc37103896e56c", "fp16/model.onnx.data"), size: 1_987_614_912, sha256: Some("8a27d62d90f8956de3ffa7eb7c4ce6807d6b34997152c1293c26415fce23d0a7") },
@@ -223,10 +229,25 @@ pub static CATALOG: &[Model] = &[
     },
     Model {
         id: "solovey",
-        name: "Solovey",
+        name: "Solovey 1.1",
         role: Role::Aligner,
         kind: Kind::Aligner(Ctc { input: Input::Fbank, blank: 0, holds: false, late: 1, knows_music: true }),
         description: "Music Lyrics fine-tuned on rap. Hears lyrics best of all in our tests and works on the full mix, without vocal separation. Knows the same characters as Music Lyrics.",
+        files: SOLOVEY_1_1,
+        vram_mb: 3_500,
+        ram_mb: 4_000,
+        cpu_secs_per_min: 20,
+        license: "MIT",
+        languages: "Latin, Cyrillic, Greek, Arabic, Hebrew, Thai, Japanese, Korean and common Chinese characters",
+        entry: "model.safetensors",
+        source: None,
+    },
+    Model {
+        id: "solovey-1",
+        name: "Solovey 1.0",
+        role: Role::Aligner,
+        kind: Kind::Aligner(Ctc { input: Input::Fbank, blank: 0, holds: false, late: 1, knows_music: true }),
+        description: "The first Solovey, for those who prefer it: it is never updated to a later one. Times words about as well as 1.1 but gets more letters wrong.",
         files: SOLOVEY_1,
         vram_mb: 3_500,
         ram_mb: 4_000,

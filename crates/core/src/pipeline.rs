@@ -421,6 +421,15 @@ impl Pipeline {
         Ok(agree::settle(runs.collect::<Result<_>>()?))
     }
 
+    /// What to tell the user when no aligner asked knows the script most of `lines` are in.
+    pub fn unknown_script(&self, lines: &[LineText]) -> Option<String> {
+        let words: Vec<&String> = lines.iter().flat_map(|l| l.words.iter().chain(&l.background)).filter(|w| w.chars().any(char::is_alphabetic)).collect();
+        let reads = |ear: &Ear| words.iter().filter(|w| ear.alphabet.knows(w)).count() * 2 >= words.len();
+        let ear = self.ears.first().filter(|_| !self.ears.iter().any(reads))?;
+        let name = models::get(&ear.heard.model.id).map_or("The aligner", |m| m.name);
+        Some(format!("{name} doesn't know the script of these lyrics and read them spelled in letters it knows, so words may be misplaced. The Omnilingual models know more scripts."))
+    }
+
     /// The audio `req`'s emissions came from: the separated vocals, or the mix when there is no separator.
     pub fn voice(&self, req: &Request) -> Option<&Audio> {
         match &req.separator {

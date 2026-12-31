@@ -232,10 +232,11 @@ pub fn align(job: AlignJob, cancel: &Cancel, progress: &mut dyn FnMut(Stage, f32
     let pipeline = engine.pipeline();
     let request = Request { audio: job.audio, aligners: job.aligners, separator: job.separator, stems: job.stems };
     pipeline.emissions(&request, cancel.flag(), progress)?;
-    let notices = pipeline.take_notices();
+    let mut notices = pipeline.take_notices();
     progress(Stage::Aligning, 0.0);
     let (ids, texts): (Vec<String>, Vec<LineText>) = job.lines.into_iter().unzip();
     let times = pipeline.align(&texts, job.range, &mut |p| progress(Stage::Aligning, p))?;
+    notices.extend(pipeline.unknown_script(&texts));
     Ok(Aligned { lines: ids.into_iter().zip(times).collect(), notices })
 }
 

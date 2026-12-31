@@ -191,20 +191,31 @@ impl Alphabet {
 
     pub fn tokenize(&self, word: &str) -> Vec<u32> {
         let lower = word.replace(['’', '‘', 'ʼ'], "'").to_lowercase();
-        let lookup = |c: char| self.chars.get(&c).or_else(|| c.to_uppercase().next().and_then(|u| self.chars.get(&u))).copied();
-        // A character the vocabulary lacks is written with the ones it has: without its accents, taken apart
-        // (Hangul syllables), or else romanized.
+        // A character of a script the vocabulary lacks is romanized.
         let spell = |c: char| -> Vec<u32> {
-            if let Some(id) = lookup(c) {
-                return vec![id];
-            }
-            if !c.is_alphanumeric() {
-                return Vec::new();
-            }
-            let parts: Vec<u32> = DecomposingNormalizerBorrowed::new_nfkd().normalize_iter(std::iter::once(c)).filter_map(lookup).collect();
-            if parts.is_empty() { deunicode::deunicode_char(c).unwrap_or("").to_lowercase().chars().filter_map(lookup).collect() } else { parts }
+            let own = self.letters(c);
+            if own.is_empty() && c.is_alphanumeric() { deunicode::deunicode_char(c).unwrap_or("").to_lowercase().chars().filter_map(|c| self.letter(c)).collect() } else { own }
         };
         lower.chars().flat_map(spell).collect()
+    }
+
+    fn letter(&self, c: char) -> Option<u32> {
+        self.chars.get(&c).or_else(|| c.to_uppercase().next().and_then(|u| self.chars.get(&u))).copied()
+    }
+
+    /// A character written with those of its own script that the vocabulary has: itself, or else without its accents or
+    /// taken apart (Hangul syllables).
+    fn letters(&self, c: char) -> Vec<u32> {
+        match self.letter(c) {
+            Some(id) => vec![id],
+            None if c.is_alphanumeric() => DecomposingNormalizerBorrowed::new_nfkd().normalize_iter(std::iter::once(c)).filter_map(|c| self.letter(c)).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether it can write `word` in the script it is in.
+    pub fn knows(&self, word: &str) -> bool {
+        word.to_lowercase().chars().filter(|c| c.is_alphabetic()).all(|c| !self.letters(c).is_empty())
     }
 
     /// What the model hears, ignoring the lyrics: best class per frame, repeats collapsed, blanks dropped.
@@ -423,4 +434,17 @@ fn place(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_script_it_lacks_is_told_from_accents_it_lacks() {
+        let latin = Alphabet::new(["", "a", "e", "m", "n", "s", "t", "'"].map(String::from).to_vec());
+        assert!(["Même", "n'est", "2026!", "—"].iter().all(|w| latin.knows(w)));
+        assert!(["नमस्ते", "мене"].iter().all(|w| !latin.knows(w)));
+        assert!(!latin.tokenize("мене").is_empty(), "it is read romanized all the same");
+    }
 }

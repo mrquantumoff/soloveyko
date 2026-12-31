@@ -21,7 +21,7 @@ use soloveyko_core::transcribe::{LANGUAGES, Language};
 use soloveyko_core::words::{self, Correction};
 
 /// What asking several aligners brings, measured on JamendoLyrics.
-pub const SEVERAL_ALIGNERS: &str = "Aligner model, or several separated by commas. Three settle on the median time, which put 89.0% of words within 0.1 s, against 85.9% for Music Lyrics alone. Two don't time words better, but they flagged 80 of 95 badly placed words for review, against 21 of 102 for one. Each one adds to the time a song takes [default: the one recommended for this computer]";
+pub const SEVERAL_ALIGNERS: &str = "Aligner model, or several separated by commas. Three settle on the median time, which put 89.0% of words within 0.1 s, against 85.9% for Music Lyrics alone. Two don't time words better, but they flagged 80 of 95 badly placed words for review, against 21 of 102 for one. Each one adds to the time a song takes [default: the one recommended for this computer, or until it is downloaded another that is]";
 
 pub const SEVERAL_TRANSCRIBERS: &str = "Transcriber model, or several separated by commas. With two, only corrections that both heard are kept: a third fewer needless ones (67 against 99 on 727 good lines), and slightly fewer mistakes found (137 of 174 against 145) [default: the first downloaded one that knows the language]";
 

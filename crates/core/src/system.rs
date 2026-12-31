@@ -141,7 +141,7 @@ pub fn detect() -> SystemInfo {
 /// "fits" on paper fails mid-run (Omnilingual 7B on a 16 GB card with a busy desktop does).
 const DESKTOP_RESERVE_MB: u64 = 2_048;
 
-/// Below this many CPU threads, Omnilingual 1B takes minutes per song on the CPU.
+/// Below this many CPU threads, the larger aligners take over a minute per song on the CPU.
 const FAST_CPU_THREADS: usize = 12;
 
 impl SystemInfo {
@@ -200,39 +200,37 @@ impl SystemInfo {
 
     /// The default model for a role on this machine.
     ///
-    /// On 18 hard-to-understand rap songs, Omnilingual 1B and 3B put 88% of words within 50 ms of each
-    /// other and tie on line timing, while 1B runs twice as fast, transcribes sung vocals better and its
-    /// confidence scores flag far fewer words for review. 7B scored lowest. So 1B is the default wherever
-    /// it runs comfortably, and 300M covers small GPUs and slow CPUs.
+    /// Solovey hears sung words best and loses its place least in our tests, so it is the default wherever it runs
+    /// comfortably, and Omnilingual 300M covers small GPUs and slow CPUs.
     pub fn recommended(&self, role: Role) -> Option<&'static str> {
         match role {
             Role::Aligner => {
-                let one_b = crate::models::get("omni-1b")?;
-                let fast_cpu = self.cpu_threads >= FAST_CPU_THREADS && one_b.ram_mb as u64 <= self.ram_mb / 2;
-                Some(if self.device_for(one_b) == Device::Gpu || fast_cpu { "omni-1b" } else { "omni-300m" })
+                let solovey = crate::models::get("solovey")?;
+                let fast_cpu = self.cpu_threads >= FAST_CPU_THREADS && solovey.ram_mb as u64 <= self.ram_mb / 2;
+                Some(if self.device_for(solovey) == Device::Gpu || fast_cpu { solovey.id } else { "omni-300m" })
             }
             Role::Separator => Some("mdx-voc-ft"),
             Role::Transcriber => Some("cohere-transcribe"),
             Role::Voice => Some(crate::singers::MODEL),
         }
     }
+
+    /// The aligner to use when none was chosen: the recommended one, or until that is downloaded one of the
+    /// `installed`. What earlier versions recommended comes before what somebody may only have tried.
+    pub fn default_aligner(&self, installed: &[&'static str]) -> Option<&'static str> {
+        let recommended = self.recommended(Role::Aligner)?;
+        let known = [recommended, "omni-1b", "omni-300m"].into_iter().find(|id| installed.contains(id));
+        known.or_else(|| installed.first().copied()).or(Some(recommended))
+    }
 }
 
 fn recommendation_text(info: &SystemInfo) -> String {
     let Some(aligner) = info.recommended(Role::Aligner).and_then(crate::models::get) else { return String::new() };
     let gpu = info.gpus.iter().max_by_key(|g| g.vram_mb.unwrap_or(0));
-    let vram_gb = info.usable_vram_mb() as f64 / 1024.0;
     match gpu {
         Some(g) if info.device_for(aligner) == Device::Gpu => format!(
-            "{}: {} runs on the GPU via {} with MDX-Net vocal separation. {}",
-            g.name,
-            aligner.name,
-            info.gpu_backend,
-            if vram_gb >= 8.0 {
-                format!("Omnilingual 3B also fits in your {vram_gb:.0} GB of usable memory; it times words the same as 1B in our tests and is slower.")
-            } else {
-                "It knows the most languages and places words well for its speed.".into()
-            }
+            "{}: {} runs on the GPU via {} with MDX-Net vocal separation. It hears sung words best in our tests. For scripts it doesn't know, choose an Omnilingual model.",
+            g.name, aligner.name, info.gpu_backend
         ),
         Some(g) => format!("{} has too little free memory for the larger models, so {} runs on the CPU with MDX-Net.", g.name, aligner.name),
         None => format!("No GPU detected; {} with MDX-Net runs on the CPU ({} threads).", aligner.name, info.cpu_threads),
@@ -245,4 +243,33 @@ pub fn fits(info: &SystemInfo) -> Vec<(&'static Model, Fit, String)> {
         let (fit, why) = info.fit(m);
         (m, fit, why)
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn computer(vram_mb: u64, cpu_threads: usize, ram_mb: u64) -> SystemInfo {
+        let gpu = Gpu { name: "GPU".into(), vendor: "", vram_mb: Some(vram_mb), unified_memory: false };
+        SystemInfo { gpus: vec![gpu], cpu_threads, ram_mb, ..detect() }
+    }
+
+    #[test]
+    fn solovey_is_the_default_wherever_it_runs_comfortably() {
+        let aligner = |vram, threads, ram| computer(vram, threads, ram).recommended(Role::Aligner);
+        if !crate::engine::GPU_BACKENDS.is_empty() {
+            assert_eq!(aligner(8_192, 4, 8_000), Some("solovey"));
+        }
+        assert_eq!(aligner(2_048, 16, 32_000), Some("solovey"));
+        assert_eq!(aligner(2_048, 4, 8_000), Some("omni-300m"));
+    }
+
+    #[test]
+    fn a_default_that_isnt_downloaded_yet_doesnt_stop_another_one() {
+        let default = |installed: &[&'static str]| computer(8_192, 16, 32_000).default_aligner(installed);
+        assert_eq!(default(&[]), Some("solovey"));
+        assert_eq!(default(&["music-lyrics", "omni-300m", "omni-1b"]), Some("omni-1b"));
+        assert_eq!(default(&["music-lyrics"]), Some("music-lyrics"));
+        assert_eq!(default(&["omni-1b", "solovey"]), Some("solovey"));
+    }
 }

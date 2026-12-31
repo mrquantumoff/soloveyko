@@ -387,7 +387,10 @@ pub fn resolve_models_with(
 ) -> Result<(Vec<String>, Option<String>)> {
     let chosen = match aligner {
         Some(ids) => ids,
-        None => system.recommended(Role::Aligner).context("no aligner recommended for this machine")?,
+        None => {
+            let installed: Vec<_> = models::all().into_iter().filter(|m| m.role == Role::Aligner && m.installed()).map(|m| m.id).collect();
+            system.default_aligner(&installed).context("no aligner recommended for this machine")?
+        }
     };
     let mut aligners: Vec<String> = Vec::new();
     for id in chosen.split(',').map(str::trim).filter(|id| !id.is_empty()) {
@@ -651,13 +654,14 @@ pub fn sync_song(
         stems: opts.stems.clone(),
     };
     let em_res = pipeline.emissions(&req, cancel, progress).map(|_| ());
-    let notices = pipeline.take_notices();
+    let mut notices = pipeline.take_notices();
     em_res?;
     progress(Stage::Aligning, 0.0);
     let em = pipeline.cached().context("emissions missing after computation")?;
     let duration = em.duration();
     let texts: Vec<_> = line_inputs.iter().map(|(_, t)| t.clone()).collect();
     let times = pipeline.align(&texts, None, &mut |p| progress(Stage::Aligning, p))?;
+    notices.extend(pipeline.unknown_script(&texts));
     let paired: Vec<(String, _)> = line_inputs.into_iter().map(|(id, _)| id).zip(times).collect();
     let report = ops::apply_aligned(&mut doc, &paired);
     if report.timed_words == 0 {
@@ -754,13 +758,14 @@ pub fn realign_song(
         stems: opts.stems.clone(),
     };
     let em_res = pipeline.emissions(&req, cancel, progress).map(|_| ());
-    let notices = pipeline.take_notices();
+    let mut notices = pipeline.take_notices();
     em_res?;
     progress(Stage::Aligning, 0.0);
     let em = pipeline.cached().context("emissions missing after computation")?;
     let range = opts.explicit_range.unwrap_or_else(|| ops::realign_range(&doc, &opts.line_ids, em.duration()));
     let texts: Vec<_> = line_inputs.iter().map(|(_, t)| t.clone()).collect();
     let times = pipeline.align(&texts, Some(range), &mut |p| progress(Stage::Aligning, p))?;
+    notices.extend(pipeline.unknown_script(&texts));
     let paired: Vec<(String, _)> = line_inputs.into_iter().map(|(id, _)| id).zip(times).collect();
     let lines_realigned = paired.len();
     let report = ops::apply_aligned(&mut doc, &paired);
