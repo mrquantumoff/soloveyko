@@ -6,7 +6,7 @@ A desktop app that turns plain lyrics into word-synced Apple Music TTML. The ali
 
 1. Open the song's audio, or paste a Spotify or YouTube link (see [Songs from links](#songs-from-links)).
 2. Paste or import the lyrics, or let the app write them from the song (see [Lyrics from the song](#lyrics-from-the-song)). It reads plain text, LRC or TTML. `[Chorus]` headers name sections and `(parentheses)` mark backing vocals, in LRC too. Punctuation standing on its own, like the dash in `one — two`, joins the word next to it in any language.
-3. Press **Sync**. The app strips the beat with UVR MDX-Net, runs Meta's Omnilingual CTC model and force-aligns every word.
+3. Press **Sync**. The app strips the beat with UVR MDX-Net, listens with [Solovey](https://huggingface.co/qqqnnnttt/Solovey), a model trained on songs, and force-aligns every word.
    Lyrics that are already line-synced (LRC, or TTML with line times) sync more accurately, see [Line-synced lyrics](#line-synced-lyrics).
 4. Fix what needs fixing on the waveform timeline (see [Editing](#editing)).
 5. Save or export the TTML.
@@ -207,12 +207,13 @@ The Models panel detects your GPU and VRAM, recommends a setup, and labels every
 
 | Model | Download | Peak VRAM | CPU RAM | Notes |
 |---|---|---|---|---|
-| Omnilingual 300M | 1.3 GB | 2.5 GB | 3.1 GB | Small GPUs and slow CPUs |
-| Omnilingual 1B | 2.0 GB | 3.5 GB | 6.9 GB | **Default** wherever it fits |
+| [Solovey 1.1](https://huggingface.co/qqqnnnttt/Solovey) | 2.3 GB | 3.5 GB | 4.0 GB | **Default** wherever it fits. Music Lyrics fine-tuned on rap. Loses its place least on JamendoLyrics and transcribes best in our tests |
+| [Solovey 1.0](https://huggingface.co/qqqnnnttt/Solovey/tree/v1.0) | 2.3 GB | 3.5 GB | 4.0 GB | The first Solovey, for those who prefer it. Times words about as well and gets more letters wrong |
+| Omnilingual 300M | 1.3 GB | 2.5 GB | 3.1 GB | **Default** on small GPUs and slow CPUs |
+| Omnilingual 1B | 2.0 GB | 3.5 GB | 6.9 GB | The one to choose for scripts Solovey doesn't know |
 | Omnilingual 3B | 6.2 GB | 7.6 GB | 17 GB | Same word timing as 1B, slower |
 | Omnilingual 7B | 13.1 GB | 14.5 GB | 35 GB | No accuracy gain in our tests |
 | Music Lyrics (w2v-BERT) | 2.3 GB | 3.5 GB | 4.0 GB | Trained on songs. On JamendoLyrics it loses its place less than Omnilingual and hears the words better |
-| [Solovey](https://huggingface.co/qqqnnnttt/Solovey) | 2.3 GB | 3.5 GB | 4.0 GB | Music Lyrics fine-tuned on rap. Loses its place least on JamendoLyrics and transcribes best in our tests |
 | UVR MDX-Net Voc FT | 67 MB | 2.6 GB | 2.5 GB | **Default** vocal separation before alignment |
 | UVR MDX-Net Kim Vocal 2 | 67 MB | 2.6 GB | 2.5 GB | Same network as Voc FT, trained separately; same timing in our tests |
 | BS-RoFormer (viperx 1297) | 645 MB | 11 GB | 8.9 GB | Much cleaner vocals (character error rate 51.6% vs 60.0%), same line timing, about 7× slower |
@@ -221,13 +222,15 @@ The Models panel detects your GPU and VRAM, recommends a setup, and labels every
 | Qwen3-ASR 1.7B | 2.5 GB | 3.2 GB | 3.6 GB | Writes 30 languages, Turkish and Russian among them, and a rough Ukrainian |
 | ReDimNet-M | 20 MB | none | 0.2 GB | Tells two singers apart. Always runs on the CPU |
 
+Until the default aligner is downloaded, one that you already have is used, and an aligner you chose stays chosen. When lyrics are in a script the aligner doesn't know, it reads them spelled in letters it does know, and the app says so.
+
 On dedicated GPUs, 2 GB is kept free for the desktop. A model that doesn't fit runs on the CPU, and the app shows a notice if a GPU run fails and falls back.
 
 ### Updates to models
 
 Installed models update by themselves. Ten seconds after it starts, and once a day while it runs, the app looks for newer versions and downloads them in the background. The old version keeps working until the new one is complete and its checksums match, and it is never replaced while a song syncs. Only files that changed are downloaded. An update that would leave less than 1 GB free is skipped, and so is a model whose folder is a link to somewhere else. Songs you synced before keep their times.
 
-- **Solovey** follows [its page](https://huggingface.co/qqqnnnttt/Solovey), so improved versions arrive without a new version of the app.
+- **Solovey** follows [its page](https://huggingface.co/qqqnnnttt/Solovey), so improved versions arrive without a new version of the app. A Solovey from before version 0.12.0 becomes 1.1 this way. **Solovey 1.0** is a model of its own in the list and never changes.
 - **Models you added** from Hugging Face or ModelScope follow the page they came from. To stay at one version, add the model with a link to a commit (`https://huggingface.co/owner/name/tree/<commit>`).
 - **The other models** stay at the version tested with the app and change only when the app does.
 
@@ -273,28 +276,34 @@ Hand-timed words are a finer test. We scored 24 songs of [JamendoLyrics](https:/
 | 1B | MDX-Net Voc FT | 68.8% | 88.6% | 96.8% | 79.0% | 23.0% | ~6 s |
 | Music Lyrics | None | 66.6% | 88.2% | 98.7% | 74.8% | 14.1% | ~3 s |
 | Music Lyrics | MDX-Net Voc FT | 65.7% | 88.7% | 99.2% | 80.8% | 11.9% | ~7 s |
-| Solovey | None | 64.7% | 90.6% | 99.4% | 75.5% | 11.5% | ~3 s |
-| Solovey | MDX-Net Voc FT | 64.2% | 90.4% | 99.5% | 80.8% | 9.8% | ~7 s |
+| Solovey 1.0 | None | 64.6% | 90.6% | 99.4% | 75.6% | 11.5% | ~3 s |
+| Solovey 1.0 | MDX-Net Voc FT | 64.2% | 90.4% | 99.5% | 80.8% | 9.7% | ~7 s |
+| Solovey 1.1 | None | 63.2% | 90.7% | 99.3% | 74.8% | 11.1% | ~3 s |
+| Solovey 1.1 | MDX-Net Voc FT | 62.9% | 90.8% | 99.5% | 80.3% | 9.9% | ~7 s |
 
-Mel-Band RoFormer was last scored in version 0.10.0. There it got fewer letters wrong than Voc FT did (19.2% against 23.0% for 1B, 11.9% against 13.1% for Music Lyrics, 9.8% against 11.1% for Solovey) and timed words about as well, in about 17 s per song.
+Solovey 1.1 puts words about 5 ms earlier than 1.0, which is why slightly fewer are within 50 ms. The other differences between the two on these songs could be chance.
 
-Word starts are first found by the aligner, then moved by a small network that listens to the sound around them. Word ends come from how loud the voice is. Both were fitted on the other 55 songs of JamendoLyrics, never on these 24, but the same people timed all of them. So we also checked the starts on a sample of GTSinger, timed by others: the network took Solovey's starts within 50 ms from 49% to 54%, and within 100 ms from 74% to 78%.
+Mel-Band RoFormer was last scored in version 0.10.0. There it got fewer letters wrong than Voc FT did (19.2% against 23.0% for 1B, 11.9% against 13.1% for Music Lyrics, 9.8% against 11.1% for Solovey 1.0) and timed words about as well, in about 17 s per song.
 
-1B puts the most words within 50 ms, but it loses its place more often: 3.2% of its words are more than a second off, against about 1% for Music Lyrics and 0.5% for Solovey. Those two also hear the words well enough in the full mix to need no vocal separation. So try them on songs where 1B loses its place. The training songs of Music Lyrics aren't published, so some of these may be among them.
+Word starts are first found by the aligner, then moved by a small network that listens to the sound around them. Word ends come from how loud the voice is. Both were fitted on the other 55 songs of JamendoLyrics, never on these 24, but the same people timed all of them. So we also checked the starts on a sample of GTSinger, timed by others: the network took Solovey 1.0's starts within 50 ms from 49% to 54%, and within 100 ms from 74% to 78%.
 
-Solovey is Music Lyrics fine-tuned on rap, and the better of the two to try. On songs it wasn't trained on, it gets fewer letters wrong than Music Lyrics:
+Omnilingual 1B puts the most words within 50 ms, but it loses its place more often: 3.2% of its words are more than a second off, against about 1% for Music Lyrics and 0.5% for Solovey. Those two also hear the words well enough in the full mix to need no vocal separation. The training songs of Music Lyrics aren't published, so some of these may be among them.
 
-| Language | Songs | Music Lyrics | Solovey |
-|---|---|---|---|
-| English | 207 | 28.4% | 18.7% |
-| Ukrainian | 24 | 30.4% | 15.4% |
-| German | 12 | 24.7% | 13.3% |
-| Russian | 23 | 7.9% | 7.4% |
-| Turkish | 30 | 16.8% | 13.5% |
+Solovey is Music Lyrics fine-tuned on rap. On songs it wasn't trained on, it gets fewer letters wrong than Music Lyrics, and version 1.1 fewer than 1.0:
 
-It also loses its place less: with no separation, 90 of the 5,797 JamendoLyrics words are more than 0.3 s off, against 154. 77 of those 90 are flagged for review, among 3.9% of all words.
+| Language | Songs | Music Lyrics | Solovey 1.0 | Solovey 1.1 |
+|---|---|---|---|---|
+| English | 207 | 28.4% | 18.7% | 18.2% |
+| Ukrainian | 24 | 30.4% | 15.4% | 13.3% |
+| German | 12 | 24.7% | 13.3% | 12.7% |
+| Russian | 23 | 7.9% | 7.4% | 6.8% |
+| Turkish | 28 | 17.1% | 13.7% | 12.9% |
 
-1B stays the default because it knows the characters of 1,600+ languages. Music Lyrics and Solovey know Latin, Cyrillic, Greek, Arabic, Hebrew, Thai, Japanese and Korean, and only the most common Chinese characters.
+On another 65 songs by artists none of the training songs are by, 1.1 got 17.7% of letters wrong and 1.0 18.4%. Lines start about as exactly with both.
+
+Solovey also loses its place less: with no separation, 72 of the 5,797 JamendoLyrics words are more than 0.3 s off with 1.1 and 90 with 1.0, against 154 with Music Lyrics. 54 of those 72 are flagged for review, among 3.8% of all words.
+
+So Solovey 1.1 is the default. Solovey and Music Lyrics know Latin, Cyrillic, Greek, Arabic, Hebrew, Thai, Japanese and Korean, and only the most common Chinese characters. For other scripts, choose Omnilingual 1B, which knows the characters of 1,600+ languages.
 
 No CTC model bigger than Omnilingual 7B turned up on Hugging Face, and size didn't help here anyway: training on songs did.
 
