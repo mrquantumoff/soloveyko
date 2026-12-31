@@ -7,9 +7,8 @@ Writes <work dir>/lrclib/<Apple Music id>.json and <work dir>/amll/<Apple Music 
 skipped, so it can be stopped and run again.
 """
 import json, pathlib, re, sys, time, urllib.error, urllib.parse, urllib.request
-from concurrent.futures import ThreadPoolExecutor
 
-from songs import index
+from songs import candidates, index
 
 RAW = "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/refs/heads/main/"
 HEADERS = {"User-Agent": "lyrics-fetch/1.0"}
@@ -26,6 +25,8 @@ def get(url: str) -> bytes | None:
                 return None
             if wait is None:
                 raise
+            if e.code == 429 and (e.headers.get("Retry-After") or "").isdigit():
+                wait = max(wait, min(300, int(e.headers["Retry-After"])))
         except (urllib.error.URLError, TimeoutError, ConnectionError):
             if wait is None:
                 raise
@@ -76,14 +77,21 @@ def amll() -> int:
     return len(wanted)
 
 
+def timed(id: str) -> bool:
+    return any(lines[0][0] is not None for lines in candidates(id, songs[id], work).values())
+
+
 def main():
     print("amll", amll(), flush=True)
     counts: dict[str, int] = {}
-    with ThreadPoolExecutor(6) as pool:
-        for n, result in enumerate(pool.map(lrclib, songs.items()), 1):
-            counts[result] = counts.get(result, 0) + 1
-            if n % 200 == 0:
-                print(n, counts, flush=True)
+    # One request at a time, or LRCLIB turns them away. Songs that need its line times most come first.
+    for n, item in enumerate(sorted(songs.items(), key=lambda s: timed(s[0])), 1):
+        result = lrclib(item)
+        counts[result] = counts.get(result, 0) + 1
+        if result != "had":
+            time.sleep(0.5)
+        if n % 200 == 0:
+            print(n, counts, flush=True)
     print("lrclib", counts, flush=True)
 
 
