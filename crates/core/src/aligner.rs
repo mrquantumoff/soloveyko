@@ -15,6 +15,7 @@ use crate::fbank::{self, Fbank};
 use crate::hold::Loudness;
 use crate::lyrics::LOW_CONFIDENCE;
 use crate::models::{Kind, Model};
+use crate::native;
 use crate::nudge::Bands;
 use crate::vocab;
 
@@ -114,7 +115,8 @@ impl Aligner {
         let ctx_frames = CONTEXT / HOP;
         let win_frames = window / HOP;
         let star = if self.ctc.holds { HELD_STAR } else { 0.0 };
-        let mut logp = Vec::new();
+        let separate = self.session.outputs().get(1).is_some_and(|o| o.name() == native::ADLIBS);
+        let mut heard = vec![Vec::new(); 1 + usize::from(separate)];
         let mut vocab = 0;
         for w in 0..windows {
             ensure!(!cancel.load(std::sync::atomic::Ordering::Relaxed), "cancelled");
@@ -137,32 +139,35 @@ impl Aligner {
                 inputs.push((mask.clone(), Tensor::from_array(([1, steps], vec![1i64; steps]))?.into()));
             }
             let outputs = self.session.run(inputs)?;
-            let (shape, out) = outputs[0].try_extract_tensor::<f32>()?;
-            ensure!(shape.len() == 3, "the model returned a {}-dimensional result, not one row per frame", shape.len());
-            let (frames, v) = (shape[1] as usize, shape[2] as usize);
-            vocab = v + 1;
-            ensure!(FRAMES.contains(&frames) && frames >= ctx_frames + win_frames + self.ctc.late, "the model returned {frames} frames for a window; {} are needed", INPUT / HOP - 1);
-            ensure!(v >= self.alphabet.pieces.len(), "the model scores {v} characters but lists {}", self.alphabet.pieces.len());
-            let mut row = vec![0f32; v];
-            for f in (ctx_frames..ctx_frames + win_frames).map(|f| f + self.ctc.late) {
-                row.copy_from_slice(&out[f * v..(f + 1) * v]);
-                let max = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                let lse = max + row.iter().map(|x| (x - max).exp()).sum::<f32>().ln();
-                row.iter_mut().for_each(|x| *x -= lse);
-                row.swap(BLANK as usize, self.ctc.blank as usize);
-                for &(lo, up) in &self.alphabet.fold {
-                    let (a, b) = (row[lo as usize], row[up as usize]);
-                    let m = a.max(b);
-                    row[lo as usize] = m + ((a - m).exp() + (b - m).exp()).ln();
+            for (n, logp) in heard.iter_mut().enumerate() {
+                let (shape, out) = outputs[n].try_extract_tensor::<f32>()?;
+                ensure!(shape.len() == 3, "the model returned a {}-dimensional result, not one row per frame", shape.len());
+                let (frames, v) = (shape[1] as usize, shape[2] as usize);
+                vocab = v + 1;
+                ensure!(FRAMES.contains(&frames) && frames >= ctx_frames + win_frames + self.ctc.late, "the model returned {frames} frames for a window; {} are needed", INPUT / HOP - 1);
+                ensure!(v >= self.alphabet.pieces.len(), "the model scores {v} characters but lists {}", self.alphabet.pieces.len());
+                let mut row = vec![0f32; v];
+                for f in (ctx_frames..ctx_frames + win_frames).map(|f| f + self.ctc.late) {
+                    row.copy_from_slice(&out[f * v..(f + 1) * v]);
+                    let max = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                    let lse = max + row.iter().map(|x| (x - max).exp()).sum::<f32>().ln();
+                    row.iter_mut().for_each(|x| *x -= lse);
+                    row.swap(BLANK as usize, self.ctc.blank as usize);
+                    for &(lo, up) in &self.alphabet.fold {
+                        let (a, b) = (row[lo as usize], row[up as usize]);
+                        let m = a.max(b);
+                        row[lo as usize] = m + ((a - m).exp() + (b - m).exp()).ln();
+                    }
+                    logp.extend_from_slice(&row);
+                    logp.push(star);
                 }
-                logp.extend_from_slice(&row);
-                logp.push(star);
             }
             progress((w + 1) as f32 / windows as f32);
         }
-        let frames = wav.len().div_ceil(HOP).min(logp.len() / vocab);
-        logp.truncate(frames * vocab);
-        Ok(Emissions { logp, frames, vocab, frame_secs: HOP as f64 / SAMPLE_RATE as f64, loudness: None, bands: None })
+        let frames = wav.len().div_ceil(HOP).min(heard[0].len() / vocab);
+        heard.iter_mut().for_each(|logp| logp.truncate(frames * vocab));
+        let adlibs = if separate { heard.pop() } else { None };
+        Ok(Emissions { logp: heard.remove(0), adlibs, frames, vocab, frame_secs: HOP as f64 / SAMPLE_RATE as f64, loudness: None, bands: None })
     }
 }
 
@@ -236,6 +241,8 @@ impl Alphabet {
 /// Frame-level log-probabilities over the model vocabulary plus a trailing `<star>` wildcard column.
 pub struct Emissions {
     pub logp: Vec<f32>,
+    /// The same for the backing vocals alone, from models that tell them from the lead.
+    pub adlibs: Option<Vec<f32>>,
     pub frames: usize,
     /// Columns per frame, including the star.
     pub vocab: usize,

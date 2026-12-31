@@ -429,12 +429,15 @@ impl Repo {
         let (config_file, config) = self.near(dir, "config.json").context("the model comes without a config.json")?.small_file()?;
         let config = Config::parse(std::str::from_utf8(&config)?)?;
         let net = config.net()?;
-        let weights: Vec<&Listed> = match only.or_else(|| self.files.iter().find(|f| folder(&f.path) == dir && file_name(&f.path) == "model.safetensors")) {
+        let mut weights: Vec<&Listed> = match only.or_else(|| self.files.iter().find(|f| folder(&f.path) == dir && file_name(&f.path) == "model.safetensors")) {
             Some(f) => vec![f],
             // Big ones are split into model-00001-of-00004.safetensors and so on.
             None => self.files.iter().filter(|f| folder(&f.path) == dir && file_name(&f.path).starts_with("model-") && f.path.ends_with(".safetensors")).collect(),
         };
         let entry = file_name(&weights.first().context("the model's weights are missing")?.path).to_string();
+        if net == Net::Wav2Vec2Bert {
+            weights.extend(self.files.iter().find(|f| folder(&f.path) == dir && file_name(&f.path) == native::ADLIBS_FILE));
+        }
         let mut tensors = HashMap::new();
         for w in &weights {
             tensors.extend(safetensors::read(file_name(&w.path), &mut w.open()?)?);
@@ -886,7 +889,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut g = crate::onnx_graph::Graph::new(HashMap::new());
         let y = g.op("Identity", &["x"], &[]);
-        std::fs::write(dir.join("model.onnx"), g.finish(("x", input), ("masks", output), &y)).unwrap();
+        std::fs::write(dir.join("model.onnx"), g.finish(("x", input), &[(("masks", output), &y)])).unwrap();
         for (name, text) in files {
             std::fs::write(dir.join(name), text).unwrap();
         }
@@ -934,6 +937,22 @@ mod tests {
         let dir = model("kinds/too-late", &[1, aligner::INPUT], &[1, 949, 32], &[("vocab.json", &vocab), ("config.json", r#"{"ctc_frames_late": 900}"#)]);
         assert!(inspect(dir.to_str().unwrap()).is_err());
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_second_ending_for_adlibs_comes_along() {
+        let dir = std::env::temp_dir().join(format!("soloveyko-hub-adlibs-{}", std::process::id()));
+        let letters: HashMap<String, usize> = std::iter::once("<pad>".to_string()).chain(('a'..='z').map(String::from)).zip(0..).collect();
+        let ending = native::tests::tiny_model(&dir, letters.len());
+        std::fs::write(dir.join("vocab.json"), serde_json::to_string(&letters).unwrap()).unwrap();
+        let files = || inspect(dir.to_str().unwrap()).map(|m| (m.entry, m.files.into_iter().map(|f| f.name).collect::<Vec<_>>()));
+        assert_eq!(files().unwrap().1, ["model.safetensors", "config.json", "vocab.json"]);
+        native::tests::checkpoint(&dir.join(native::ADLIBS_FILE), &ending, 1);
+        assert_eq!(files().unwrap(), ("model.safetensors".into(), ["model.safetensors", native::ADLIBS_FILE, "config.json", "vocab.json"].map(String::from).to_vec()));
+        // Half of one would only fail once a song is synced.
+        native::tests::checkpoint(&dir.join(native::ADLIBS_FILE), &ending[..ending.len() - 2], 1);
+        assert!(files().is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

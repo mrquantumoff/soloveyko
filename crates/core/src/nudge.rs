@@ -147,7 +147,7 @@ mod tests {
         let vocab = 4;
         let logp = (0..100).flat_map(|f| if f == at { [-5.0, -0.05, -8.0, 0.0] } else { [-0.05, -8.0, -8.0, 0.0] }).collect();
         let wav: Vec<f32> = (0..32_000).map(|i| if i as f64 / 16_000.0 >= sound { 0.3 * (i as f32 * 0.3).sin() } else { 0.0 }).collect();
-        Emissions { logp, frames: 100, vocab, frame_secs: 0.02, loudness: None, bands: Some(Arc::new(Bands::new(&wav))) }
+        Emissions { logp, adlibs: None, frames: 100, vocab, frame_secs: 0.02, loudness: None, bands: Some(Arc::new(Bands::new(&wav))) }
     }
 
     fn word(start: f64, end: f64) -> Option<WordTime> {

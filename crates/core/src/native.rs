@@ -11,6 +11,12 @@ use crate::fbank;
 use crate::onnx_graph::{Attr, Graph, Value};
 use crate::safetensors::{self, Tensor};
 
+/// The checkpoint beside a w2v-BERT one with a second ending for its network, which writes only the backing vocals: copies
+/// of the last layers and the output layer, trained on what the layers before them hear. Up to 0.12.0 nothing reads it.
+pub const ADLIBS_FILE: &str = "adlibs.safetensors";
+/// What its weights' names have before those they are copies of, and the name of what it returns.
+pub const ADLIBS: &str = "adlibs";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Net {
     Wav2Vec2,
@@ -145,13 +151,13 @@ fn build(config: &Config, graph: Graph, samples: usize) -> Result<Vec<u8>> {
     match net {
         Net::Wav2Vec2 | Net::Hubert => {
             let (hidden, frames) = b.wav2vec2(samples)?;
-            b.finish(hidden, ("audio", &[1, samples]), frames)
+            b.finish(hidden, None, ("audio", &[1, samples]), frames)
         }
         Net::Wav2Vec2Bert => {
             b.prefix = "wav2vec2_bert";
             let frames = fbank::frames(samples);
-            let hidden = b.wav2vec2_bert(frames)?;
-            b.finish(hidden, ("features", &[1, frames, fbank::MELS * fbank::STRIDE]), frames)
+            let (hidden, adlibs) = b.wav2vec2_bert(frames)?;
+            b.finish(hidden, adlibs, ("features", &[1, frames, fbank::MELS * fbank::STRIDE]), frames)
         }
     }
 }
@@ -163,9 +169,13 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn finish(mut self, hidden: Value, input: (&str, &[usize]), frames: usize) -> Result<Vec<u8>> {
+    fn finish(mut self, hidden: Value, adlibs: Option<Value>, input: (&str, &[usize]), frames: usize) -> Result<Vec<u8>> {
+        let shape = [1, frames, self.c.vocab_size];
         let logits = self.dense(&hidden, "lm_head")?;
-        Ok(self.g.finish(input, ("logits", &[1, frames, self.c.vocab_size]), &logits))
+        let adlibs = adlibs.map(|hidden| self.dense(&hidden, &format!("{ADLIBS}.lm_head"))).transpose()?;
+        let mut outputs = vec![(("logits", &shape[..]), logits.as_str())];
+        outputs.extend(adlibs.as_deref().map(|adlibs| ((ADLIBS, &shape[..]), adlibs)));
+        Ok(self.g.finish(input, &outputs))
     }
 
     fn weight(&mut self, name: &str) -> Result<Value> {
@@ -360,7 +370,8 @@ impl Builder<'_> {
         if stable { Ok(x) } else { self.norm(&x, &last) }
     }
 
-    fn wav2vec2_bert(&mut self, frames: usize) -> Result<Value> {
+    /// Returns the encoder's output, and that of its second ending if it has one.
+    fn wav2vec2_bert(&mut self, frames: usize) -> Result<(Value, Option<Value>)> {
         let p = self.prefix;
         let x = self.norm("features", &format!("{p}.feature_projection.layer_norm"))?;
         let mut x = self.dense(&x, &format!("{p}.feature_projection.projection"))?;
@@ -371,10 +382,16 @@ impl Builder<'_> {
         let offsets = self.g.ints(&[1, 1, frames, frames], &offsets);
         let every_head = self.g.ints(&[4], &[1, self.c.num_attention_heads as i64, n, n]);
         let offsets = self.g.op("Expand", &[&offsets, &every_head], &[]);
+        let mut adlibs: Option<Value> = None;
         for i in 0..self.c.num_hidden_layers {
-            x = self.conformer_layer(&x, &format!("{p}.encoder.layers.{i}"), &offsets)?;
+            let layer = format!("{p}.encoder.layers.{i}");
+            let other = format!("{ADLIBS}.{layer}");
+            if adlibs.is_some() || self.g.has(&format!("{other}.final_layer_norm.weight")) {
+                adlibs = Some(self.conformer_layer(adlibs.as_ref().unwrap_or(&x), &other, &offsets)?);
+            }
+            x = self.conformer_layer(&x, &layer, &offsets)?;
         }
-        Ok(x)
+        Ok((x, adlibs))
     }
 
     fn conformer_layer(&mut self, x: &str, layer: &str, offsets: &str) -> Result<Value> {
@@ -442,8 +459,91 @@ impl Builder<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::engine::{self, Device};
+
+    /// Writes a checkpoint whose weights are all different and small.
+    pub(crate) fn checkpoint(path: &Path, weights: &[(String, Vec<usize>)], first: usize) {
+        let (mut header, mut data) = (serde_json::Map::new(), Vec::new());
+        for (name, shape) in weights {
+            let start = data.len();
+            data.extend((0..shape.iter().product()).flat_map(|i: usize| (((i * 7 + first) % 11) as f32 / 10.0 - 0.4).to_le_bytes()));
+            header.insert(name.clone(), serde_json::json!({ "dtype": "F32", "shape": shape, "data_offsets": [start, data.len()] }));
+        }
+        let header = serde_json::to_vec(&header).unwrap();
+        std::fs::write(path, [&(header.len() as u64).to_le_bytes()[..], &header, &data].concat()).unwrap();
+    }
+
+    /// Writes the smallest w2v-BERT that scores `vocab` characters into `dir`. Returns what the second ending has to hold.
+    pub(crate) fn tiny_model(dir: &Path, vocab: usize) -> Vec<(String, Vec<usize>)> {
+        const D: usize = 4;
+        std::fs::create_dir_all(dir).unwrap();
+        let config = serde_json::json!({
+            "architectures": ["Wav2Vec2BertForCTC"], "vocab_size": vocab, "hidden_size": D, "num_hidden_layers": 2, "num_attention_heads": 2, "hidden_act": "swish",
+            "position_embeddings_type": "relative_key", "left_max_position_embeddings": 2, "right_max_position_embeddings": 1
+        });
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        let named = |name: &str, shape: &[usize]| (name.to_string(), shape.to_vec());
+        let norm = |name: &str, d| [named(&format!("{name}.weight"), &[d]), named(&format!("{name}.bias"), &[d])];
+        let dense = |name: &str, from, to| [named(&format!("{name}.weight"), &[to, from]), named(&format!("{name}.bias"), &[to])];
+        let layer = |i: usize| {
+            let l = format!("wav2vec2_bert.encoder.layers.{i}");
+            let mut all = Vec::new();
+            for n in ["ffn1_layer_norm", "self_attn_layer_norm", "conv_module.layer_norm", "conv_module.depthwise_layer_norm", "ffn2_layer_norm", "final_layer_norm"] {
+                all.extend(norm(&format!("{l}.{n}"), D));
+            }
+            for f in ["ffn1", "ffn2"] {
+                all.extend(dense(&format!("{l}.{f}.intermediate_dense"), D, 2 * D));
+                all.extend(dense(&format!("{l}.{f}.output_dense"), 2 * D, D));
+            }
+            for which in ["q", "k", "v", "out"] {
+                all.extend(dense(&format!("{l}.self_attn.linear_{which}"), D, D));
+            }
+            all.push(named(&format!("{l}.self_attn.distance_embedding.weight"), &[4, D / 2]));
+            all.push(named(&format!("{l}.conv_module.pointwise_conv1.weight"), &[2 * D, D, 1]));
+            all.push(named(&format!("{l}.conv_module.depthwise_conv.weight"), &[D, 1, 3]));
+            all.push(named(&format!("{l}.conv_module.pointwise_conv2.weight"), &[D, D, 1]));
+            all
+        };
+        let features = fbank::MELS * fbank::STRIDE;
+        let mut main: Vec<_> = norm("wav2vec2_bert.feature_projection.layer_norm", features).into();
+        main.extend(dense("wav2vec2_bert.feature_projection.projection", features, D));
+        main.extend((0..2).flat_map(layer).chain(dense("lm_head", D, vocab)));
+        checkpoint(&dir.join("model.safetensors"), &main, 0);
+        layer(1).into_iter().chain(dense("lm_head", D, vocab)).map(|(name, shape)| (format!("{ADLIBS}.{name}"), shape)).collect()
+    }
+
+    #[test]
+    fn a_second_ending_goes_on_from_the_layers_it_shares() {
+        let dir = std::env::temp_dir().join(format!("soloveyko-native-{}", std::process::id()));
+        let ending = tiny_model(&dir, 5);
+        const SAMPLES: usize = 16_000;
+        let features = fbank::MELS * fbank::STRIDE;
+        let frames = fbank::frames(SAMPLES);
+        let sound: Vec<f32> = (0..frames * features).map(|i| ((i * 13) % 17) as f32 / 17.0 - 0.5).collect();
+        let env = engine::environment().unwrap();
+        let run = |files: &[&str]| -> Vec<(String, Vec<f32>)> {
+            let (mut session, _) = engine::load(&env, &prepare(&dir, files, SAMPLES).unwrap(), Device::Cpu).unwrap();
+            let names: Vec<String> = session.outputs().iter().map(|o| o.name().to_string()).collect();
+            let input = ort::value::TensorRef::from_array_view(([1, frames, features], &sound[..])).unwrap();
+            let outputs = session.run(ort::inputs![input]).unwrap();
+            names.into_iter().enumerate().map(|(n, name)| (name, outputs[n].try_extract_tensor::<f32>().unwrap().1.to_vec())).collect()
+        };
+        let close = |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+
+        let alone = run(&["model.safetensors"]);
+        assert_eq!(alone.len(), 1);
+        // The same weights end the same way, others don't, and neither changes what the lead's ending says.
+        for (first, same) in [(0, true), (3, false)] {
+            checkpoint(&dir.join(ADLIBS_FILE), &ending, first);
+            let both = run(&["model.safetensors", ADLIBS_FILE]);
+            assert_eq!([&*both[0].0, &*both[1].0], ["logits", ADLIBS]);
+            assert!(close(&both[0].1, &alone[0].1));
+            assert_eq!(close(&both[1].1, &alone[0].1), same);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_checkpoint_can_say_how_late_it_is() {

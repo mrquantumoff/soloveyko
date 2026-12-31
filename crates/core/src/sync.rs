@@ -172,7 +172,8 @@ fn expected_begins(lines: &[LineText], heard: &[Vec<Option<WordTime>>]) -> Optio
 /// A line that is all background is sung on its own, so it joins the sequential pass instead.
 ///
 /// With `adlibs`, emissions of the backing vocals recorded on their own, all background words are looked
-/// for there and none in `em`.
+/// for there and none in `em`. Without it, a model that writes the backing vocals apart ([`Emissions::adlibs`]) says
+/// where those of each line are.
 pub fn sync_lines(
     em: &Emissions,
     adlibs: Option<&Emissions>,
@@ -219,8 +220,12 @@ pub fn sync_lines_with(
     }
     let lead: Vec<(f64, f64)> =
         lines.iter().zip(&letters).filter(|(l, _)| !only_background(l)).flat_map(|(_, w)| w.iter().flatten().map(|w| (w.start, w.end))).collect();
-    // Nothing of the lead is on a track of the adlibs' own.
-    let (bg_em, bg_opts) = adlibs.map_or((em, bg_opts), |a| (a, Background { lead_penalty: 0.0, ..bg_opts }));
+    // Nothing of the lead is on a track of the adlibs' own, or in what a model writes of them apart.
+    let (bg_em, bg_heard, bg_opts) = match (adlibs, &em.adlibs) {
+        (Some(track), _) => (track, &track.logp, Background { lead_penalty: 0.0, ..bg_opts }),
+        (None, Some(apart)) => (em, apart, Background { lead_penalty: 0.0, ..bg_opts }),
+        (None, None) => (em, &em.logp, bg_opts),
+    };
     let mut out: Vec<LineTimes> = Vec::with_capacity(lines.len());
     for (i, (line, words)) in lines.iter().zip(&main).enumerate() {
         if i < out.len() {
@@ -252,7 +257,7 @@ pub fn sync_lines_with(
             if let (false, Some(s), Some(e)) = (line.background.is_empty(), start, end) {
                 let lead_in = if line.background_first { 1.0 } else { bg_opts.lead_in };
                 let window = ((s - lead_in).max(from), (e + 3.0).min(to));
-                if let Ok(bg) = align_background(bg_em, &tok(&line.background), &line.groups, window, &lead, bg_opts) {
+                if let Ok(bg) = align_background(bg_em, bg_heard, &tok(&line.background), &line.groups, window, &lead, bg_opts) {
                     background = bg;
                     fill_short_gaps(&mut background, LETTER_GAP);
                 }
@@ -265,9 +270,12 @@ pub fn sync_lines_with(
     Ok(out)
 }
 
-/// Aligns one line's backing vocals inside `window`, discouraging letters where `lead` words sit.
+/// Aligns one line's backing vocals inside `window` to `heard`, the scores in `em` or others like them, discouraging
+/// letters where `lead` words sit.
+#[allow(clippy::too_many_arguments)]
 fn align_background(
     em: &Emissions,
+    heard: &[f32],
     words: &[Vec<u32>],
     groups: &[Group],
     window: (f64, f64),
@@ -292,7 +300,7 @@ fn align_background(
     };
     let stars = if opts.contiguous { Stars::Line } else { Stars::Word };
     let (f0, f1) = (em.frame_at(window.0), em.frame_at(window.1));
-    let mut logp = em.logp[f0 * em.vocab..f1 * em.vocab].to_vec();
+    let mut logp = heard[f0 * em.vocab..f1 * em.vocab].to_vec();
     if opts.lead_penalty > 0.0 {
         for &(s, e) in lead.iter().filter(|(s, e)| *e > window.0 && *s < window.1) {
             for f in em.frame_at(s).max(f0)..em.frame_at(e).min(f1) {
@@ -303,7 +311,7 @@ fn align_background(
             }
         }
     }
-    let local = Emissions { logp, frames: f1 - f0, vocab: em.vocab, frame_secs: em.frame_secs, loudness: None, bands: None };
+    let local = Emissions { logp, adlibs: None, frames: f1 - f0, vocab: em.vocab, frame_secs: em.frame_secs, loudness: None, bands: None };
     let offset = f0 as f64 * em.frame_secs;
     let mut out: Vec<Option<WordTime>> = aligner::align(&local, &phrases, 0.0, local.duration(), stars)?.into_iter().flatten().collect();
     for w in out.iter_mut().flatten() {
@@ -338,7 +346,7 @@ mod tests {
                 logp[f * vocab + class] = *p;
             }
         }
-        Emissions { logp, frames: 100, vocab, frame_secs: 0.02, loudness: None, bands: None }
+        Emissions { logp, adlibs: None, frames: 100, vocab, frame_secs: 0.02, loudness: None, bands: None }
     }
 
     /// Lines of one word "a", with the times a line-synced file gave them.
@@ -406,6 +414,28 @@ mod tests {
         assert!((start(&times[0].words) - 0.4).abs() < 0.03 && (start(&times[2].words) - 1.6).abs() < 0.03);
         assert!((start(&times[0].background) - 0.5).abs() < 0.03, "{:?}", times[0]);
         assert!(times[1].words.is_empty() && (start(&times[1].background) - 1.0).abs() < 0.03, "{:?}", times[1]);
+    }
+
+    #[test]
+    fn a_model_that_writes_adlibs_apart_is_asked_where_they_are() {
+        // The lead sings "b" at 0.4 s and an "a" of its own at 0.6 s. The backing "a" is under that one, and the model
+        // hears both only in what it writes of each.
+        let mut em = emissions(&[(2, 20..21, -0.05), (1, 30..33, -0.05), (1, 60..63, -2.0)]);
+        let tokenize = |w: &str| vec![if w == "a" { 1 } else { 2 }];
+        let times = |em: &Emissions| sync_lines(em, None, &tokenize, &["b a (a)", "(b)"].map(LineText::parse), None, &mut |_| {}).unwrap();
+        let start = |w: &[Option<WordTime>]| w[0].unwrap().start;
+        assert!((start(&times(&em)[0].background) - 1.2).abs() < 0.03);
+        em.logp[80 * em.vocab + 2] = -0.05;
+        em.adlibs = Some(emissions(&[(1, 31..34, -0.05)]).logp);
+        let apart = times(&em);
+        assert!((start(&apart[0].background) - 0.62).abs() < 0.03, "{apart:?}");
+        assert!((start(&apart[0].words) - 0.4).abs() < 0.03);
+        // A line of only backing vocals keeps its turn among the lead's.
+        assert!((start(&apart[1].background) - 1.6).abs() < 0.03, "{apart:?}");
+        // On a track of their own the adlibs are the only voice, which the model takes for a lead.
+        let track = Emissions { adlibs: Some(emissions(&[]).logp), ..emissions(&[(1, 45..48, -0.05)]) };
+        let times = sync_lines(&em, Some(&track), &tokenize, &[LineText::parse("b a (a)")], None, &mut |_| {}).unwrap();
+        assert!((start(&times[0].background) - 0.9).abs() < 0.03, "{times:?}");
     }
 
     #[test]

@@ -136,13 +136,15 @@ impl Graph {
         Ok(value)
     }
 
-    /// The finished model: one float input and one float output of the given shapes.
-    pub fn finish(mut self, input: (&str, &[usize]), output: (&str, &[usize]), result: &str) -> Vec<u8> {
-        let mut node = Vec::new();
-        put_text(&mut node, 1, result);
-        put_text(&mut node, 2, output.0);
-        put_text(&mut node, 4, "Identity");
-        put(&mut self.nodes, 1, 2, &node);
+    /// The finished model: a float input and float outputs of the given names and shapes, each with the value it returns.
+    pub fn finish(mut self, input: (&str, &[usize]), outputs: &[((&str, &[usize]), &str)]) -> Vec<u8> {
+        for ((name, _), result) in outputs {
+            let mut node = Vec::new();
+            put_text(&mut node, 1, result);
+            put_text(&mut node, 2, name);
+            put_text(&mut node, 4, "Identity");
+            put(&mut self.nodes, 1, 2, &node);
+        }
         // ValueInfoProto: name = 1, type = 2; TypeProto: tensor_type = 1; its elem_type = 1, shape = 2, dim = 1, dim_value = 1.
         let info = |(name, dims): (&str, &[usize])| {
             let mut shape = Vec::new();
@@ -164,7 +166,9 @@ impl Graph {
         put_text(&mut graph, 2, "soloveyko");
         graph.extend(self.initializers);
         put(&mut graph, 11, 2, &info(input));
-        put(&mut graph, 12, 2, &info(output));
+        for (output, _) in outputs {
+            put(&mut graph, 12, 2, &info(*output));
+        }
         // ModelProto: ir_version = 1, producer_name = 2, graph = 7, opset_import = 8 (version = 2).
         let mut model = Vec::new();
         put_int(&mut model, 1, 8);

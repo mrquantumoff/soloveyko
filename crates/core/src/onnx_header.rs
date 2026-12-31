@@ -243,7 +243,7 @@ mod tests {
         let big = g.ints(&[2000], &[7; 2000]);
         let y = g.op("MatMul", &["audio", &w], &[Attr::Int("x", 1)]);
         let y = g.op("Gather", &[&y, &big], &[]);
-        let model = g.finish(("audio", &[1, 4]), ("logits", &[1, 9, 4]), &y);
+        let model = g.finish(("audio", &[1, 4]), &[(("logits", &[1, 9, 4]), &y)]);
         let header = read(&mut Cursor::new(&model)).unwrap();
         assert_eq!(header.inputs, [Port { name: "audio".into(), dims: vec![Some(1), Some(4)], floats: true }]);
         assert_eq!(header.outputs, [Port { name: "logits".into(), dims: vec![Some(1), Some(9), Some(4)], floats: true }]);
@@ -259,7 +259,7 @@ mod tests {
         // Bytes that look like the start of an input all the way.
         let big = g.ints(&[400_000], &[0x5a5a_5a5a_5a5a_5a5a; 400_000]);
         let y = g.op("Gather", &["audio", &big], &[]);
-        let model = g.finish(("audio", &[1, 4]), ("logits", &[1, 9, 4]), &y);
+        let model = g.finish(("audio", &[1, 4]), &[(("logits", &[1, 9, 4]), &y)]);
         let (ends, whole) = (read_ends(&mut Cursor::new(&model)).unwrap().unwrap(), read(&mut Cursor::new(&model)).unwrap());
         assert_eq!((ends.inputs, ends.outputs), (whole.inputs, whole.outputs));
     }

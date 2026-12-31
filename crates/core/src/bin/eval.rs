@@ -131,7 +131,7 @@ fn main() -> Result<()> {
         let texts: Vec<LineText> = lines.iter().map(|(_, l)| LineText::parse(l)).collect();
         let mut out = serde_json::Map::new();
         for v in spec.split(',').filter(|v| !v.is_empty()) {
-            let mut em = aligner::Emissions { logp: em.logp.clone(), loudness: em.loudness.clone(), bands: em.bands.clone(), ..*em };
+            let mut em = aligner::Emissions { logp: em.logp.clone(), adlibs: em.adlibs.clone(), loudness: em.loudness.clone(), bands: em.bands.clone(), ..*em };
             em.set_star(v.parse()?);
             let synced = sync::sync_lines(&em, None, &|w| pipeline.tokenize(w), &texts, None, &mut |_| {})?;
             let times: Vec<_> = synced.into_iter().map(|t| if t.words.is_empty() { t.background } else { t.words }).collect();
@@ -140,8 +140,9 @@ fn main() -> Result<()> {
         result["star"] = serde_json::Value::Object(out);
     }
     // BG="penalty[:c][w][:lead_in],..." scores the backing-vocal pass with that lead penalty, `c` singing each
-    // group as one phrase, `w` forgetting where groups sat (as the editor does), and `lead_in` seconds allowed
-    // before the line's first word.
+    // group as one phrase, `w` forgetting where groups sat (as the editor does), `o` listening for them among the lead
+    // even if the model writes them apart, and `lead_in` seconds allowed before the line's first word.
+    // BG_WORDS="<path>" writes the times of each to `<path>.<settings>.json`.
     if let Ok(spec) = std::env::var("BG") {
         let texts: Vec<LineText> = lines.iter().map(|(_, l)| LineText::parse(l)).collect();
         let mut out = serde_json::Map::new();
@@ -152,7 +153,12 @@ fn main() -> Result<()> {
             let lead_in = parts.next().map_or(Ok(1.0), str::parse)?;
             let opts = Background { lead_penalty: penalty.parse()?, contiguous: flags.contains('c'), lead_in };
             let fed: Vec<LineText> = texts.iter().map(|t| if flags.contains('w') { LineText { groups: Vec::new(), ..t.clone() } } else { t.clone() }).collect();
-            let synced = sync::sync_lines_with(em, None, &|w| pipeline.tokenize(w), &fed, None, opts, LINE_PULL, &mut |_| {})?;
+            let one = flags.contains('o').then(|| aligner::Emissions { logp: em.logp.clone(), adlibs: None, loudness: em.loudness.clone(), bands: em.bands.clone(), ..*em });
+            let synced = sync::sync_lines_with(one.as_ref().unwrap_or(em), None, &|w| pipeline.tokenize(w), &fed, None, opts, LINE_PULL, &mut |_| {})?;
+            if let Ok(path) = std::env::var("BG_WORDS") {
+                let rows: Vec<Vec<_>> = synced.iter().map(|l| l.background.iter().map(|w| w.map(|w| (w.start, w.end, w.confidence))).collect()).collect();
+                std::fs::write(format!("{path}.{v}.json"), serde_json::to_string(&rows)?)?;
+            }
             out.insert(v.to_string(), score_background(&texts, &synced, std::env::var("VERBOSE").is_ok()));
         }
         result["background"] = serde_json::Value::Object(out);

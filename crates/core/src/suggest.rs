@@ -656,7 +656,7 @@ mod tests {
             }
         }
         let logp = heard.iter().flat_map(|&k| (0..vocab).map(move |v| if v == k { -0.05 } else if v + 1 == vocab { 0.0 } else { -8.0 })).collect();
-        Emissions { logp, frames, vocab, frame_secs: 0.02, loudness: None, bands: None }
+        Emissions { logp, adlibs: None, frames, vocab, frame_secs: 0.02, loudness: None, bands: None }
     }
 
     fn line(text: &str, start: f64, end: f64) -> Line {
@@ -821,7 +821,7 @@ mod tests {
             }
         }
         let logp = heard.iter().flat_map(|&k| (0..vocab).map(move |v| if v == k { -0.05 } else if v + 1 == vocab { 0.0 } else { -8.0 })).collect();
-        let em = Emissions { logp, frames: 300, vocab, frame_secs: 0.02, loudness: None, bands: None };
+        let em = Emissions { logp, adlibs: None, frames: 300, vocab, frame_secs: 0.02, loudness: None, bands: None };
         let lines = [line("我爱你", 1.0, 1.2), line("他恨你们", 2.0, 2.3), line("你爱我", 3.0, 3.2)];
         let found: Vec<Change> = suggest(&em, &token, &lines, &[vec![clip("我爱你。他恨她们。你爱我。")]], Options::ONE).into_iter().map(|s| s.change).collect();
         assert_eq!(found, [Change::Edit { line: 1, text: "他恨她们".into() }]);
